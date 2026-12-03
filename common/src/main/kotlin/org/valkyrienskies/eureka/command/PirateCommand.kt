@@ -12,7 +12,7 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
 import net.minecraft.server.permissions.Permissions
 import net.minecraft.util.ProblemReporter
-import net.minecraft.world.entity.raid.Raider
+import net.minecraft.world.entity.Mob
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.storage.TagValueOutput
 import net.minecraft.world.phys.AABB
@@ -28,7 +28,9 @@ import org.valkyrienskies.eureka.cannon.ShipGuns
 import org.valkyrienskies.eureka.crew.CrewStations
 import org.valkyrienskies.eureka.follow.ShipCrew
 import org.valkyrienskies.eureka.pirate.PirateGunnery
+import org.valkyrienskies.eureka.pirate.PirateCrewTypes
 import org.valkyrienskies.eureka.pirate.PirateShips
+import org.valkyrienskies.eureka.pirate.PirateTestHull
 import org.valkyrienskies.eureka.template.ShipTemplate
 import org.valkyrienskies.mod.common.command.arguments.ShipArgument
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -42,7 +44,9 @@ import org.valkyrienskies.mod.common.shipObjectWorld
  * and `capture` is the authoring pen every shipped pirate hull is written with.
  *
  * `set-mark` is also the testing vehicle for the whole gate: mark any placed helm PIRATE and every one of
- * the fourteen doors can be walked in game without a single generated ship existing yet.
+ * the fourteen doors can be walked in game without a single generated ship existing yet. What it is NOT is
+ * a way to make a working raider: a hand-marked wheel has no papers, so `adopt` refuses it on sight and no
+ * berth, zone, chase or proximity ring ever comes of it. That road starts at `test-hull` and `capture`.
  */
 object PirateCommand {
 
@@ -69,6 +73,7 @@ object PirateCommand {
                             )
                         )
                     )
+                    .then(literal("test-hull").executes { testHull(it) })
                     .then(literal("list").executes { list(it) })
                     .then(literal("prune").executes { prune(it) })
                     .then(literal("arm").executes { arm(it) })
@@ -108,7 +113,7 @@ object PirateCommand {
         val now = level.gameTime
         for (gun in ShipGuns.aboard(level, ship)) {
             val label = "(${gun.blockPos.toShortString()})"
-            if (gun.readyAt > now) {
+            if (!gun.readyBy(now)) {
                 ctx.source.sendSuccess({ Component.literal("$label cooling") }, false)
                 continue
             }
@@ -215,6 +220,32 @@ object PirateCommand {
     }
 
     /**
+     * "/vs pirate test-hull" -- DEV ONLY: lay the reference sloop down in front of the caller.
+     *
+     * The other half of [capture]. A structure template cannot cross versions (the reason is written out in
+     * [PirateTestHull]), so every version has to author its own, and this is the ship to author it from --
+     * the same hull every time, on every game, so that a difference in pirate behaviour between two of them
+     * is a difference in the code and not in what somebody happened to build that afternoon.
+     */
+    private fun testHull(ctx: CommandContext<CommandSourceStack>): Int {
+        val player = ctx.source.playerOrException
+        val built = PirateTestHull.build(ctx.source.level, player)
+        ctx.source.sendSuccess({
+            Component.literal(
+                "Test sloop laid down -- ${built.blocks} blocks, ${built.crew} crew, " +
+                    "${PirateTestHull.BEAM}x${PirateTestHull.HEIGHT}x${PirateTestHull.LENGTH}, " +
+                    "bow at ${built.origin.toShortString()} running ${built.forward.name.lowercase()}."
+            ).withStyle(ChatFormatting.GREEN)
+        }, true)
+        ctx.source.sendSuccess({
+            Component.literal(
+                "Assemble her at the wheel, then: /vs pirate capture <ship> pirate/sloop"
+            ).withStyle(ChatFormatting.GRAY)
+        }, false)
+        return built.blocks
+    }
+
+    /**
      * Author a pirate hull: capture [ship] -- pillagers, papers, black wheel and all -- as a template a
      * generated pirate ship can be placed from.
      *
@@ -236,6 +267,11 @@ object PirateCommand {
             return 0
         }
         val name = StringArgumentType.getString(ctx, "name").trim()
+        // A hull captured as "large1" instead of "pirate/large1" lands loose in the structures directory,
+        // where the worldgen pool is not looking and the pirate listing will not show it. The command
+        // succeeds, the file exists, and nothing generates -- so it is caught here, at the only moment
+        // anybody is in a position to notice.
+        ShipTemplateCommand.folderRefusal(name)?.let { ctx.source.sendFailure(it); return 0 }
         val level = ctx.source.level
 
         val helms = CrewStations.helmsAboard(level, ship) ?: run {
@@ -257,10 +293,10 @@ object PirateCommand {
             hull.minX() - DECK_MARGIN, hull.minY() - DECK_MARGIN, hull.minZ() - DECK_MARGIN,
             hull.maxX() + DECK_MARGIN, hull.maxY() + DECK_MARGIN, hull.maxZ() + DECK_MARGIN
         )
-        val raiders = level.getEntitiesOfClass(Raider::class.java, box) { it.isAlive }
+        val raiders = level.getEntitiesOfClass(Mob::class.java, box) { it.isAlive && PirateCrewTypes.eligible(it) }
         if (raiders.isEmpty()) {
             ctx.source.sendFailure(
-                Component.literal("No pillagers aboard -- stand the crew on the deck before capturing.")
+                Component.literal("No crew aboard -- stand her complement on the deck before capturing.")
             )
             return 0
         }
@@ -309,7 +345,7 @@ object PirateCommand {
      * left exactly as they stood. Stale position and UUID stay in the snapshot; every restore path assigns
      * both fresh.
      */
-    private fun snapshot(raider: Raider): CompoundTag? = try {
+    private fun snapshot(raider: Mob): CompoundTag? = try {
         val output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, raider.registryAccess())
         if (!raider.save(output)) null else output.buildResult().also {
             it.putBoolean("PersistenceRequired", true)
