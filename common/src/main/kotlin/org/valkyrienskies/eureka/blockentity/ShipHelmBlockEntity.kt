@@ -54,7 +54,6 @@ import org.valkyrienskies.eureka.armada.ArmadaBindings
 import org.valkyrienskies.eureka.armada.ArmadaSelection
 import org.valkyrienskies.eureka.armada.ArmadaShipControl
 import org.valkyrienskies.eureka.armada.SubAir
-import org.valkyrienskies.eureka.EurekaConfigLoader
 import org.valkyrienskies.eureka.EurekaMod
 import org.valkyrienskies.eureka.block.AnchorBlock
 import org.valkyrienskies.eureka.block.BalloonBlock
@@ -314,16 +313,6 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     val damageBlocksLost: Int get() = control?.let {
         if (!it.blocksCounted) 0 else (it.assembledBlocks - it.currentBlocks).coerceAtLeast(0)
     } ?: 0
-
-    // Water Lock lives on the BOATS & SHIPS settings block, and the helm only offers it on that tab. It is
-    // still a server-wide setting rather than a per-ship one -- ticking it turns the waterline hold on for
-    // every boat -- but being per-CATEGORY is what makes it behave the way it reads: an airship never gets
-    // it, and a hybrid gets it exactly while it is being a boat, which is to say while it is on the water.
-    val waterAltitudeHold: Boolean get() = EurekaConfig.BOAT.enableWaterAltitudeHold
-    fun toggleWaterAltitudeHold() {
-        EurekaConfig.BOAT.enableWaterAltitudeHold = !EurekaConfig.BOAT.enableWaterAltitudeHold
-        EurekaConfigLoader.save()
-    }
 
     // What category this vessel is steering by, for the helm's tab strip. Derived on the physics thread from
     // the ship's own floaters and balloons -- never chosen -- so this is a readout, not a setting. BOAT when
@@ -1032,8 +1021,9 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         curControl?.ship = curShip
 
         // Feed the control real-world water contact at the keel (game thread = safe world access). VS2's
-        // liquidOverlap only sees the dimension's flat sea-level plane, so this is what lets the water
-        // altitude hold engage on man-made / elevated water bodies, not just the ocean at sea level.
+        // liquidOverlap only sees the dimension's flat sea-level plane, so this is what lets a vessel count as
+        // on the water -- and a pressure hull dive -- on man-made / elevated water bodies, not just the ocean
+        // at sea level.
         val sLevel = level
         if (curControl != null && curShip != null && sLevel is ServerLevel) {
             // One-time bridge for ships that predate the damage system: count the hull as it actually
@@ -1053,10 +1043,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // fleet of helms doesn't all sample on the same one. The hysteresis downstream (wet on contact,
             // dry only on a full clear -- see EurekaShipControl) absorbs a verdict up to 0.2s stale.
             //
-            // UNCONDITIONAL, unlike before, when it was forced false whenever the water altitude hold was
-            // switched off. Water contact is now also what puts a hybrid on the Boats & Ships category, and
-            // that cannot hang off a feature toggle -- turning Water Lock off would otherwise have made every
-            // hybrid fly as an airship on the sea. The hold checks its own config key at its own use site.
+            // Unconditional: water contact is what puts a hybrid on the Boats & Ships category and what lets
+            // a pressure hull dive, so it is sampled whatever else is switched on.
             if (sLevel.gameTime and 3L == (blockPos.hashCode() and 3).toLong()) {
                 val keelY = floor(curShip.worldAABB.minY()).toInt()
                 curControl.keelInWater = sampleWaterAt(sLevel, curShip, keelY, any = true)
