@@ -42,7 +42,6 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     private var syncedBlockLow = 0   // low 16 bits of the assembled block count
     private var syncedBlockHigh = 0  // remaining high bits (a DataSlot transmits only a 16-bit short)
     private var syncedTopSpeed = 0
-    private var syncedWaterHold = false
     // Ship category, bit-packed: bits 0-3 the ControlProfile ordinal, bit4 "this vessel is a hybrid and can
     // switch", bit5 "the whole vessel is under water".
     private var syncedProfile = 0
@@ -147,11 +146,6 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         addDataSlot(object : DataSlot() {
             override fun get(): Int = (blockEntity?.damageBlocksLost ?: 0) ushr 16
             override fun set(value: Int) { syncedDamageLostHigh = value }
-        })
-        // Water altitude-hold (global server flag) so the checkbox reflects the real value.
-        addDataSlot(object : DataSlot() {
-            override fun get(): Int = if (blockEntity?.waterAltitudeHold == true) 1 else 0
-            override fun set(value: Int) { syncedWaterHold = value == 1 }
         })
         // Ship category (per-ship, derived) so the tab strip can show which one is live, whether this vessel
         // is a hybrid that can switch, and whether it is under water.
@@ -369,7 +363,6 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     val damageSinkTenths: Int get() = blockEntity?.damageSinkTenths ?: syncedDamageSink
     val damageBlocksLost: Int get() = blockEntity?.damageBlocksLost
         ?: ((syncedDamageLostHigh shl 16) or (syncedDamageLostLow and 0xFFFF))
-    val waterAltitudeHold: Boolean get() = blockEntity?.waterAltitudeHold ?: syncedWaterHold
 
     // The category this vessel is actually steering by. The helm's tab strip follows this; clicking a tab is
     // a client-side view change only and never reaches the server, because nothing about the category is a
@@ -507,15 +500,8 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
             return true
         }
 
-        // "Water Lock" checkbox -> flip enableWaterAltitudeHold on the BOATS & SHIPS settings block, which is
-        // where the checkbox lives and why a ship only gets the hold while it is being a boat.
-        if (id == 5 && server) {
-            blockEntity.toggleWaterAltitudeHold()
-            return true
-        }
-
-        // Id 2 was the Keep Name checkbox the master-helm rework retired. Freed, not reused: a stale client
-        // could still send it, and the wrong feature answering would be worse than silence.
+        // Ids 2 and 5 were the Keep Name and Water Lock checkboxes, both since retired. Freed, not reused: a
+        // stale client could still send either, and the wrong feature answering would be worse than silence.
 
         // The Crew & Operations book: close this menu and hand the player the articles -- the same screen
         // the crew key opens at the wheel. The close must run FIRST: the container-close packet has to land
@@ -564,11 +550,11 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         val factory: (syncId: Int, playerInv: Inventory) -> ShipHelmScreenMenu = ::ShipHelmScreenMenu
 
         // Ship-control button ids locked while this helm's ship is an armada child (see isChildLockedButton):
-        // 0 assemble, 1 align, 3 disassemble, 4 keep-active, 5 water-lock, 8 cruise master,
+        // 0 assemble, 1 align, 3 disassemble, 4 keep-active, 8 cruise master,
         // 9/10/11 cruise speed/turn/vertical arms, 15 armada-parent (a child can't lead an armada). The cruise
         // value-entry band is handled separately (by range). 16 (armada-child) is the one control a child keeps:
         // it's the release. 17 (Replace All) is a per-player preference like 12/13/14, so it isn't locked.
-        private val CHILD_LOCKED_IDS = setOf(0, 1, 3, 4, 5, 8, 9, 10, 11, 15)
+        private val CHILD_LOCKED_IDS = setOf(0, 1, 3, 4, 8, 9, 10, 11, 15)
 
         /** The Crew & Operations book. One of the two ids the old Advanced/Vanilla radio freed up. */
         const val BUTTON_CREW_BOOK = 6

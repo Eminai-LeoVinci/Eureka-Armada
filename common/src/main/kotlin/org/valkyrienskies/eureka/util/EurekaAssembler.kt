@@ -41,8 +41,7 @@ import kotlin.math.min
  *    a percentage over a computed target is a guess at the same thing. Floaters have no equivalent: more
  *    floaters than the waterline calls for just makes a boat ride high and roll, whereas more balloons
  *    straightforwardly climb better.
- *  - both floater and balloon: balloons sized for flight + floaters sized for the resting waterline; Eureka's
- *    water altitude-hold then pins the keel at the surface until the ship flies.
+ *  - both floater and balloon: balloons sized for flight + floaters sized for the resting waterline.
  *
  * Nothing is free in survival: the player must have the required floater/balloon items in inventory or the
  * whole assembly is cancelled with a chat message (kept in the chat history, press T) so the player can read

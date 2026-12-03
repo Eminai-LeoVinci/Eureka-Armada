@@ -431,11 +431,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     @Volatile
     private var pooledMass = 0.0
 
-    // Water altitude-hold state. Transient (re-latches from the ship's current Y on load): while a
-    // hybrid ship (floaters + balloons) has its keel in water, the vertical axis is pinned to
-    // holdTargetY instead of letting balloon lift float it back above the surface. holdEngaged adds
-    // hysteresis so surface chop doesn't flicker the mode on and off. Both touched only from physTick
-    // (physics thread, sequential per ship), so no synchronization is needed.
+    // Depth-hold state, for the submarine dive. Transient (re-latches from the hull's current Y on load):
+    // while the dive latch holds, the vertical axis is pinned to holdTargetY instead of being left to
+    // buoyancy. Both touched only from physTick (physics thread, sequential per ship), so no
+    // synchronization is needed.
     @JsonIgnore
     private var holdTargetY: Double? = null
 
@@ -476,9 +475,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     @Volatile
     var pressureHull = false
 
-    // The dive latch: set by descend with the keel wet on a pressure hull, held through the same wet
-    // hysteresis as the water lock, and what keeps the depth hold engaged whatever the Water Lock box says.
-    // Physics thread only.
+    // The dive latch: set by descend with the keel wet on a pressure hull, held through the wet hysteresis,
+    // and the one thing that engages the depth hold. Physics thread only.
     @JsonIgnore
     private var diveLatched = false
 
@@ -769,23 +767,11 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             )
         }
 
-        // Water altitude-hold ("Water Lock") engagement: a ship on the water pins its current Y instead of
-        // letting buoyancy or balloon lift float it off the surface. It rides the same wet/dry hysteresis
-        // computed above, so surface chop can't flicker it.
-        //
-        // The gate is the BOAT category rather than the old "has floaters AND balloons": the helm's Water
-        // Lock checkbox now lives on the Boats & Ships tab and reads the boat preset's own
-        // enableWaterAltitudeHold, so a hybrid gets the hold exactly while it is being a boat -- which is to
-        // say while it is touching water -- and a plain floaters-only boat can hold its waterline too, which
-        // it could not before.
-        val waterLock = cfg.enableWaterAltitudeHold && activeProfile == ControlProfile.BOAT && pooledFloaters > 0 &&
-            (inWater || (holdEngaged && stillInWater))
-
-        // The dive. A hull with a dry interior goes under on the descend key with its keel wet, whatever the
-        // Water Lock box says: the same hold that pins a boat to its waterline is driven down instead, and
-        // once the vessel is fully under it is the depth keeper outright. The latch survives through the wet
-        // hysteresis so a sub holds its depth hands-off, and lets go only when the hull leaves the water
-        // altogether (ascend until it pops) or stops being a pressure hull.
+        // The dive. A hull with a dry interior goes under on the descend key with its keel wet: the depth hold
+        // engages and is driven down, and once the vessel is fully under it is the depth keeper outright. The
+        // latch survives through the wet hysteresis so a sub holds its depth hands-off, and lets go only when
+        // the hull leaves the water altogether (ascend until it pops) or stops being a pressure hull. It is the
+        // only thing that engages the hold: a boat on the surface simply floats on her floaters.
         val diveOrdered = pooledPressureHull && stillInWater && lastUpImpulse < 0.0f
         // Ascend while not fully under is "surface, please": the latch lets go and the floaters (or balloons)
         // take the hull the rest of the way up, so a boat that never leaves the water entirely can still end
@@ -796,7 +782,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                 (diveLatched && holdEngaged && stillInWater && !surfaceOrdered)
         )
 
-        holdEngaged = !disassembling && !armadaAnchored && (waterLock || diveLatched)
+        holdEngaged = !disassembling && !armadaAnchored && diveLatched
         if (!holdEngaged) holdTargetY = null
 
         val buoyantFactorPerFloater = min(
@@ -804,11 +790,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             EurekaConfig.SERVER.maxFloaterBuoyantFactor
         )
 
-        // While the altitude-hold owns the vertical axis, keep core buoyancy neutral (1.0) so the
-        // hold isn't fighting a large floater-driven up-force; otherwise apply the floater buoyancy.
-        // Every member gets the SAME armada-wide factor, from the pooled floaters and combined mass: floaters
-        // hold up the vessel, not the hull they happen to sit in. The lead owns this for the whole formation --
-        // a child never sets it, so the two can't race depending on which ship's physTick ran last.
+        // Floater buoyancy. Every member gets the SAME armada-wide factor, from the pooled floaters and
+        // combined mass: floaters hold up the vessel, not the hull they happen to sit in. The lead owns this
+        // for the whole formation -- a child never sets it, so the two can't race depending on which ship's
+        // physTick ran last.
         // For the whole of a dive the natural lift is only something for the depth hold to fight, so it is
         // handed the configured neutral factor (0 by default) and the hold's gravity feed-forward carries the
         // weight. The WHOLE dive, not just the fully-submerged part: the profile flips at the surface as the
@@ -816,7 +801,6 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // shoved the hull up and out. See EurekaConfig.SERVER.submarineNeutralBuoyancy.
         val buoyantFactor = when {
             diveLatched -> EurekaConfig.SERVER.submarineNeutralBuoyancy
-            holdEngaged -> 1.0
             else -> 1.0 + pooledFloaters * buoyantFactorPerFloater
         }
         physShip.buoyantFactor = buoyantFactor
@@ -1040,8 +1024,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         }
 
         // True when there's a COMMANDED vertical -- live pilot input, OR a latched cruise climb/descend rate --
-        // so the water altitude-hold drives that rate; zero (a free set on release, or a latched rate trimmed
-        // to 0) lets it spring-hold the current altitude.
+        // so the depth hold drives that rate; zero (a free set on release, or a latched rate trimmed to 0)
+        // lets it spring-hold the current depth.
         val verticalInputActive = (effective?.upImpulse ?: 0.0f) != 0.0f
         lastUpImpulse = effective?.upImpulse ?: 0.0f
 
@@ -1055,7 +1039,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             // verticalInputActive (computed above) is true whenever the pilot actively presses
             // ascend/descend -- including while cruising -- so cruise holds the depth only until you
             // press a key, and ascend/descend never drops cruise.
-            applyWaterAltitudeHold(body, idealUpwardVel, verticalInputActive, damageSink)
+            applyDepthHold(body, idealUpwardVel, verticalInputActive, damageSink)
         } else {
             // Damage biases BOTH terms of the vertical system down by the settle rate. The drag term used
             // to damp vertical motion toward zero; damping it toward -sink instead makes a wounded airship
@@ -1139,14 +1123,13 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         return false
     }
 
-    // Vertical controller used while the water altitude-hold is engaged. It OWNS the Y axis and
-    // applies gravity feed-forward (-GRAVITY * mass), so the ship neither sinks nor needs balloon lift
-    // to stay put. On top of that it either drives a commanded velocity (player actively ascending/
-    // descending) or holds a latched Y with a critically-damped spring (hands off / cruising). Unlike
-    // the stock balloon force this net force can be up OR down, so it pins the ship against buoyancy
-    // that would otherwise float it out of the water. The force is purely vertical, so horizontal
-    // sailing speed and momentum are never touched -- no jolt, no slow-down.
-    private fun applyWaterAltitudeHold(
+    // Vertical controller used while the depth hold is engaged -- which is to say through a submarine's
+    // dive. It OWNS the Y axis and applies gravity feed-forward (-GRAVITY * mass), so the hull neither sinks
+    // nor surfaces on its own. On top of that it either drives a commanded velocity (player actively
+    // ascending/descending) or holds a latched Y with a critically-damped spring (hands off / cruising). The
+    // net force can be up OR down, so it holds the hull against whatever lift is left. The force is purely
+    // vertical, so horizontal speed and momentum are never touched -- no jolt, no slow-down.
+    private fun applyDepthHold(
         body: ArmadaBody,
         idealUpwardVel: Vector3dc,
         verticalInputActive: Boolean,
@@ -1154,8 +1137,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     ) {
         val vel = body.velocity
         val mass = body.mass
-        // A damaged hull is losing its buoyancy, so the water lock is not allowed to hold what the ship can
-        // no longer hold: the latched setpoint itself slides down at the settle rate, and the lock then does
+        // A damaged hull is losing its buoyancy, so the hold is not allowed to keep what the ship can no
+        // longer keep: the latched setpoint itself slides down at the settle rate, and the hold then does
         // its ordinary faithful job of keeping the hull ON a line that is now sinking. The pilot's ascend
         // drives against the same offset, so power spent climbing genuinely buys height back.
         if (damageSink > 0.0) {
@@ -2330,8 +2313,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         /**
          * One physics tick, in seconds. VS-core steps its physics at 60 Hz (the same figure the path
          * servo's stability note at [pathServo] is written against), and this file has always leaned on
-         * that rate implicitly; the water lock's sliding setpoint is just the first place that needs the
-         * number spelled out.
+         * that rate implicitly; the depth hold's sliding setpoint and a helmless hull's foundering ramp are
+         * where the number is spelled out.
          */
         private const val PHYS_DT = 1.0 / 60.0
     }
