@@ -70,7 +70,6 @@ object EurekaConfig {
         s.turnSpeed = 1.0
         s.turnAcceleration = 7.0
         s.waterThrustAssist = 8.0
-        s.enableWaterAltitudeHold = true
         s.doFluidDrag = false
         s.enginePowerLinear = 120000f
         s.turnAccelDelay = 1.2
@@ -96,10 +95,6 @@ object EurekaConfig {
     //
     // So: engineHeatGain is a floor, not a dial. Below roughly 0.05 an engine cannot outrun its own drain at
     // full throttle, whatever enginePowerLinear says. Raise power, not patience.
-    //
-    // enableWaterAltitudeHold comes along with the boat values and reads `true` here, which is inert: the
-    // hold is gated on activeProfile == BOAT at its one use site and the helm checkbox writes BOAT directly,
-    // so this preset's copy of the key is never read.
     @JvmStatic
     fun airshipDefaults(s: ShipHandling) {
         boatDefaults(s)
@@ -609,22 +604,6 @@ object EurekaConfig {
         @JsonSchema(description = "Allow Eureka controlled ships to be affected by fluid drag")
         var doFluidDrag = false
 
-        @JsonSchema(
-            description = "Water altitude-hold: a HYBRID ship (has both floaters AND balloons) pins its " +
-                "current Y the moment its keel touches water, so it sails on the surface instead of balloon " +
-                "lift floating it back into the air. Hands off the helm (or cruise) = hold; press descend/" +
-                "ascend to choose a new depth, which re-latches when you let go; rising clear of the water " +
-                "returns to normal in-air hover. Vertical-only, so sailing speed is unaffected."
-        )
-        var enableWaterAltitudeHold = true
-
-        @JsonSchema(
-            description = "Stiffness of the water altitude-hold spring. Higher pins the Y tighter and faster " +
-                "but can feel abrupt; lower is softer and may sag slightly. Critically damped, so it never " +
-                "oscillates. Default 9.0."
-        )
-        var waterAltitudeHoldStiffness = 9.0
-
         // The amount of speed that the ship can move at when the left/right impulse button is held down.
         @JsonSchema(
             description = "Base turn rate -- the turning speed for taps and short holds. Holding ramps the ship " +
@@ -754,9 +733,10 @@ object EurekaConfig {
         var balloonLiftMultiplier = 1.0
 
         @JsonSchema(
-            description = "How submerged the ship must be (fraction 0..1) for the water altitude-hold to " +
-                "ENGAGE. Once engaged it stays until the hull fully clears the water. Small = engages as soon " +
-                "as the keel touches. Default 0.05."
+            description = "How submerged the ship must be (fraction 0..1) to count as being on the water, which " +
+                "is what puts a HYBRID (floaters AND balloons) on the Boats & Ships category. Once it counts, " +
+                "it stays until the hull fully clears the water. Small = as soon as the keel touches. " +
+                "Default 0.05."
         )
         var waterAltitudeHoldMinOverlap = 0.05
 
@@ -1047,9 +1027,8 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Path playback: vertical speed in m/s below which the ship is commanded to hold level " +
-                "exactly. Small but load-bearing: the water altitude hold only latches its depth while the " +
-                "commanded vertical is precisely zero, so a permanently jittering near-zero command would knock " +
-                "it out of hold every tick and the ship would slowly sink. Default 0.15."
+                "exactly, so a near-zero command that never quite settles cannot keep nudging the hull up and " +
+                "down. Default 0.15."
         )
         var pathVerticalDeadband = 0.15
 
@@ -1317,10 +1296,8 @@ object EurekaConfig {
         var followVerticalGain = 0.5
 
         @JsonSchema(
-            description = "Ship following: altitude error in blocks below which no vertical is commanded at all. " +
-                "Not just a nicety -- the water altitude hold latches its depth only while the commanded " +
-                "vertical is exactly zero, so without a deadband a ship at station would flick the hold on and " +
-                "off every tick. Default 2.0."
+            description = "Ship following: altitude error in blocks below which no vertical is commanded at all, " +
+                "so a ship at station is not chasing every block of difference in height. Default 1.5."
         )
         var followVerticalDeadband = 1.5
 

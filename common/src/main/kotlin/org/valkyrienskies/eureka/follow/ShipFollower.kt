@@ -329,10 +329,9 @@ class ShipFollower(
         }
 
         // region elevation
-        // Exactly zero inside the deadband, which is load-bearing rather than tidy: the water altitude hold
-        // latches its depth only while the commanded vertical is zero, so a permanently jittering near-zero
-        // command would knock it out of hold every tick and the ship would slowly sink. The orbit holds the
-        // same height the station would -- the leader's level, keel-matched.
+        // Exactly zero inside the deadband, so a ship at station is not nudged up and down by a near-zero
+        // command that never quite settles. The orbit holds the same height the station would -- the leader's
+        // level, keel-matched.
         // A follower will wet its keel to keep station, but it will not go under.
         //
         // The station's height is the leader's, keel-matched, which is right up until the leader is sinking
