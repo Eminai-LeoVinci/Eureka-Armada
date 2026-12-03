@@ -15,10 +15,13 @@ import net.minecraft.network.chat.Component
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaConfigLoader
 import org.valkyrienskies.eureka.item.ChanceSpec
+import org.valkyrienskies.mod.common.config.VSGameConfig
+import org.valkyrienskies.mod.util.logger
 import kotlin.reflect.KMutableProperty0
 
 /**
- * "/armada cannons ..." and "/armada cannonballs ..." -- live gunnery tuning from chat.
+ * "/armada cannons ...", "/armada cannonballs ..." and "/armada waves ..." -- live gunnery and ocean-swell tuning
+ * from chat.
  *
  * Every leaf is a GET when bare and a SET with a value. A SET writes the live [EurekaConfig.SERVER]
  * singleton -- each firing site reads the config per shot, so the next shot obeys -- and then persists it
@@ -40,6 +43,7 @@ object ArmadaTuningCommand {
             literal("armada")
                 .then(cannons())
                 .then(cannonballs())
+                .then(waves())
         )
     }
 
@@ -344,6 +348,99 @@ object ArmadaTuningCommand {
         for (line in lines) src.sendSuccess({ Component.literal("  $line").withStyle(ChatFormatting.AQUA) }, false)
         return 1
     }
+
+    // endregion
+
+    // region /armada waves
+
+    // The wave bob lives in our VS2 build on 1.21.x, so these edit VS2's live Ocean Waves server config (the
+    // physics tick reads it every tick) and write the value back to VS2's own config file.
+
+    private fun waves(): LiteralArgumentBuilder<CommandSourceStack> {
+        val cfg = VSGameConfig.SERVER.OceanWaves
+        return literal("waves")
+            .requires { gate(it) }
+            .executes { wavesInfo(it) }
+            .then(literal("info").executes { wavesInfo(it) })
+            .then(literal("on").executes { storeWave(it, "waves", "enableWaveBuoyancy", true, "on") { cfg.enableWaveBuoyancy = true } })
+            .then(literal("off").executes { storeWave(it, "waves", "enableWaveBuoyancy", false, "off") { cfg.enableWaveBuoyancy = false } })
+            .then(waveDouble("height", "wave height", "blocks", "waveHeight", cfg::waveHeight))
+            .then(waveDouble("speed", "wave speed", "x", "waveSpeed", cfg::waveSpeed))
+            .then(waveDouble("scale", "wave scale", "x", "horizontalScale", cfg::horizontalScale))
+            .then(waveDouble("stiffness", "wave stiffness", "", "stiffness", cfg::stiffness))
+            .then(waveDouble("damping", "wave damping", "", "damping", cfg::damping))
+            .then(waveInt("grid", "wave sample grid", "per side", "sampleGrid", cfg::sampleGrid))
+            .then(waveInt("iterations", "wave iterations", "", "iterations", cfg::iterations))
+            .then(waveDouble("phase", "wave phase", "s", "phaseOffset", cfg::phaseOffset))
+    }
+
+    private fun wavesInfo(ctx: CommandContext<CommandSourceStack>): Int {
+        val cfg = VSGameConfig.SERVER.OceanWaves
+        val src = ctx.source
+        src.sendSuccess({ Component.literal("Ocean waves:").withStyle(ChatFormatting.GOLD) }, false)
+        val lines = listOf(
+            "waves = " + (if (cfg.enableWaveBuoyancy) "on" else "off"),
+            "height = ${cfg.waveHeight} blocks, speed = ${cfg.waveSpeed}x, scale = ${cfg.horizontalScale}x",
+            "stiffness = ${cfg.stiffness}, damping = ${cfg.damping}",
+            "grid = ${cfg.sampleGrid} per side, iterations = ${cfg.iterations}, phase = ${cfg.phaseOffset} s",
+            "height, speed, scale and iterations must match the shader's VS2 Ocean Swells settings"
+        )
+        for (line in lines) src.sendSuccess({ Component.literal("  $line").withStyle(ChatFormatting.AQUA) }, false)
+        return 1
+    }
+
+    private fun waveDouble(word: String, label: String, unit: String, key: String, prop: KMutableProperty0<Double>):
+        LiteralArgumentBuilder<CommandSourceStack> =
+        literal(word)
+            .executes { show(it, label, "${prop.get()} $unit") }
+            .then(
+                argument("value", DoubleArgumentType.doubleArg(0.0)).executes { ctx ->
+                    val value = DoubleArgumentType.getDouble(ctx, "value")
+                    storeWave(ctx, label, key, value, "$value $unit") { prop.set(value) }
+                }
+            )
+
+    private fun waveInt(word: String, label: String, unit: String, key: String, prop: KMutableProperty0<Int>):
+        LiteralArgumentBuilder<CommandSourceStack> =
+        literal(word)
+            .executes { show(it, label, "${prop.get()} $unit") }
+            .then(
+                argument("value", IntegerArgumentType.integer(1)).executes { ctx ->
+                    val value = IntegerArgumentType.getInteger(ctx, "value")
+                    storeWave(ctx, label, key, value, "$value $unit") { prop.set(value) }
+                }
+            )
+
+    private fun storeWave(
+        ctx: CommandContext<CommandSourceStack>, label: String, key: String, value: Any, shown: String, write: () -> Unit
+    ): Int {
+        write()
+        saveWave(key, value)
+        ctx.source.sendSuccess({ Component.literal("$label = $shown").withStyle(ChatFormatting.GREEN) }, true)
+        return 1
+    }
+
+    /**
+     * Writes one Ocean Waves value to VS2's server config file. VS2 keeps its config values in a name-keyed map of
+     * NeoForge ConfigValues (the Forge Config API Port), which isn't on Armada's compile classpath, hence the
+     * reflection. Only a value filed under "Ocean Waves" is written, so a same-named key elsewhere is never touched.
+     * A failed save still leaves the live value set until the next restart.
+     */
+    private fun saveWave(key: String, value: Any) {
+        try {
+            val map = Class.forName("org.valkyrienskies.mod.common.config.VSConfigUpdater")
+                .getMethod("getForgeConfigValuesMap").invoke(null) as Map<*, *>
+            val entry = map[key] ?: return
+            val path = entry.javaClass.getMethod("getPath").invoke(entry) as List<*>
+            if (path.firstOrNull() != "Ocean Waves") return
+            entry.javaClass.getMethod("set", Any::class.java).invoke(entry, value)
+            entry.javaClass.getMethod("save").invoke(entry)
+        } catch (e: Exception) {
+            logger.warn("Couldn't save VS2 Ocean Waves '{}' to its config file", key, e)
+        }
+    }
+
+    private val logger by logger()
 
     // endregion
 }
