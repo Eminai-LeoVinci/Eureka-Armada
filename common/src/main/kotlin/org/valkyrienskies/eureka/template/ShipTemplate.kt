@@ -1,5 +1,6 @@
 package org.valkyrienskies.eureka.template
 
+import com.mojang.logging.LogUtils
 import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.Registries
 import net.minecraft.nbt.CompoundTag
@@ -15,8 +16,10 @@ import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.entity.decoration.BlockAttachedEntity
 import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.entity.player.Player
-import net.minecraft.world.entity.raid.Raider
 import net.minecraft.world.level.block.Block
+import net.minecraft.world.Clearable
+import net.minecraft.world.level.block.EntityBlock
+import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate
@@ -30,9 +33,11 @@ import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.eureka.EurekaMod
 import org.valkyrienskies.eureka.block.HelmMark
 import org.valkyrienskies.eureka.block.ShipHelmBlock
+import org.valkyrienskies.eureka.blockentity.EngineBlockEntity
 import org.valkyrienskies.eureka.bottle.ThrownShipBottle
 import org.valkyrienskies.eureka.cannon.CannonShot
 import org.valkyrienskies.eureka.crew.GunnerMounts
+import org.valkyrienskies.eureka.pirate.PirateCrewTypes
 import org.valkyrienskies.eureka.pirate.PirateShips
 import org.valkyrienskies.mod.common.entity.ShipMountingEntity
 import org.valkyrienskies.mod.compat.voxy.VoxyLodRefresh
@@ -77,6 +82,8 @@ object ShipTemplate {
      * the scan, not the ship: a long thin hull is cheap, a 200-cube is not. Matched to the same order of magnitude
      * as [org.valkyrienskies.eureka.armada.SubAir]'s fill cap for consistency.
      */
+    private val LOGGER = LogUtils.getLogger()
+
     const val MAX_CAPTURE_CELLS = 8_000_000L
 
     /** How far past a hull's world box a mounted gun crew can sit and still count as aboard. */
@@ -87,7 +94,10 @@ object ShipTemplate {
 
     sealed interface Outcome
     class Failed(val message: String) : Outcome
-    class Captured(val id: Identifier, val blocks: Int, val entities: Int, val size: BlockPos) : Outcome
+    class Captured(val id: Identifier, val blocks: Int, val capturedEntities: List<Entity>, val size: BlockPos) : Outcome {
+        /** How many entities went into the template -- the live originals themselves are [capturedEntities]. */
+        val entities: Int get() = capturedEntities.size
+    }
     class Placed(val id: Identifier, val at: BlockPos, val size: BlockPos) : Outcome
 
     /**
@@ -183,6 +193,41 @@ object ShipTemplate {
             max
         )
 
+        // Sealed-cargo check, BEFORE anything downstream trusts this record. The fill reads each block
+        // entity with level.getBlockEntity and stores nbt = null when that returns null -- which it DOES,
+        // without a whisper of an exception, for a chunk whose block entities have not finished waking
+        // (seen once: a big moored hull bottled seconds after login with the server 160+ ticks behind on
+        // the async chunk pipeline; the bottle came back hollow and the deletion spilled the real cargo
+        // into the sea). A capture is re-runnable and destroys nothing, so the safe answer to unreadable
+        // holds is to refuse the whole thing and let the captain try again in a moment.
+        run {
+            var missing = 0
+            for (palette in template.palettes) {
+                for (info in palette.blocks()) {
+                    if (!info.state.hasBlockEntity()) continue
+                    // hasBlockEntity is a claim about the BLOCK; a multi-part block only backs it at one
+                    // part (a cannon's breech, never its muzzle half), and vanilla answers that per STATE
+                    // through newBlockEntity -- null there means this state never owns data to copy, so
+                    // a null template tag for it is correct, not a miscarried capture.
+                    val owner = info.state.block as? EntityBlock ?: continue
+                    if (owner.newBlockEntity(min.offset(info.pos), info.state) == null) continue
+                    if (info.nbt == null || info.nbt!!.isEmpty) missing++
+                }
+            }
+            if (missing > 0) {
+                manager.remove(id)
+                LOGGER.warn(
+                    "Refused to capture {}: {} block-entity blocks had no data to copy " +
+                        "(chunks not fully loaded?). Nothing was taken.",
+                    id, missing
+                )
+                return Failed(
+                    " of the ship's containers could not be read -- " +
+                        "she is not fully loaded yet. Give her a moment and try again."
+                )
+            }
+        }
+
         // MUST follow the fill: vs$fillFromVoxelSet ends by clearing entityInfoList, so anything added before it
         // would be silently dropped.
         val entities = captureEntities(level, ship, template, min, max, admitRaiders)
@@ -233,6 +278,12 @@ object ShipTemplate {
      * Loose items and experience orbs are skipped too, and for a different reason: they are not part of a
      * ship, and carrying them makes a bottle a duplicator -- restored on release, then captured again by the
      * next bottling, a copy deeper every cycle.
+     *
+     * ## Serialization only
+     * Nothing here removes the live originals -- most callers are photographing a standing ship (blueprints,
+     * `/vs template save`, pirate authoring) and must leave it untouched. The returned list is exactly what
+     * went into the template, so the one caller that IS about to delete the ship (the bottle) can discard
+     * those, and only those.
      */
     private fun captureEntities(
         level: ServerLevel,
@@ -241,7 +292,7 @@ object ShipTemplate {
         min: BlockPos,
         max: BlockPos,
         admitRaiders: Boolean = false
-    ): Int {
+    ): List<Entity> {
         val box = AABB(
             min.x.toDouble(), min.y.toDouble(), min.z.toDouble(),
             (max.x + 1).toDouble(), (max.y + 1).toDouble(), (max.z + 1).toDouble()
@@ -255,7 +306,7 @@ object ShipTemplate {
                 v.y >= -1.0 && v.y <= spanY + 1.0 &&
                 v.z >= -1.0 && v.z <= spanZ + 1.0
 
-        var captured = 0
+        val captured = ArrayList<Entity>()
         val candidates = level.getEntitiesOfClass(Entity::class.java, box) {
             it !is Player &&
                 // Passengers are excluded because whatever carries them writes them into its own NBT --
@@ -263,10 +314,10 @@ object ShipTemplate {
                 // would silently drop every gunner from the design it exists to crew.
                 (!it.isPassenger || (admitRaiders && GunnerMounts.isGunner(it))) &&
                 // Living things are cargo, not ship -- except furniture (armour stands) and, for pirate-hull
-                // authoring only, the raider crew that IS the design plus any egg-mounted gun crew (which
+                // authoring only, the crew that IS the design plus any egg-mounted gun crew (which
                 // may be ANY mob -- undead hulls are the plan). See the capture() doc on admitRaiders.
                 (it !is LivingEntity || it is ArmorStand ||
-                    (admitRaiders && (it is Raider || GunnerMounts.isGunner(it)))) &&
+                    (admitRaiders && (PirateCrewTypes.eligible(it) || GunnerMounts.isGunner(it)))) &&
                 // Loose items and orbs are not part of a ship, and capturing them is how a bottle turns into
                 // a duplicator. A dropped stack is written into the template as an entity, laid back out on
                 // release, and -- because it is on the deck of the ship that just came out -- captured again
@@ -344,7 +395,7 @@ object ShipTemplate {
                 continue // one bad fixture must not cost us the whole ship
             }
 
-            if (admitRaiders && (entity is Raider || GunnerMounts.isGunner(entity))) {
+            if (admitRaiders && (PirateCrewTypes.eligible(entity) || GunnerMounts.isGunner(entity))) {
                 // A crew member generated an ocean from anywhere must still be aboard when someone finally
                 // sails near, so no despawning; and no patrolling, because patrol AI is a marching order to
                 // the nearest village and the deck is where these two belong. Done on the TAG rather than the
@@ -384,7 +435,7 @@ object ShipTemplate {
             )
 
             template.entityInfoList.add(StructureTemplate.StructureEntityInfo(relative, anchor, tag))
-            captured++
+            captured.add(entity)
         }
         return captured
     }
@@ -451,8 +502,92 @@ object ShipTemplate {
         }
     }
 
+    /**
+     * Empty everything [name] carries, and save it: chests, barrels and every other container, engine fuel, cannon
+     * powder and shot, jukebox discs and lectern books, and on entities item-frame items, armor-stand gear and
+     * minecart or boat chests. For a ship the shipwright builds or bottles from a blueprint: the page keeps the
+     * contents (it is a record of the ship), but the shipwright builds the HULL, and building the cargo back in
+     * duplicated everything aboard the original once per build.
+     *
+     * The wheels forget the original's crew the same way: its articles (the roster) and which crew each captain
+     * bound to it. A new hull carrying them mustered the original's crew on assembly, and refused because they were
+     * already crewing the original.
+     *
+     * The template named here must be a COPY that nothing else refers to (see [copy]).
+     *
+     * A block entity is emptied by loading it and asking it to clear itself (every container, Armada's engines and
+     * cannons included, is Clearable), so modded containers empty too without this file knowing their keys. The
+     * known item keys are dropped as well, which also covers anything that would not load. Engines come back
+     * cold, as a never-fired engine would.
+     */
+    fun emptyContents(level: ServerLevel, name: String): Boolean {
+        val template = find(level, name) ?: return false
+        for (palette in template.palettes) {
+            val blocks = palette.blocks()
+            for (i in blocks.indices) {
+                val info = blocks[i]
+                val tag = info.nbt ?: continue
+                if (info.state.block is ShipHelmBlock) {
+                    tag.remove(CREW_ROSTER_KEY)
+                    tag.remove(CREW_BINDINGS_KEY)
+                }
+                val (state, emptied) = emptied(level, info.pos, info.state, tag)
+                blocks[i] = StructureTemplate.StructureBlockInfo(info.pos, state, emptied)
+            }
+        }
+        for (entity in template.entityInfoList) {
+            for (key in ENTITY_CARGO_KEYS) entity.nbt.remove(key)
+        }
+        return save(level, name)
+    }
+
+    private fun emptied(
+        level: ServerLevel, pos: BlockPos, state: BlockState, tag: CompoundTag
+    ): Pair<BlockState, CompoundTag> {
+        val blockEntity = try {
+            BlockEntity.loadStatic(pos, state, tag, level.registryAccess())
+        } catch (_: Throwable) {
+            null
+        }
+        var out: CompoundTag? = null
+        if (blockEntity is Clearable) {
+            out = try {
+                blockEntity.clearContent()
+                // Saved without the metadata and given back the type id the template had, which is the shape
+                // the template stores a block entity in.
+                blockEntity.saveWithoutMetadata(level.registryAccess()).also { saved ->
+                    tag.get("id")?.let { saved.put("id", it.copy()) }
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val result = out ?: tag.copy()
+        for (key in BLOCK_CARGO_KEYS) result.remove(key)
+        if (blockEntity is EngineBlockEntity) {
+            result.putInt("FuelLeft", 0)
+            result.putInt("PrevFuelTotal", 0)
+            result.putFloat("Heat", 0f)
+            return cooled(state) to result
+        }
+        return state to result
+    }
+
+    /** Item-bearing keys on block entities: containers, jukebox, lectern, decorated pot, Armada's engine and cannon. */
+    private val BLOCK_CARGO_KEYS = listOf(
+        "Items", "Item", "item", "RecordItem", "Book", "FuelSlot", "Powder", "Powder2", "Powder3", "Shot"
+    )
+
+    /** Item-bearing keys on entities: frames, armor stands and mobs, chest minecarts and boats, saddles. */
+    private val ENTITY_CARGO_KEYS = listOf(
+        "Item", "Items", "equipment", "ArmorItems", "HandItems", "body_armor_item", "Inventory", "SaddleItem",
+        "DecorItem", "ArmorItem"
+    )
+
     /** Mirrors the private constants in ShipHelmBlockEntity; the tags are written by that class, not this one. */
     private const val REMEMBERED_SHIP_KEY = "vs_eureka:remembered_ship"
+    private const val CREW_ROSTER_KEY = "vs_eureka:crew"
+    private const val CREW_BINDINGS_KEY = "vs_eureka:crew_bindings"
     private const val SHIP_SLUG_KEY = "vs_eureka:ship_slug"
     private const val BOTTLE_BINDING_KEY = "vs_eureka:bottle_binding"
     private const val PIRATE_TEMPLATE_KEY = "vs_eureka:pirate_template"

@@ -1,6 +1,7 @@
 package org.valkyrienskies.eureka.fabric;
 
 import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.terraformersmc.modmenu.api.ConfigScreenFactory;
 import com.terraformersmc.modmenu.api.ModMenuApi;
 import net.fabricmc.api.ClientModInitializer;
@@ -13,6 +14,7 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
 import net.minecraft.client.renderer.entity.EntityRenderers;
@@ -27,6 +29,8 @@ import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.fabric.mixin.client.MixinItemBlockRenderTypes;
 import org.valkyrienskies.eureka.EurekaConfigLoader;
 import org.valkyrienskies.eureka.EurekaEntities;
+import org.valkyrienskies.eureka.ship.ShipCombat;
+import org.valkyrienskies.eureka.crew.CrewOverboard;
 import org.valkyrienskies.eureka.EurekaItems;
 import org.valkyrienskies.eureka.EurekaMod;
 import org.valkyrienskies.eureka.armada.ArmadaBindings;
@@ -34,6 +38,7 @@ import org.valkyrienskies.eureka.armada.ArmadaCommand;
 import org.valkyrienskies.eureka.blockentity.renderer.CannonBlockEntityRenderer;
 import org.valkyrienskies.eureka.blockentity.renderer.ShipHelmBlockEntityRenderer;
 import org.valkyrienskies.eureka.blueprint.BlueprintPages;
+import org.valkyrienskies.eureka.cannon.CannonShot;
 import org.valkyrienskies.eureka.crew.CrewDuties;
 import org.valkyrienskies.eureka.crew.FireAtWill;
 import org.valkyrienskies.eureka.crew.FireBrigade;
@@ -44,24 +49,22 @@ import org.valkyrienskies.eureka.fabric.client.blueprint.BlueprintScreen;
 import org.valkyrienskies.eureka.fabric.client.shipwright.ShipwrightScreen;
 import org.valkyrienskies.eureka.shipwright.ShipwrightMenu;
 import org.valkyrienskies.eureka.fabric.client.ArmadaPocketOccluder;
-import org.valkyrienskies.eureka.fabric.client.CannonRangeRenderer;
+import org.valkyrienskies.eureka.fabric.client.SubAirWindowHook;
 import org.valkyrienskies.eureka.fabric.client.PathHud;
 import org.valkyrienskies.eureka.fabric.client.PathKeybinds;
 import org.valkyrienskies.eureka.fabric.client.PathRenderer;
-import org.valkyrienskies.eureka.fabric.client.PirateZoneRenderer;
-import org.valkyrienskies.eureka.fabric.client.WreckBoxRenderer;
 import org.valkyrienskies.eureka.follow.ShipFollows;
 import org.valkyrienskies.eureka.path.ClientPathState;
 import org.valkyrienskies.eureka.path.PathCommand;
 import org.valkyrienskies.eureka.path.ShipPaths;
 import org.valkyrienskies.eureka.client.EurekaSpeedHud;
+import org.valkyrienskies.eureka.command.ArmadaTuningCommand;
 import org.valkyrienskies.eureka.command.EurekaAssemblerCommand;
 import org.valkyrienskies.eureka.command.PirateCommand;
 import org.valkyrienskies.eureka.pirate.PirateGunnery;
 import org.valkyrienskies.eureka.pirate.PirateShips;
 import org.valkyrienskies.eureka.ship.ShipFoundering;
 import org.valkyrienskies.eureka.ship.ShipWreck;
-import org.valkyrienskies.eureka.command.MaterialCommand;
 import org.valkyrienskies.eureka.command.ShipTemplateCommand;
 import org.valkyrienskies.eureka.command.ShipWeightCommand;
 import org.valkyrienskies.eureka.fabric.registry.FuelRegistryImpl;
@@ -102,14 +105,14 @@ public class EurekaModFabric implements ModInitializer {
             // "/vs template save|load|list" -- DEV ONLY, remove before release. Proves the ship
             // serialization round trip that blueprints, bottled ships and pirate worldgen all rest on.
             ShipTemplateCommand.INSTANCE.register(dispatcher);
-            // DEV ONLY: the shipwright material classifier bench -- strip with the ROADMAP 6c sweep.
-            MaterialCommand.INSTANCE.register(dispatcher);
             // "/vs pirate set-mark ..." -- DEV ONLY, remove before release. The pirate machinery's harness.
             PirateCommand.INSTANCE.register(dispatcher);
             // "/armada bind|unbind|list" -- its own root literal, not under /vs.
             ArmadaCommand.INSTANCE.register(dispatcher);
             // "/armada route list|info|rename|delete|stop" -- merges onto the same "armada" literal.
             PathCommand.INSTANCE.register(dispatcher);
+            // "/armada cannons|cannonballs ..." -- live gunnery tuning; merges onto the same "armada" literal.
+            ArmadaTuningCommand.INSTANCE.register(dispatcher);
         });
 
         // Register the S2C armada-bond snapshot payload (both sides need the codec).
@@ -132,6 +135,8 @@ public class EurekaModFabric implements ModInitializer {
         // The armada collides with the world through the weld itself, so there is no per-tick collision solver here.
         ServerTickEvents.END_WORLD_TICK.register(level -> {
             ArmadaBindings.INSTANCE.reconcile(level);
+            // Crewman overboard in peacetime: put him back on his deck (see CrewOverboard).
+            CrewOverboard.INSTANCE.tick(level);
             ArmadaNetworkingFabric.INSTANCE.broadcastBonds(level);
             // Ship paths: re-arm any ship whose saved route binding outlived its follower (a world reload, or a
             // ship that drifted out of simulation and back), then advance any recording (sampling the keel,
@@ -164,13 +169,19 @@ public class EurekaModFabric implements ModInitializer {
             // Helm-less ships foundering -- every ship's, not just the pirates': the water probes physTick
             // cannot make, the settle watch, and the seabed/ground breakup.
             ShipFoundering.INSTANCE.tick(level);
-            // The wreck-box overlay's snapshot. Every tick rather than ShipFoundering's one-in-twenty,
-            // because the whole point of the overlay is watching the moment the box goes live. Costs one
-            // boolean read while "/vs wreck-box" is off, which is always, outside a debugging session.
-            ShipWreck.INSTANCE.publish(level);
             PathNetworkingFabric.INSTANCE.broadcast(level);
         });
 
+        // Pirate rarity and the hull mix are worldgen DATA, which a config cannot normally reach. This
+        // writes the configured values over the loaded registries while the registries exist and no level
+        // does, which is the one moment both are true. See PirateWorldgen.
+        ServerLifecycleEvents.SERVER_STARTING.register(PirateWorldgen.INSTANCE::apply);
+
+        // Crewman overboard bookkeeping lives for one server session.
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            CrewOverboard.clear();
+            ShipCombat.clear();
+        });
         // Ship paths are held in singletons, which in single player outlive the world -- quitting to the title
         // screen stops the server but leaves them standing. Dropping them here is what makes logging back in look
         // like a fresh load, which is the whole basis of the saved-binding resume. See ShipPaths.reset.
@@ -195,6 +206,34 @@ public class EurekaModFabric implements ModInitializer {
             ShipFoundering.INSTANCE.reset();
             PathNetworkingFabric.INSTANCE.resetServer();
         });
+    }
+
+    /** "/vs sub-occluder ..." -- the pocket occluder's master switch and its debug view (restored pixels in green). */
+    @Environment(EnvType.CLIENT)
+    private static int subOccluder(final com.mojang.brigadier.context.CommandContext<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> ctx,
+        final boolean enabled, final boolean debug) {
+        EurekaConfig.CLIENT.setSubmarineOccluder(enabled);
+        ArmadaPocketOccluder.setDebug(debug);
+        if (!enabled) {
+            ArmadaPocketOccluder.clear();
+        }
+        EurekaConfigLoader.save();
+        return subStatus(ctx);
+    }
+
+    /** "/vs sub-status" -- everything the submarine rendering is currently doing, in one line. */
+    @Environment(EnvType.CLIENT)
+    private static int subStatus(final com.mojang.brigadier.context.CommandContext<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> ctx) {
+        ctx.getSource().sendFeedback(Component.literal("Pocket occluder: " + ArmadaPocketOccluder.describe()));
+        ctx.getSource().sendFeedback(Component.literal("Exterior fog: " + EurekaConfig.CLIENT.getSubmarineExteriorFog()
+            + " (start " + EurekaConfig.CLIENT.getSubmarineFogStart() + ", end " + EurekaConfig.CLIENT.getSubmarineFogEnd()
+            + ") | legacy underwater: " + EurekaConfig.CLIENT.getSubmarineShaderLegacyUnderwater()
+            + " | window water: " + EurekaConfig.CLIENT.getSubmarineWindowWater()
+            + " | shaderpack active: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.shaderPackInUse()
+            + " | camera in submerged pocket: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.cameraSubmergedInPocket()));
+        ctx.getSource().sendFeedback(Component.literal("Windows: " + SubAirWindowHook.describe()));
+        ctx.getSource().sendFeedback(Component.literal("Census: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.census()));
+        return 1;
     }
 
     @Environment(EnvType.CLIENT)
@@ -229,13 +268,6 @@ public class EurekaModFabric implements ModInitializer {
             PathNetworkingFabric.INSTANCE.registerClient();
             PathKeybinds.INSTANCE.register();
             PathRenderer.INSTANCE.register();
-            // Pirate proximity zones as wireframe spheres, off until "/vs pirate-zones true". DEV ONLY.
-            PirateZoneRenderer.INSTANCE.register();
-            // The cannon engage-range wireframe, its sibling in every respect.
-            CannonRangeRenderer.INSTANCE.register();
-            // The wreck collision box: green while it is only a plan, red once it IS the ship's collision.
-            // Off until "/vs wreck-box true". DEV ONLY.
-            WreckBoxRenderer.INSTANCE.register();
             PathHud.INSTANCE.register();
 
             // The Shipwright's Bench is built into the CUTOUT layer, not SOLID. Its model carries the
@@ -256,10 +288,11 @@ public class EurekaModFabric implements ModInitializer {
                 (handler, client) -> ClientPathState.INSTANCE.clear()
             );
 
-            // Submarines: write depth for every sub-air voxel before the world's translucent pass so the sea
-            // surface stops drawing inside a hull. Toggled live by "/vs pocket-occluder" so one session can
-            // compare off / on / debug without a relaunch.
+            // Submarines: the pocket occluder that hides the sea inside a hull. Its frame hooks are the Sodium
+            // mixin (MixinSodiumWorldRendererPocket); this only announces the config state.
             ArmadaPocketOccluder.register();
+            // And, under a shaderpack, the hook that turns a hull's window faces into the sea's edge.
+            SubAirWindowHook.register();
 
             BlockEntityRenderers.register(
                 EurekaBlockEntities.INSTANCE.getSHIP_HELM().get(),
@@ -284,10 +317,43 @@ public class EurekaModFabric implements ModInitializer {
 
             // A cannonball flies as whichever grade of shot was loaded, so copper and netherite are told
             // apart in the air. Same mechanism as the bottle: the entity reports its own stack each frame.
+            //
+            // Culling off: Sodium culls entities by the render SECTION they stand in, and a shot past the
+            // loaded-chunk line stands in no section at all -- tracked by the server
+            // (MixinCannonShotTracking) yet skipped by the renderer. The distance gate stays the entity's
+            // own shouldRenderAtSqrDistance, so /vs cannonball-render-distance still rules the draw.
+            // (1.21.1 does the same through Entity.noCulling; that field is gone here and the switch
+            // lives on the renderer.)
             EntityRenderers.register(
                 EurekaEntities.INSTANCE.getCANNON_SHOT().get(),
-                ThrownItemRenderer::new
+                context -> new ThrownItemRenderer<CannonShot>(context) {
+                    @Override
+                    protected boolean affectedByCulling(final CannonShot entity) {
+                        return false;
+                    }
+                }
             );
+
+            // A shot past the loaded-chunk line stops being ticked by the client, but keeps receiving
+            // the server's per-tick positions -- and the renderer draws every entity lerped from the
+            // xo/yo/zo anchors, which only setOldPosAndRot() advances and only ticking calls. Frozen
+            // anchor + moving position = every frame sweeping the ball between the loaded-chunk line
+            // and wherever it really is: a rubber-band ghost that reads as several balls at once. So
+            // after the world's own entity ticking, advance exactly the shots vanilla starved, anchor
+            // first and then tick, in the same order tickNonPassenger does it -- the anchor half is
+            // the whole cure, and skipping it was the difference between this working and not. Near
+            // shots ticked normally this tick and are skipped, so nothing ever runs twice.
+            ClientTickEvents.END_WORLD_TICK.register(clientLevel -> {
+                for (final var candidate : clientLevel.entitiesForRendering()) {
+                    if (!(candidate instanceof CannonShot shot)) {
+                        continue;
+                    }
+                    if (shot.getLastClientTick() != clientLevel.getGameTime()) {
+                        shot.setOldPosAndRot();
+                        shot.tick();
+                    }
+                }
+            });
 
 
             // Top-center piloted-ship speed overlay, toggled by the helm menu's "Display Speed" checkbox.
@@ -307,76 +373,80 @@ public class EurekaModFabric implements ModInitializer {
             ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
                 dispatcher.register(
                     ClientCommandManager.literal("vs")
-                        .then(ClientCommandManager.literal("cruise-cancel-debug")
-                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
-                                .executes(ctx -> {
-                                    boolean enabled = BoolArgumentType.getBool(ctx, "enabled");
-                                    EurekaConfig.SERVER.setDebugCruiseCancel(enabled);
-                                    EurekaConfigLoader.save();
-                                    ctx.getSource().sendFeedback(
-                                        Component.literal("Eureka cruise-cancel debug " + (enabled ? "enabled" : "disabled"))
-                                    );
-                                    return 1;
-                                })))
-                        .then(ClientCommandManager.literal("pocket-occluder")
-                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
-                                .executes(ctx -> {
-                                    ArmadaPocketOccluder.setEnabled(BoolArgumentType.getBool(ctx, "enabled"));
-                                    ctx.getSource().sendFeedback(
-                                        Component.literal("Pocket occluder: " + ArmadaPocketOccluder.describe()));
-                                    return 1;
-                                })))
-                        .then(ClientCommandManager.literal("pocket-occluder-debug")
-                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
-                                .executes(ctx -> {
-                                    ArmadaPocketOccluder.setDebug(BoolArgumentType.getBool(ctx, "enabled"));
-                                    ctx.getSource().sendFeedback(
-                                        Component.literal("Pocket occluder: " + ArmadaPocketOccluder.describe()));
-                                    return 1;
-                                })))
-                        .then(ClientCommandManager.literal("pocket-occluder-status")
+                        // "/vs cannonball-render-distance [blocks]": how far this CLIENT draws cannonballs.
+                        // Genuinely client-local (a draw cull, not a server value), so unlike the toggles
+                        // around it this one also works on a dedicated server. The server entity tracking
+                        // still caps visibility at 1024 blocks regardless (MixinCannonShotTracking unlinks it from view distance).
+                        .then(ClientCommandManager.literal("cannonball-render-distance")
                             .executes(ctx -> {
-                                ctx.getSource().sendFeedback(
-                                    Component.literal("Pocket occluder: " + ArmadaPocketOccluder.describe()));
+                                ctx.getSource().sendFeedback(Component.literal(
+                                    "Cannonball render distance: " + EurekaConfig.CLIENT.getCannonShotRenderDistance()
+                                        + " blocks (server tracking caps visibility at 1024)"));
                                 return 1;
-                            }))
-                        // "/vs pirate-zones <bool>": draw the pirate proximity spheres. The flag lives on the
-                        // COMMON PirateShips object so the integrated-server tick publishes snapshots the render
-                        // thread can read. Single-player only, like every toggle above. DEV ONLY, strip-listed.
-                        .then(ClientCommandManager.literal("pirate-zones")
-                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                            })
+                            .then(ClientCommandManager.argument("blocks", IntegerArgumentType.integer(0))
                                 .executes(ctx -> {
-                                    boolean enabled = BoolArgumentType.getBool(ctx, "enabled");
-                                    PirateShips.setPublishZones(enabled);
-                                    ctx.getSource().sendFeedback(
-                                        Component.literal("Pirate zones " + (enabled ? "shown" : "hidden")));
+                                    int blocks = IntegerArgumentType.getInteger(ctx, "blocks");
+                                    EurekaConfig.CLIENT.setCannonShotRenderDistance(blocks);
+                                    EurekaConfigLoader.save();
+                                    ctx.getSource().sendFeedback(Component.literal(
+                                        "Cannonball render distance set to " + blocks
+                                            + " blocks (server tracking caps visibility at 1024)"));
                                     return 1;
                                 })))
-                        // "/vs wreck-box <bool>": draw the box that measures how deep a hull buries herself
-                        // when she comes apart. GREEN on a sound ship, RED once she is a wreck. Same
-                        // single-player static-flag shape as pirate-zones. DEV ONLY, strip-listed.
-                        .then(ClientCommandManager.literal("wreck-box")
+                        // DEV/TEST TOGGLES for the submarine work, for A/B-ing in one session. Strip before a
+                        // release, like ship-shadows. They write the client config, so a choice survives a relaunch.
+                        .then(ClientCommandManager.literal("sub-occluder")
+                            .then(ClientCommandManager.literal("on").executes(ctx -> subOccluder(ctx, true, false)))
+                            .then(ClientCommandManager.literal("off").executes(ctx -> subOccluder(ctx, false, false)))
+                            .then(ClientCommandManager.literal("debug").executes(ctx -> subOccluder(ctx, true, true)))
+                            // The shaderpack path (the double draw at the waterline), experimental: on/off on its own.
+                            .then(ClientCommandManager.literal("iris")
+                                .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setSubmarineShaderOccluder(BoolArgumentType.getBool(ctx, "enabled"));
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    }))))
+                        .then(ClientCommandManager.literal("sub-fog")
                             .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
                                 .executes(ctx -> {
-                                    boolean enabled = BoolArgumentType.getBool(ctx, "enabled");
-                                    ShipWreck.INSTANCE.setPublishBoxes(enabled);
-                                    ctx.getSource().sendFeedback(Component.literal(enabled
-                                        ? "Wreck boxes shown -- green: sound hull, red: a wreck, and the depth she will bury to"
-                                        : "Wreck boxes hidden"));
-                                    return 1;
+                                    EurekaConfig.CLIENT.setSubmarineExteriorFog(BoolArgumentType.getBool(ctx, "enabled"));
+                                    EurekaConfigLoader.save();
+                                    return subStatus(ctx);
+                                }))
+                            .then(ClientCommandManager.argument("start", IntegerArgumentType.integer(0))
+                                .then(ClientCommandManager.argument("end", IntegerArgumentType.integer(1))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setSubmarineFogStart(IntegerArgumentType.getInteger(ctx, "start"));
+                                        EurekaConfig.CLIENT.setSubmarineFogEnd(IntegerArgumentType.getInteger(ctx, "end"));
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    }))))
+                        .then(ClientCommandManager.literal("sub-shader")
+                            .then(ClientCommandManager.argument("legacyUnderwater", BoolArgumentType.bool())
+                                .executes(ctx -> {
+                                    EurekaConfig.CLIENT.setSubmarineShaderLegacyUnderwater(BoolArgumentType.getBool(ctx, "legacyUnderwater"));
+                                    EurekaConfigLoader.save();
+                                    SubAirWindowHook.rebakeAll(); // the answer is baked into the ship meshes
+                                    return subStatus(ctx);
                                 })))
-                        // "/vs cannon-range <bool>": draw every chasing pirate's engage-range sphere, plus one
-                        // around whatever armed ship the player stands on -- the gunnery bench's picture.
-                        // Same shape as pirate-zones in every respect. DEV ONLY, strip-listed.
-                        .then(ClientCommandManager.literal("cannon-range")
-                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                        .then(ClientCommandManager.literal("sub-window")
+                            .then(ClientCommandManager.argument("water", BoolArgumentType.bool())
                                 .executes(ctx -> {
-                                    boolean enabled = BoolArgumentType.getBool(ctx, "enabled");
-                                    PirateGunnery.setPublishRanges(enabled);
-                                    ctx.getSource().sendFeedback(
-                                        Component.literal("Cannon ranges " + (enabled ? "shown" : "hidden")));
-                                    return 1;
-                                })))));
+                                    EurekaConfig.CLIENT.setSubmarineWindowWater(BoolArgumentType.getBool(ctx, "water"));
+                                    EurekaConfigLoader.save();
+                                    SubAirWindowHook.rebakeAll(); // the answer is baked into the ship meshes
+                                    return subStatus(ctx);
+                                })))
+                        // Show/hide the baked window sheets on the spot (no re-bake, saved to the config).
+                        .then(ClientCommandManager.literal("sub-sheets")
+                            .then(ClientCommandManager.argument("shown", BoolArgumentType.bool())
+                                .executes(ctx -> {
+                                    SubAirWindowHook.setSheetsEnabled(BoolArgumentType.getBool(ctx, "shown"));
+                                    return subStatus(ctx);
+                                })))
+                        .then(ClientCommandManager.literal("sub-status").executes(EurekaModFabric::subStatus))));
 
             Registry.register(
                 BuiltInRegistries.CREATIVE_MODE_TAB,

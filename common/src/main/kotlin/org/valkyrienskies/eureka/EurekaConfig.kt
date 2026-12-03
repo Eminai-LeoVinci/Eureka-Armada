@@ -65,13 +65,15 @@ object EurekaConfig {
     // the three presets can be read side by side. The fastest and most manoeuvrable of the three.
     @JvmStatic
     fun boatDefaults(s: ShipHandling) {
-        s.maxSpeedFromEngines = 50.0
-        s.maxReverseSpeedFromEngines = 50.0
-        s.turnSpeed = 0.5
-        s.turnAcceleration = 8.0
+        s.maxSpeedFromEngines = 40.0
+        s.maxReverseSpeedFromEngines = 40.0
+        s.turnSpeed = 1.0
+        s.turnAcceleration = 7.0
         s.waterThrustAssist = 8.0
         s.enableWaterAltitudeHold = true
         s.doFluidDrag = false
+        s.enginePowerLinear = 120000f
+        s.turnAccelDelay = 1.2
     }
 
     // Airships take BOAT HANDLING as their base and then a short list of flight deltas, below. Those deltas
@@ -122,7 +124,7 @@ object EurekaConfig {
         // few percent of throttle commands nearly full speed -- which is what makes a launch violent and a
         // coast long, because the commanded speed hangs at the top while the throttle bleeds off.
         s.maxSpeedFromEngines = 40.0
-        s.maxReverseSpeedFromEngines = 12.0
+        s.maxReverseSpeedFromEngines = 40.0
         // Doubles the stiffness of the velocity controller (acceleration is speedMassScale * velocity error),
         // which firms up stopping far more than it costs on the launch, since a launch is throttle-limited.
         // enginePowerLinear above is scaled to match -- speedMassScale divides engine power as well.
@@ -135,7 +137,7 @@ object EurekaConfig {
         // that decides whether a sustained hold reaches that ceiling; at 10 it got there in about two seconds,
         // which reads as a ship on a swivel.
         s.turnSpeed = 2.0
-        s.turnAcceleration = 6.0
+        s.turnAcceleration = 4.0
         // Throttle ramp. linearMassScaling is what dominates on a heavy hull -- at 2e-4 a 1.5M kg ship draws
         // 300 against linearBaseMass's 70 -- so halving it, not raising the base, is what lets an airship
         // spool up better than a boat of the same mass.
@@ -143,22 +145,29 @@ object EurekaConfig {
         s.linearBaseMass = 70.0
         // A stronger brake for a hull nobody is steering.
         s.linearStabilizeMaxAntiVelocity = 8.0
+        // Restored to the pre-category value: boatDefaults above now sets these for a
+        // boat, and this category is built on top of it, so leaving them inherited would
+        // hand a boat's tuning to a hull that is not one.
+        s.turnAccelDelay = 0.6
     }
 
-    // PLACEHOLDER. Submarine handling is not implemented -- ControlProfile.SUBMARINE is never selected, so
-    // nothing here is read yet. The block exists now so the config file's shape is final and the values are
-    // ready to tune when the submarine work lands. Boat handling, slowed down, with more vertical authority.
+    // Submarine handling: boat handling, slowed down, with more vertical authority. Read whenever a vessel with
+    // a pressure hull is fully under water (ControlProfile.SUBMARINE); the depth hold owns the vertical axis.
     @JvmStatic
     fun submarineDefaults(s: ShipHandling) {
         boatDefaults(s)
         s.maxSpeedFromEngines = 40.0
-        s.maxReverseSpeedFromEngines = 24.0
+        s.maxReverseSpeedFromEngines = 40.0
         s.turnSpeed = 0.4
         s.turnAcceleration = 6.0
         s.baseImpulseElevationRate = 3.0
         s.baseImpulseDescendRate = 6.0
         s.elevationSnappiness = 1.5
         s.doFluidDrag = true
+        // Half a boat's engine power, with the water's own drag on top: a sub is slower than the same hull on
+        // the surface, and gets its speed back the way anything does -- more engines. The cap is the shared 40.
+        s.enginePowerLinear = 60000f
+        s.turnAccelDelay = 0.6
     }
 
     class Client {
@@ -167,11 +176,11 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "How far away a cannonball in flight stays visible, in blocks. Vanilla culled a " +
-                "shot-sized entity at about 77 blocks, which made long shots vanish mid-arc. The server " +
-                "stops tracking shots past 512 blocks, so values beyond that show nothing further. " +
-                "Default 230 (about 3x vanilla)."
+                "shot-sized entity at about 77 blocks, which made long shots vanish mid-arc. Visibility " +
+                "no longer bends to render distance; the server stops tracking shots past 1024 blocks, " +
+                "so values beyond that show nothing further. Default 1024."
         )
-        var cannonShotRenderDistance = 230
+        var cannonShotRenderDistance = 1024
 
         @JsonSchema(
             description = "How fast a cannon's barrel visibly swings to a new elevation order, in degrees " +
@@ -180,6 +189,28 @@ object EurekaConfig {
                 "-45 to +45 traverse about 2.6. Zero or below snaps the barrel instantly."
         )
         var cannonBarrelSlewDegreesPerSecond = 35.0
+
+        @JsonSchema(
+            description = "Skip drawing a cannon barrel that is behind you. The barrel is a virtual block " +
+                "drawn per gun per frame, and the renderer opts out of chunk-section culling so that a " +
+                "long gun is never chopped in half at a section edge -- which also means every gun on " +
+                "every loaded ship is drawn whichever way you are facing. On a 120-gun ship that was the " +
+                "single largest cost in the frame. The test is a plane through the camera, not a cone, so " +
+                "nothing that could appear on screen at any field of view is ever dropped and there is " +
+                "no popping at the edge of vision. Off restores the old draw-everything behaviour. " +
+                "Default true."
+        )
+        var cannonBarrelCullBehindCamera = true
+
+        @JsonSchema(
+            description = "Draw cannon barrels into the shader SHADOW MAP as well as the visible view. " +
+                "Shaders render the world twice, and a barrel is a block entity, so every gun costs twice " +
+                "over -- on a sixty-gun ship that second pass was about a fifth of the whole frame, which " +
+                "is what made shaders plus a full crew halve the frame rate. Off, a gun still casts the " +
+                "shadow of its carriage (ordinary block geometry); it just stops casting a separate one " +
+                "for the muzzle. Costs nothing and does nothing without a shader pack."
+        )
+        var cannonBarrelCastsShadows = false
 
         @JsonSchema(
             description = "Show every saved ship path in this dimension as a glowing line. Toggled in-game " +
@@ -234,6 +265,65 @@ object EurekaConfig {
                 "way. Default true."
         )
         var hotkeysNeedSneak = true
+
+        @JsonSchema(
+            description = "Hide the sea inside a hull at the waterline. Without a shaderpack the water that " +
+                "landed inside the hull's dry interior is put back per pixel right after the world's water is " +
+                "drawn; under a shaderpack that water is never drawn to begin with (the layer is drawn beyond " +
+                "the hull and in front of it, in two passes). Default true."
+        )
+        var submarineOccluder = true
+
+        @JsonSchema(
+            description = "Underwater fog through the windows of a submerged hull (vanilla rendering). The " +
+                "camera itself stays 'in air' inside the hull -- no blue overlay, no oxygen meter -- but the " +
+                "fog is told the truth, so the sea past the glass goes the biome's underwater colour. Default true."
+        )
+        var submarineExteriorFog = true
+
+        @JsonSchema(
+            description = "Where that underwater fog STARTS, in blocks from the camera, while inside a submerged " +
+                "hull. Fog is by distance, so this is the clear zone: keep it about the size of the interior so " +
+                "nothing inside is fogged, at the cost of the water just outside the glass being clear for the " +
+                "same distance. Default 10."
+        )
+        var submarineFogStart = 10.0
+
+        @JsonSchema(
+            description = "Where that underwater fog is FULL, in blocks from the camera, while inside a submerged " +
+                "hull. Smaller is murkier. Default 48."
+        )
+        var submarineFogEnd = 48.0
+
+        @JsonSchema(
+            description = "With a shaderpack active, the interior of a submerged hull is shown to the pack as air " +
+                "(no underwater tint or fog inside), with the ship's glass drawn through the pack's own glass " +
+                "program after the world's water. Needs VS2's translucent route through the pack's water program " +
+                "and a pack that maps minecraft:water; without either the legacy look below is used. Default true."
+        )
+        var submarineWindowWater = true
+
+        @JsonSchema(
+            description = "With window water on, also lay a sheet of the pack's water just inside each submerged " +
+                "window, so the pack shades the sea past the glass as water seen from under the surface. The " +
+                "sheets take the pack's full water look -- reflections, ripple, absorption -- which reads as an " +
+                "aquarium wall in most packs, so they are off unless asked for. Default false."
+        )
+        var submarineWindowSheets = false
+
+        @JsonSchema(
+            description = "With a shaderpack active, also run the pocket occluder for a hull at the waterline " +
+                "(draws the world's water twice, beyond the hull and in front of it, so the surface never cuts " +
+                "through the rooms). Experimental. Default false."
+        )
+        var submarineShaderOccluder = false
+
+        @JsonSchema(
+            description = "With a shaderpack active, let the pack believe the eye is under water while inside a " +
+                "submerged hull -- the whole screen gets its underwater look, interior included. The fallback " +
+                "when window water is off or unavailable; true forces it. Nothing without a shaderpack. Default false."
+        )
+        var submarineShaderLegacyUnderwater = false
     }
 
     /**
@@ -536,7 +626,7 @@ object EurekaConfig {
         // These are real m/s now. They used to be tripled by baseSpeed on the way into the physics, so the
         // old 24.0/12.0 delivered ~72/~36; the defaults are raised to match, leaving ship speeds unchanged.
         @JsonSchema(description = "Max speed in m/s of a ship with engines (actual max speed varies with engines and mass.)")
-        var maxSpeedFromEngines = 70.0
+        var maxSpeedFromEngines = 40.0
 
         @JsonSchema(description = "Max reverse speed in m/s of a ship with engines")
         var maxReverseSpeedFromEngines = 36.0
@@ -728,6 +818,16 @@ object EurekaConfig {
         var waterAltitudeHoldMinOverlap = 0.05
 
         @JsonSchema(
+            description = "The buoyant factor a hull is given while it is fully under water and steering as a " +
+                "submarine (VS2's own buoyancy multiplier: 1 = the water's natural lift, 0 = none). The depth " +
+                "hold already cancels the hull's weight and holds it on a line, so the natural lift is only " +
+                "something for it to fight; 0 lets the hold own the depth outright. Raise it toward 1 if a sub " +
+                "should tend to drift up when the helm lets go. Global, like every lift key: a hull changes " +
+                "category at the waterline, and lift that moved with it would launch or sink it there. Default 0."
+        )
+        var submarineNeutralBuoyancy = 0.0
+
+        @JsonSchema(
             description = "Seconds you must hold the OPPOSITE turn (A/D) to cancel a locked orbit while cruising " +
                 "(leaving horizontal/vertical cruise running). Taps/shorter holds only ADD influence and never " +
                 "cancel. Canceling the last active set turns cruise off. Default 3.0."
@@ -793,9 +893,6 @@ object EurekaConfig {
                 "entirely (the old behavior: these blocks never assemble)."
         )
         var terrainPocketMaxBlocks = 4096
-
-        @JsonSchema(description = "Dev: action-bar a message each time a per-set cruise HOLD-cancel fires (Horizontal/Vertical/Turn). Read globally off EurekaConfig.SERVER; toggle in-game with /vs cruise-cancel-debug <bool>.")
-        var debugCruiseCancel = false
 
         // region Eureka Auto-Shipwright
         // The Eureka Auto-Shipwright (enabled per-player from the helm menu, or with
@@ -1322,9 +1419,9 @@ object EurekaConfig {
                 "so the leader's longest reach must clear) plus the FOLLOWER's half-beam (it flies " +
                 "tangentially, presenting its side), plus this. May be NEGATIVE to pull an orbit tight -- " +
                 "it is floored so ships can never circle through each other. Ignores followGapMax, which " +
-                "governs the alongside station rather than the orbit. Default -6.0."
+                "governs the alongside station rather than the orbit. Default 0.0."
         )
-        var followCircleGap = -6.0
+        var followCircleGap = 0.0
 
         @JsonSchema(
             description = "Ship following: the widest a circle may get, in blocks ACROSS (0 = no cap). This " +
@@ -1452,26 +1549,43 @@ object EurekaConfig {
         @JsonSchema(description = "2x charge (2 gunpowder): blocks a cannonball travels each tick. Default 5.0.")
         var cannonShotSpeed2x = 5.0
 
-        @JsonSchema(description = "2x charge: blocks per tick squared the shot falls. Default 0.075.")
+        @JsonSchema(description = "2x charge: blocks per tick squared the shot falls. Default 0.05.")
         var cannonShotGravity2x = 0.05
 
         @JsonSchema(description = "2x charge: fraction of its speed a shot keeps each tick. Default 0.98.")
         var cannonShotDrag2x = 0.98
 
-        @JsonSchema(description = "2x charge: seconds a cannon takes to reload, per gun. Default 6.0.")
+        @JsonSchema(description = "2x charge: seconds a cannon takes to reload, per gun. Default 4.0.")
         var cannonReloadSeconds2x = 4.0
 
         @JsonSchema(description = "3x charge (3 gunpowder): blocks a cannonball travels each tick. Default 6.5.")
         var cannonShotSpeed3x = 6.5
 
-        @JsonSchema(description = "3x charge: blocks per tick squared the shot falls. Default 0.05.")
+        @JsonSchema(description = "3x charge: blocks per tick squared the shot falls. Default 0.075.")
         var cannonShotGravity3x = 0.075
 
         @JsonSchema(description = "3x charge: fraction of its speed a shot keeps each tick. Default 0.99.")
         var cannonShotDrag3x = 0.99
 
-        @JsonSchema(description = "3x charge: seconds a cannon takes to reload, per gun. Default 4.0.")
+        @JsonSchema(description = "3x charge: seconds a cannon takes to reload, per gun. Default 6.0.")
         var cannonReloadSeconds3x = 6.0
+
+        @JsonSchema(
+            description = "Seconds a cannonball may fly before it is spent and vanishes. The ceiling on " +
+                "range for slow, low-gravity lobs: raise it and a shot can cross an ocean; the gunnery AI " +
+                "still plans at most ten seconds ahead as a CPU guard, so crews simply will not USE arcs " +
+                "longer than that -- hand-laid guns will. Default 24.0."
+        )
+        var cannonShotMaxFlightSeconds = 24.0
+
+        @JsonSchema(
+            description = "Whether a flying cannonball keeps the chunks along its path loaded and " +
+                "simulating (the ender-pearl treatment). Off, a shot that outruns the loaded area hangs " +
+                "frozen at the simulation edge until somebody comes near, impact delayed accordingly. " +
+                "Costs chunk loads along the flight line of every airborne shot; flip it live with " +
+                "/armada cannons chunk-loading. Default true."
+        )
+        var cannonballChunkLoading = true
 
         @JsonSchema(
             description = "How many cannonballs stack in an inventory slot, 1 to 99. Applied when items " +
@@ -1540,21 +1654,49 @@ object EurekaConfig {
         @JsonSchema(description = "Netherite ball: extra-block chances, in percent. Default \"80,70,60,40,20,10\" (range 6-12, average 8.8).")
         var cannonballNetheriteExtraChances = "80,70,60,40,20,10"
 
-        @JsonSchema(description = "Netherite incendiary round: surviving blocks set alight. Default 6.")
-        var cannonballNetheriteIncendiary = 6
+        @JsonSchema(description = "Netherite incendiary round: surviving blocks set alight. Default 9.")
+        var cannonballNetheriteIncendiary = 9
 
         @JsonSchema(
             description = "Explosive rounds: blocks added to every metal's guaranteed floor. The charge is " +
                 "the same gunpowder whatever ball carries it, so the bonus is identical across metals. " +
-                "Default 2."
+                "Default 3."
         )
-        var cannonExplosiveBonusGuaranteed = 2
+        var cannonExplosiveBonusGuaranteed = 3
 
         @JsonSchema(
             description = "Explosive rounds: extra-block chances added as their own short ladder, in " +
                 "percent. Default \"60,30\" (so an explosive round is +2 guaranteed and up to +4 total)."
         )
         var cannonExplosiveBonusChances = "60,30"
+
+        @JsonSchema(
+            description = "Explosive rounds: whether the charge craters as a SPHERE at the point of impact " +
+                "instead of eating its way through whatever it reached. On, the rolled block count buys a " +
+                "radius and everything destructible inside it goes -- a shell buried in a hillside spends " +
+                "about its whole count, one that lands on the surface leaves a crater of the same width with " +
+                "only the ground half taken, which is how TNT and creepers read. Off, an explosive round goes " +
+                "back to the solid shot's flood fill, which bores rather than craters. Flip it live with " +
+                "/armada cannonballs explosive sphere. Default true."
+        )
+        var cannonExplosiveBlastSphere = true
+
+        @JsonSchema(
+            description = "Explosive rounds: blast radius in blocks, overriding the roll. Zero lets the " +
+                "rolled block count choose the radius, which is what keeps the damage ladders meaningful; " +
+                "set a number here and every explosive round bursts to exactly that width whatever it rolled " +
+                "and whatever metal carried it. Default 0.0."
+        )
+        var cannonExplosiveBlastRadius = 0.0
+
+        @JsonSchema(
+            description = "Explosive rounds: the largest blast radius allowed, however big the roll or the " +
+                "override. A burst is a cube's worth of block reads and writes inside a single tick, so this " +
+                "is the line past which one shell would stall the server rather than damage it. Set far above " +
+                "anything the shipped ladders can reach -- past about 12 the carve is already a visible hitch. " +
+                "Default 24.0."
+        )
+        var cannonExplosiveMaxBlastRadius = 24.0
 
         @JsonSchema(
             description = "Armor-piercing rounds: each strike's share of the OPENING hit's roll, in " +
@@ -1564,6 +1706,15 @@ object EurekaConfig {
                 "losing steam)."
         )
         var cannonArmorPiercingStrikePercents = "100,75,50,25"
+
+        @JsonSchema(
+            description = "Whether a cannonball exploding against WORLD terrain pushes the crater into " +
+                "Voxy's distant LODs right away (ship hits never do; disassembly already has its own " +
+                "path). Costs a chunk re-ingest per touched chunk per volley, so it is a toggle -- flip " +
+                "it live with /armada cannons voxy-lod. Does nothing when Voxy is not installed. " +
+                "Default true."
+        )
+        var cannonballVoxyLodUpdates = true
         // endregion
 
         @JsonSchema(
@@ -1674,6 +1825,28 @@ object EurekaConfig {
                 "whenever their parent is in range, however far out they trail. Default 100."
         )
         var shipwrightRepairBlockRange = 100.0
+
+        @JsonSchema(
+            description = "Whether right-clicking a shipwright VILLAGER opens the shipwright's book. Off, " +
+                "the villager waves you toward a bench instead -- but still files blueprints and still " +
+                "sells shelf space, so progression never dead-ends. Default true."
+        )
+        var shipwrightVillagerAccess = true
+
+        @JsonSchema(
+            description = "Whether right-clicking a Shipwright's Bench empty-handed opens the shipwright's " +
+                "book directly, no villager needed. The bench uses its own range " +
+                "(shipwrightBenchBlockRange), so a bench on the pier and the villager wandering behind it " +
+                "each see their own yard. Default true."
+        )
+        var shipwrightBenchAccess = true
+
+        @JsonSchema(
+            description = "How far from a Shipwright's Bench, in blocks, the BENCH itself can see and work " +
+                "on a ship when opened directly (shipwrightBenchAccess). The villager's own reach stays " +
+                "shipwrightRepairBlockRange. Default 100."
+        )
+        var shipwrightBenchBlockRange = 100.0
 
         // region Altering a set of plans
         // A captain may strike decoration off a design and build the hull without it, and may build a design
@@ -1902,10 +2075,11 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Pirate-ship integrity at which the speed loss reaches its full " +
-                "pirateDamageSpeedLossMaxPercent. Default 60, the freefall line: she is at her slowest " +
-                "right up to the moment she stops answering at all."
+                "pirateDamageSpeedLossMaxPercent. Default 65, a few points above the freefall line: she " +
+                "is already at her slowest for the last of her integrity, and still steering, before she " +
+                "stops answering at all."
         )
-        var pirateDamageSpeedLossFull = 60
+        var pirateDamageSpeedLossFull = 65
 
         @JsonSchema(
             description = "The most speed a damaged pirate ship can lose, as a percent of her top speed. " +
@@ -1914,15 +2088,15 @@ object EurekaConfig {
         var pirateDamageSpeedLossMaxPercent = 50
 
         @JsonSchema(
-            description = "Pirate-ship integrity at which she starts to settle. Default 95."
+            description = "Pirate-ship integrity at which she starts to settle. Default 75."
         )
-        var pirateDamageSinkStart = 95
+        var pirateDamageSinkStart = 75
 
         @JsonSchema(
             description = "Pirate-ship integrity at which the settle rate reaches its full " +
-                "pirateDamageSinkMaxMetersPerSecond. Default 60."
+                "pirateDamageSinkMaxMetersPerSecond. Default 65."
         )
-        var pirateDamageSinkFull = 60
+        var pirateDamageSinkFull = 65
 
         @JsonSchema(
             description = "The fastest a damaged pirate ship settles, in m/s. Default 2.5."
@@ -1931,10 +2105,10 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Below this integrity a pirate ship goes ungoverned and ragdolls -- which is what " +
-                "conquering one by gunfire means. Default 65: a player's ship must be shot to 45 before " +
-                "she is anyone's, a raider only to 65, so a prize can be taken before she is scrap."
+                "conquering one by gunfire means. Default 60: a player's ship must be shot to 45 before " +
+                "she is anyone's, a raider only to 60, so a prize can be taken before she is scrap."
         )
-        var pirateDamageFreefallBelow = 65
+        var pirateDamageFreefallBelow = 60
 
         @JsonSchema(
             description = "Below this integrity a pirate ship's wheel BREAKS ITSELF, which is the same " +
@@ -1964,16 +2138,16 @@ object EurekaConfig {
         @JsonSchema(
             description = "How long that grace lasts, in seconds. 0 means INDEFINITE: the ship never " +
                 "founders and never breaks up, floating derelict until a helm returns. (Pirate conquests " +
-                "use their own window, pirateConquestFreezeMinutes.) Default 60.0."
+                "use their own window, pirateConquestFreezeMinutes.) Default 15.0."
         )
-        var helmlessGraceSeconds = 60.0
+        var helmlessGraceSeconds = 15.0
 
         @JsonSchema(
             description = "How long a helm-less hull touching water takes to lose ALL its buoyancy, in " +
                 "seconds. Floaters, balloons and honest wood buy nothing here -- without a wheel the sea " +
-                "always wins, only this slowly. Default 20.0."
+                "always wins, only this slowly. Default 10.0."
         )
-        var helmlessBuoyancyLossSeconds = 20.0
+        var helmlessBuoyancyLossSeconds = 10.0
 
         @JsonSchema(
             description = "How long a helm-less hull must rest -- on the seabed, on the ground an airship " +
@@ -2091,9 +2265,9 @@ object EurekaConfig {
         @JsonSchema(
             description = "How far outside a wreck, in blocks, still counts as being aboard her for the " +
                 "purpose of holding off the break-up. Generous because a sunken wreck is looted by SWIMMING " +
-                "through it, and a swimmer never registers as standing on a deck. Default 8.0."
+                "through it, and a swimmer never registers as standing on a deck. Default 5.0."
         )
-        var wreckPlayerInfluenceMargin = 8.0
+        var wreckPlayerInfluenceMargin = 5.0
 
         @JsonSchema(
             description = "Whether a pirate's wheel is proof against her own damage while any of her crew " +
@@ -2113,32 +2287,52 @@ object EurekaConfig {
 
         // region Pirate ships
         //
-        // Generated pillager ships: proximity zones, the 20-second warning, wake-up and pursuit. Structure
-        // RARITY is deliberately NOT here -- spacing and separation live in the datapack
-        // (data/vs_eureka/worldgen/structure_set/pirate_ships.json), because vanilla reads placement from
-        // static data before any config exists. Note that turning pirateShipsEnabled off stops the manager
+        // Generated pillager ships: how often they are placed, which hulls they draw from, proximity
+        // zones, the 20-second warning, wake-up and pursuit. RARITY and the hull MIX are vanilla worldgen
+        // data, so the JSON under data/vs_eureka/worldgen carries the shipped defaults and PirateWorldgen
+        // writes these over the loaded registries as the server starts, before any chunk is generated --
+        // a change therefore takes effect next launch, and only on ground generated after it. Note that
+        // turning pirateShipsEnabled off stops the manager
         // (no zones, no wake-ups) but does not un-gate already-placed pirate helms: the black wheel is a
         // blockstate fact. /vs pirate set-mark reclaims one by hand if it comes to that.
 
         @JsonSchema(
-            description = "Master switch for the pirate-ship machinery: berth adoption, proximity zones, " +
-                "wake-up and pursuit. Generated hulls still appear in new chunks either way (that is " +
-                "worldgen data, not code); with this off they simply never wake. Default true."
+            description = "Master switch for pirate ships: whether they GENERATE at all, and the machinery " +
+                "behind them -- berth adoption, proximity zones, wake-up and pursuit. Off, no new pirate " +
+                "ship is placed in any ground generated from then on, her pillagers included. Ships in " +
+                "chunks that ALREADY exist are already written into the save and stay where they are -- " +
+                "break the wheel or delete them. Takes effect on the next launch. Default true."
         )
         var pirateShipsEnabled = true
 
         @JsonSchema(
+            description = "How rare generated pirate ships are: the side, in CHUNKS, of the grid cell each " +
+                "one is placed in. Bigger is rarer. For scale, vanilla spaces a village at 34 and a " +
+                "woodland mansion at 80. Takes effect on the next launch, and only in chunks generated " +
+                "after it -- ground that already exists keeps the ships it was born with. Default 30."
+        )
+        var pirateShipSpacing = 30
+
+        @JsonSchema(
+            description = "The minimum gap, in CHUNKS, between two generated pirate ships -- how far into " +
+                "its own cell a hull may be nudged. Must be less than pirateShipSpacing and is clamped " +
+                "below it if it is not, because vanilla divides by the difference. The closer the two " +
+                "numbers, the more evenly spread and less clustered the ships. Default 10."
+        )
+        var pirateShipSeparation = 10
+
+        @JsonSchema(
             description = "Pirate proximity sphere: radius = the hull's horizontal half-diagonal times this. " +
                 "Bigger ships see further, exactly as the follow reach does. A ship counts as inside the " +
-                "moment any part of its hull crosses the line, not just its centre. Default 4.0."
+                "moment any part of its hull crosses the line, not just its centre. Default 3.0."
         )
-        var pirateZoneScale = 4.0
+        var pirateZoneScale = 3.0
 
         @JsonSchema(
             description = "Pirate proximity sphere: the radius never shrinks below this many blocks, however " +
-                "small the hull. Default 40.0."
+                "small the hull. Default 64.0."
         )
-        var pirateZoneMinRadius = 40.0
+        var pirateZoneMinRadius = 64.0
 
         // REMOVED: pirateZoneClampToSimulationDistance.
         //
@@ -2168,9 +2362,9 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Global cooldown between any two pirate wake-ups, in seconds, so a fleet of " +
-                "dormant ships cannot all assemble in the same breath. Default 60.0."
+                "dormant ships cannot all assemble in the same breath. Default 15.0."
         )
-        var pirateAssemblyCooldownSeconds = 60.0
+        var pirateAssemblyCooldownSeconds = 15.0
 
         @JsonSchema(
             description = "How long a pirate whose pursuit broke stays assembled, in minutes, waiting for " +
@@ -2183,23 +2377,23 @@ object EurekaConfig {
         @JsonSchema(
             description = "An assembled pirate ship with no player within this many blocks disassembles " +
                 "itself IMMEDIATELY, linger or no linger -- an assembled ship is live physics, and physics " +
-                "for an audience of nobody is pure cost. Default 320.0."
+                "for an audience of nobody is pure cost. Default 400.0."
         )
-        var pirateStandDownRange = 320.0
+        var pirateStandDownRange = 400.0
 
         @JsonSchema(
             description = "How long after a pirate crew's last member falls before a fresh complement " +
                 "respawns on the deck, in minutes -- while the wheel still stands. Killing the crew turns " +
-                "the wheel white and breakable; this is the window to break it. Default 2.0."
+                "the wheel white and breakable; this is the window to break it. Default 5.0."
         )
-        var pirateRespawnMinutes = 2.0
+        var pirateRespawnMinutes = 5.0
 
         @JsonSchema(
             description = "How long a conquered pirate ship hangs FROZEN in place after its wheel breaks, " +
                 "in minutes. Placing any helm aboard inside this window claims the vessel, guns and all; " +
-                "letting it close cuts her loose to founder, settle on the seabed, and break up. Default 1.0."
+                "letting it close cuts her loose to founder, settle on the seabed, and break up. Default 0.25."
         )
-        var pirateConquestFreezeMinutes = 1.0
+        var pirateConquestFreezeMinutes = 0.25
 
         @JsonSchema(
             description = "How long a conquered site waits before regenerating a fresh pirate ship, in " +
@@ -2211,18 +2405,23 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "A site will not regenerate while a player is within this many blocks of it -- " +
-                "no ship materialising on somebody's head. Default 48.0."
+                "no ship materialising on somebody's head. Default 16.0."
         )
-        var pirateRegenPlayerClearRadius = 48.0
+        var pirateRegenPlayerClearRadius = 16.0
 
         @JsonSchema(
             description = "The hulls a regenerating site draws from -- template names under " +
                 "data/vs_eureka/structure/, WEIGHTED: 'pirate/sloop*3' draws three times as often as " +
                 "'pirate/brig', and a bare name is weight 1. Keep names AND weights in step with the " +
                 "worldgen template_pool JSON (data/vs_eureka/worldgen/template_pool/pirate/ships.json), " +
-                "which vanilla reads separately for first generation. Default [pirate/large1]."
+                "which vanilla reads separately for first generation. Default " +
+                "[pirate/pilpirsmall1*60, pirate/pilpirmedium1*35, pirate/pilpirlarge1*10]."
         )
-        var pirateHulls: List<String> = listOf("pirate/large1")
+        var pirateHulls: List<String> = listOf(
+            "pirate/pilpirsmall1*60",
+            "pirate/pilpirmedium1*35",
+            "pirate/pilpirlarge1*10"
+        )
 
         @JsonSchema(
             description = "Pirate ships fight back: guns with living mounted gunners solve real arcs and " +
@@ -2234,9 +2433,9 @@ object EurekaConfig {
         @JsonSchema(
             description = "Ticks between one pirate gun speaking and the next -- the rolling-broadside " +
                 "rhythm, same feel as a crew volley's stagger. Also the AI's whole rate limit: one gun " +
-                "per this many ticks, per ship. Default 2."
+                "per this many ticks, per ship. Default 10."
         )
-        var pirateCannonStaggerTicks = 2
+        var pirateCannonStaggerTicks = 10
 
         @JsonSchema(
             description = "How long a pirate gun takes to reload while her crew are firing at will, in " +
@@ -2282,6 +2481,29 @@ object EurekaConfig {
         )
         var pirateCannonInfiniteAmmo = true
 
+        @JsonSchema(
+            description = "Pirate engines stop consuming fuel. The bunkers must still be STOCKED -- an " +
+                "engine with an empty slot burns down and goes cold like any other, so an authored hull " +
+                "still decides which engines run -- but nothing is deducted, and the heat climbs on the " +
+                "same curve, so she makes exactly the power an honest engine would. Default TRUE, and for " +
+                "the same reason her magazines are bottomless: a raider who runs out of coal halfway " +
+                "through a chase is not a raider, she is scenery. Her bunkers give nothing when broken " +
+                "while her wheel stands, and two coal per engine once it falls."
+        )
+        var pirateEngineInfiniteFuel = true
+
+        @JsonSchema(
+            description = "Ticks between one gun speaking and the next when the CAPTAIN calls the volley " +
+                "-- Shift+G on deck, G at the wheel. The first gun answers the instant the order is given " +
+                "and every gun after it waits this long, so 2 is a rolling broadside and 40 is a ship that " +
+                "speaks once every two seconds. Deliberately its own key rather than shared with the Fire " +
+                "at Will stagger below: a captain's own order can stay fast while the standing order is " +
+                "toned down, or the other way about. A fresh order is refused while she is still firing, " +
+                "so this really is her rate of fire under command and not merely a rhythm that can be " +
+                "pressed through. Default 2."
+        )
+        var crewBroadsideStaggerTicks = 2
+
         // region Fire at Will
         // The captain's half of the same machine: a standing order, set from the Operations tab, that has
         // a ship's own villager gun crews lay and fire on the nearest raider without being told each time.
@@ -2316,11 +2538,14 @@ object EurekaConfig {
         var fireAtWillJitterBlocks = 1.0
 
         @JsonSchema(
-            description = "Ticks between one gun of a Fire at Will battery speaking and the next. Each gun " +
-                "still reloads on its own clock, so this paces the thunder rather than the rate of fire. " +
-                "Default 2, the same roll a hand-called broadside has."
+            description = "Ticks between one gun of a Fire at Will battery speaking and the next. Every " +
+                "gun still reloads on its own clock, so this can only ever make a ship slower -- which is " +
+                "exactly what it is for: at 2 it paces the thunder of a full battery, and at 40 it IS the " +
+                "ship's weight of fire, one gun every two seconds however many are manned. Separate from " +
+                "the captain's own volley above, so a standing order can be leashed without slowing the " +
+                "broadside they call by hand. Default 10, the same roll a hand-called broadside has."
         )
-        var fireAtWillStaggerTicks = 2
+        var fireAtWillStaggerTicks = 10
 
         @JsonSchema(
             description = "How long a gun takes to reload while Fire at Will is up, in seconds -- REPLACING " +
