@@ -444,10 +444,8 @@ class PathFollower(
      * to justify it -- at the default gain, ten blocks of standing error to hold five metres a second. With
      * it, the P term is left doing what a P term should: correcting error.
      *
-     * The deadband is applied to the TOTAL, and it is load-bearing rather than tidy. The water altitude hold
-     * latches its depth only while the commanded vertical is exactly zero, so a permanently jittering
-     * near-zero command would knock it out of hold every tick and the ship would slowly sink. Compare
-     * `ShipFollower`, which learned this the same way.
+     * The deadband is applied to the TOTAL, so a near-zero command that never quite settles cannot keep
+     * nudging the hull up and down. Compare `ShipFollower`, which does the same.
      */
     private fun verticalCommand(
         cfg: EurekaConfig.Server,

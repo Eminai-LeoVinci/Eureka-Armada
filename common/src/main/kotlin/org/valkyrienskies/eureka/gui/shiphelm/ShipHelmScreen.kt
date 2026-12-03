@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
  *  - three columns: Cruise Control (master + three arm checkboxes, each with a manual value box, labelled for
  *    the category on show), Display HUD (master + Speed/Altitude/Heading), Eureka Auto-Shipwright (master +
  *    Fit Floaters/Balloons with their +N% boxes, Replace All, and the ship's weight).
- *  - a divider, then miscellaneous toggles: Keep Active / Water Lock left, Armada Parent / Armada Child right.
+ *  - a divider, then miscellaneous toggles: Keep Active left, Armada Parent / Armada Child right.
  *  - bottom row: three info boxes (Top Speed / Blocks / Dimensions) bottom-left, the Assemble/Align/Disassemble
  *    buttons centre, and three boxes bottom-right (Engine Power %, then two readouts chosen by category).
  *
@@ -106,7 +106,6 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
     private var weightBoxW = 0
 
     private lateinit var keepActiveCheckbox: ShipHelmCheckbox
-    private lateinit var waterLockCheckbox: ShipHelmCheckbox
     private lateinit var armadaParentCheckbox: ShipHelmCheckbox
     private lateinit var armadaChildCheckbox: ShipHelmCheckbox
 
@@ -289,12 +288,6 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
                 x + MISC_X, y + MISC_Y, checkboxWidth(KEEP_ACTIVE_TEXT),
                 KEEP_ACTIVE_TEXT, font, { menu.keepActive }
             ) { minecraft?.gameMode?.handleInventoryButtonClick(menu.containerId, 4) }
-        )
-        waterLockCheckbox = addRenderableWidget(
-            ShipHelmCheckbox(
-                x + MISC_X, y + MISC_Y + MISC_DY, checkboxWidth(WATER_LOCK_TEXT),
-                WATER_LOCK_TEXT, font, { menu.waterAltitudeHold }
-            ) { minecraft?.gameMode?.handleInventoryButtonClick(menu.containerId, 5) }
         )
         // Armada role markers, second misc column: tick Parent at the lead ship, then Child at each ship that
         // should fly in its formation. Mutually exclusive (see updateButtons).
@@ -628,12 +621,6 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         applyAxisLabels(viewedTab)
 
         keepActiveCheckbox.active = assembled && !childLocked
-        // Water Lock is a boat's control: it pins the hull at the waterline, which means nothing in the air.
-        // It reads and writes the Boats & Ships settings block, so a hybrid gets the hold exactly while it is
-        // being a boat. Hidden rather than greyed on the other tabs -- a permanently dead checkbox invites the
-        // question of what would enable it, and the answer is "nothing".
-        waterLockCheckbox.visible = viewedTab == ControlProfile.BOAT
-        waterLockCheckbox.active = !childLocked && !inHand
 
         // Armada role markers are mutually exclusive: a child can't be marked parent, and a parent (real or
         // just marked) can't be ticked child. Both need an assembled ship, since a bond is between two ships.
@@ -1203,8 +1190,8 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         private const val FIT_SCALE = 0.6f
         private const val FIT_TEXT = 0xFF5A5A5A.toInt()
 
-        // Miscellaneous stack. Two columns: Keep Active / Water Lock on the left, the armada role markers on
-        // the right. MISC2_X clears the widest left label ("Keep Active?" is ~78px wide including its box).
+        // Miscellaneous stack. Two columns: Keep Active on the left, the armada role markers on the right.
+        // MISC2_X clears the widest left label ("Keep Active?" is ~78px wide including its box).
         private const val MISC_X = 14
         private const val MISC_Y = 144
         private const val MISC_DY = 13
@@ -1233,7 +1220,6 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         private const val BOX_BG = 0xFFB0B0B0.toInt()
 
         private val KEEP_ACTIVE_TEXT = Component.translatable("gui.vs_eureka.keep_active")
-        private val WATER_LOCK_TEXT = Component.translatable("gui.vs_eureka.water_lock")
         private val ARMADA_PARENT_TEXT = Component.translatable("gui.vs_eureka.armada_parent")
         private val ARMADA_CHILD_TEXT = Component.translatable("gui.vs_eureka.armada_child")
 
