@@ -15,6 +15,12 @@ import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.EntitySpawnReason
+import net.minecraft.world.entity.EntityType
+import net.minecraft.world.entity.npc.villager.Villager
+import net.minecraft.world.entity.npc.villager.VillagerProfession
+import net.minecraft.world.entity.npc.villager.VillagerType
+import net.minecraft.world.level.Level
 import net.minecraft.world.item.ItemStack
 import org.lwjgl.glfw.GLFW
 import org.valkyrienskies.eureka.EurekaItems
@@ -2257,17 +2263,47 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
      * practice means a snapshot that has gone stale under the player.
      */
     private fun drawHead(guiGraphics: GuiGraphics, x: Int, y: Int, row: CrewManifest.Row) {
+        // A crewman this client doesn't have loaded (overboard, far away, unloaded) is drawn as a stand-in villager
+        // of the same type, profession and rank. The flat skin head was the old fallback, and under Fresh Animations
+        // its face is blank skin (FA keeps the eyes elsewhere on the sheet): crewmen with no eyes.
         val villager = minecraft?.level?.getEntity(row.entityId) as? LivingEntity
-        if (villager == null) {
-            drawHeadFromSkin(guiGraphics, x, y, row.villagerType, row.profession)
-            return
-        }
+            ?: standIn(row)
+            ?: run {
+                drawHeadFromSkin(guiGraphics, x, y, row.villagerType, row.profession)
+                return
+            }
         val centreX = (x + ICON_SIZE / 2).toFloat()
         val centreY = (y + ICON_SIZE / 2).toFloat()
         InventoryScreen.renderEntityInInventoryFollowsMouse(
             guiGraphics, x, y, x + ICON_SIZE, y + ICON_SIZE,
             HEAD_SCALE, HEAD_RAISE, centreX, centreY, villager
         )
+    }
+
+    /** Stand-in villagers for crewmen not loaded on this client, one per look, made once per world. */
+    private val standIns = HashMap<String, Villager>()
+    private var standInLevel: Level? = null
+
+    /** A client-only villager that looks like [row]'s crewman, for drawing only. Never added to the world. */
+    private fun standIn(row: CrewManifest.Row): Villager? {
+        val level = minecraft?.level ?: return null
+        if (standInLevel !== level) {
+            standIns.clear()
+            standInLevel = level
+        }
+        val key = row.villagerType + "|" + row.profession + "|" + row.level
+        standIns[key]?.let { return it }
+        val type = Identifier.tryParse(row.villagerType)
+            ?.let { BuiltInRegistries.VILLAGER_TYPE.get(it).orElse(null) }
+            ?: BuiltInRegistries.VILLAGER_TYPE.getOrThrow(VillagerType.PLAINS)
+        val profession = (if (row.profession == CrewManifest.NO_PROFESSION) null else Identifier.tryParse(row.profession))
+            ?.let { BuiltInRegistries.VILLAGER_PROFESSION.get(it).orElse(null) }
+            ?: BuiltInRegistries.VILLAGER_PROFESSION.getOrThrow(VillagerProfession.NONE)
+        val villager = EntityType.VILLAGER.create(level, EntitySpawnReason.LOAD) ?: return null
+        villager.villagerData = villager.villagerData.withType(type).withProfession(profession)
+            .withLevel(row.level.coerceIn(1, 5))
+        standIns[key] = villager
+        return villager
     }
 
     /**
