@@ -14,10 +14,9 @@ import java.nio.file.Path
  * Config-driven crafting recipe overrides.
  *
  * Reads `config/vs_eureka_armada_recipes.json` (a friendly 9-slot format) and converts each entry into a
- * standard Minecraft crafting-recipe JSON. [org.valkyrienskies.mod.mixin.feature.config_recipes.MixinRecipeManager]
- * splices those into the datapack id->JSON map before `RecipeManager.apply` parses it, REPLACING the
- * matching built-in recipe (matched by id). Re-read on every recipe (re)load, so `/reload` picks up
- * edits live.
+ * standard Minecraft crafting-recipe JSON. [org.valkyrienskies.eureka.mixin.MixinRecipeManager] splices
+ * those into the datapack id->JSON map before `RecipeManager.apply` parses it, REPLACING the matching
+ * built-in recipe (matched by id). Re-read on every recipe (re)load, so `/reload` picks up edits live.
  *
  * The name is Armada's, not `vs_eureka_recipes.json`: that one belongs to Eureka Ships, and the two mods
  * ship different recipes. Since this file is only ever written when ABSENT, a shared name would mean
@@ -111,18 +110,20 @@ object RecipeOverrides {
     }
 
     /**
-     * Add any recipe the defaults know about and the file on disk does not, then write it back.
+     * Add any recipe the defaults know about and the file on disk does not, move any entry still sitting on a
+     * default that a later version replaced ([retiredDefaults]) to the current one, then write it back.
      *
      * Without this, [defaultConfig] only ever reaches a player who has never launched the mod before: the
      * file is written when ABSENT and read otherwise, so every recipe added after a player's first launch
      * was invisible to them for ever. That is not a hypothetical -- a new block would ship with a recipe
      * nobody upgrading could craft, and the only fix was "delete your recipe config", which throws away
-     * every tuning decision in it.
+     * every tuning decision in it. A CHANGED default had the same problem: the old one stayed in the file.
      *
-     * Only ADDS. An entry already in the file is left exactly as the player left it, including a
-     * deliberately retuned one, so this can never quietly undo an edit. The one thing it cannot tell apart
-     * is a recipe the player DELETED to disable it -- that comes back. Setting it to `"remove"` is the
-     * documented way to switch a recipe off, and unlike deletion it survives this merge and every future one.
+     * An entry the player edited is left exactly as they left it, including a deliberately retuned one, so
+     * this can never quietly undo an edit. Only an entry still EQUAL to a retired default is rewritten, and
+     * that one was never touched. The one thing this cannot tell apart is a recipe the player DELETED to
+     * disable it -- that comes back. Setting it to `"remove"` is the documented way to switch a recipe off,
+     * and unlike deletion it survives this merge and every future one.
      *
      * `_README` is refreshed rather than merged: it is documentation, not configuration, and a stale copy of
      * it is worse than none.
@@ -137,9 +138,19 @@ object RecipeOverrides {
             added++
         }
 
+        var upgraded = 0
+        for ((id, retired) in retiredDefaults()) {
+            val current = root.get(id) ?: continue
+            val replacement = defaults.get(id) ?: continue
+            if (retired.any { it == current }) {
+                root.add(id, replacement) // same key, so it keeps its place in the file
+                upgraded++
+            }
+        }
+
         val readme = defaults.get("_README")
         val readmeStale = readme != null && root.get("_README") != readme
-        if (added == 0 && !readmeStale) return
+        if (added == 0 && upgraded == 0 && !readmeStale) return
         if (readme != null) root.add("_README", readme)
 
         try {
@@ -148,6 +159,12 @@ object RecipeOverrides {
                 logger.info(
                     "Added " + added + " new default recipe(s) to " + CONFIG_FILE.fileName +
                         "; existing entries were left untouched. Set one to \"remove\" to disable it."
+                )
+            }
+            if (upgraded > 0) {
+                logger.info(
+                    "Moved " + upgraded + " recipe(s) in " + CONFIG_FILE.fileName + " from an old default to " +
+                        "the current one. Entries you edited were left alone."
                 )
             }
         } catch (e: Exception) {
@@ -307,6 +324,18 @@ object RecipeOverrides {
         return recipeJson("shapeless", slots, result, count, group)
     }
 
+    /**
+     * Defaults a later version replaced, by recipe id, each spec exactly as the old [defaultConfig] wrote it. An
+     * entry still equal to one of these was never edited, so [mergeMissingDefaults] moves it to today's default.
+     * Whenever a default recipe changes, add the old spec here, or nobody upgrading ever sees the new one.
+     */
+    private fun retiredDefaults(): Map<String, List<JsonObject>> = mapOf(
+        // Up to 0.1.2: paper + lapis. 0.1.3 adds the feather.
+        "vs_eureka:blueprint" to listOf(
+            shapeless(listOf(s("minecraft:paper"), s("minecraft:lapis_lazuli")), "vs_eureka:blueprint", 1)
+        )
+    )
+
     private fun defaultConfig(): JsonObject {
         val root = JsonObject()
         root.addProperty(
@@ -315,8 +344,9 @@ object RecipeOverrides {
                 "5=centre .. 9=bottom-right. Slot = \"namespace:item\", \"#namespace:tag\", [\"a\",\"b\"] for " +
                 "alternatives, or \"\" for empty. type=shaped|shapeless, plus result + count. Set a recipe to " +
                 "\"remove\" to disable it. Edit then /reload. Recipes added by a mod update are appended here " +
-                "automatically; entries already in this file are never rewritten, so use \"remove\" rather " +
-                "than deleting a recipe you want gone -- a deleted one comes back on the next update."
+                "automatically, and an entry still on an old default moves to the new one. Entries you have " +
+                "edited are never rewritten, so use \"remove\" rather than deleting a recipe you want gone -- " +
+                "a deleted one comes back on the next update."
         )
 
         // Ship helm, one per wood:  B F B   F h F   S L S
@@ -455,13 +485,23 @@ object RecipeOverrides {
             )
         )
 
-        // Ship Blueprint: shapeless paper + lapis. Cheap on purpose -- a blueprint costs nothing to draft and
-        // is worth nothing until a shipwright reads it; the price of a ship is the materials list inside.
+        // Ship Blueprint: shapeless paper + lapis + feather -- the page, the blue and the quill it is drawn with.
+        // Cheap on purpose -- a blueprint costs nothing to draft and is worth nothing until a shipwright reads
+        // it; the price of a ship is the materials list inside. (Paper + lapis until 0.1.3, see retiredDefaults.)
         root.add(
             "vs_eureka:blueprint",
             shapeless(
-                listOf(s("minecraft:paper"), s("minecraft:lapis_lazuli")),
+                listOf(s("minecraft:paper"), s("minecraft:lapis_lazuli"), s("minecraft:feather")),
                 "vs_eureka:blueprint", 1
+            )
+        )
+
+        // A Heart of the Sea breaks down into 4 lapis, shapeless. There is no way back: hearts stay uncraftable.
+        root.add(
+            "vs_eureka:lapis_lazuli_from_heart_of_the_sea",
+            shapeless(
+                listOf(s("minecraft:heart_of_the_sea")),
+                "minecraft:lapis_lazuli", 4
             )
         )
 
