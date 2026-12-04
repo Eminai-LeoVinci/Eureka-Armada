@@ -48,6 +48,8 @@ import org.valkyrienskies.eureka.path.ShipPath
 import org.valkyrienskies.eureka.armada.ArmadaBindings
 import org.valkyrienskies.eureka.follow.ShipFollows
 import org.valkyrienskies.eureka.path.ShipPaths
+import org.valkyrienskies.eureka.ship.TurnTunings
+import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmScreenMenu
 import java.util.UUID
 
 /**
@@ -95,6 +97,8 @@ object PathNetworkingFabric {
     private val BLUEPRINT_NAME_RL: ResourceLocation =
         ResourceLocation(EurekaMod.MOD_ID, "blueprint_name")
     private val SHIP_NAME_RL: ResourceLocation = ResourceLocation(EurekaMod.MOD_ID, "ship_name")
+    private val TURN_TUNING_RL: ResourceLocation = ResourceLocation(EurekaMod.MOD_ID, "turn_tuning")
+    private val HELM_VALUE_RL: ResourceLocation = ResourceLocation(EurekaMod.MOD_ID, "helm_value")
     private val HELM_ITEM_NAME_RL: ResourceLocation =
         ResourceLocation(EurekaMod.MOD_ID, "helm_item_name")
     private val HOLD_LABEL_RL: ResourceLocation = ResourceLocation(EurekaMod.MOD_ID, "hold_label")
@@ -484,6 +488,33 @@ object PathNetworkingFabric {
             }
         }
 
+        // One value from the helm's Turn pop-up: the wheel's position, which of the four (or all four back to
+        // the defaults), and the value. Positioned on the wheel for the same reason as the ship's name above.
+        ServerPlayNetworking.registerGlobalReceiver(TURN_TUNING_RL) { server, sender, _, rawBuf, _ ->
+            val data = rawBuf.readByteArray()
+            val player = sender as? ServerPlayer ?: return@registerGlobalReceiver
+            val buf = FriendlyByteBuf(Unpooled.wrappedBuffer(data))
+            val pos = buf.readBlockPos()
+            val field = buf.readByte().toInt()
+            val value = buf.readDouble()
+            server.execute {
+                val level = player.level() as? ServerLevel ?: return@execute
+                TurnTunings.apply(level, player, pos, field, value)
+            }
+        }
+
+        // One typed number from the helm menu, a cruise value or an Auto-Shipwright "+ N%". Addressed to the
+        // open menu by its container id, the way a button click is -- see ShipHelmScreenMenu.receiveValue.
+        ServerPlayNetworking.registerGlobalReceiver(HELM_VALUE_RL) { server, sender, _, rawBuf, _ ->
+            val data = rawBuf.readByteArray()
+            val player = sender as? ServerPlayer ?: return@registerGlobalReceiver
+            val buf = FriendlyByteBuf(Unpooled.wrappedBuffer(data))
+            val containerId = buf.readVarInt()
+            val kind = buf.readByte().toInt()
+            val value = buf.readDouble()
+            server.execute { ShipHelmScreenMenu.receiveValue(player, containerId, kind, value) }
+        }
+
         ServerPlayNetworking.registerGlobalReceiver(CREW_OPS_RL) { server, sender, _, rawBuf, _ ->
             val data = rawBuf.readByteArray()
             val player = sender as? ServerPlayer ?: return@registerGlobalReceiver
@@ -664,6 +695,8 @@ object PathNetworkingFabric {
         // a live sender rather than the no-op default.
         HelmNames.clientSender = { pos, name -> sendHelmName(pos, name) }
         HelmNames.clientShipSender = { pos, name -> sendShipName(pos, name) }
+        TurnTunings.clientSender = { pos, field, value -> sendTurnTuning(pos, field, value) }
+        ShipHelmScreenMenu.valueSender = { id, kind, value -> sendHelmValue(id, kind, value) }
         HelmNames.clientItemNameSender = { name -> sendHelmItemName(name) }
 
         ClientPlayNetworking.registerGlobalReceiver(ROUTES_RL) { client, _, rawBuf, _ ->
@@ -1300,6 +1333,26 @@ object PathNetworkingFabric {
         buf.writeBlockPos(pos)
         buf.writeUtf(name.take(HelmNames.MAX_NAME_LENGTH))
         ClientPlayNetworking.send(SHIP_NAME_RL, wrap(toArray(buf)))
+    }
+
+    /** Client: one value from the Turn pop-up for the ship the wheel at [pos] belongs to. */
+    @Environment(EnvType.CLIENT)
+    fun sendTurnTuning(pos: BlockPos, field: Int, value: Double) {
+        val buf = FriendlyByteBuf(Unpooled.buffer())
+        buf.writeBlockPos(pos)
+        buf.writeByte(field)
+        buf.writeDouble(value)
+        ClientPlayNetworking.send(TURN_TUNING_RL, wrap(toArray(buf)))
+    }
+
+    /** Client: one typed number for the helm menu open as [containerId] (see ShipHelmScreenMenu.receiveValue). */
+    @Environment(EnvType.CLIENT)
+    fun sendHelmValue(containerId: Int, kind: Int, value: Double) {
+        val buf = FriendlyByteBuf(Unpooled.buffer())
+        buf.writeVarInt(containerId)
+        buf.writeByte(kind)
+        buf.writeDouble(value)
+        ClientPlayNetworking.send(HELM_VALUE_RL, wrap(toArray(buf)))
     }
 
     // region crew manifest codecs
