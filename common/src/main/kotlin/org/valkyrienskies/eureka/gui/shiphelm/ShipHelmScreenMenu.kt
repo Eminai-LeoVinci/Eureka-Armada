@@ -14,6 +14,8 @@ import org.valkyrienskies.eureka.command.AssemblerPreferences
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.ship.ControlProfile
 import org.valkyrienskies.eureka.ship.ShipBearing
+import org.valkyrienskies.eureka.ship.SwayTuning
+import org.valkyrienskies.eureka.ship.SwayTunings
 import kotlin.math.roundToInt
 
 class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEntity: ShipHelmBlockEntity?) :
@@ -46,7 +48,9 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     // switch", bit5 "the whole vessel is under water".
     private var syncedProfile = 0
     private var syncedEnginePower = -1 // -1 = ship has no engines (helm shows "--")
-    private var syncedCruiseFlags = 0  // bit0 cruising, bit1 speedArmed, bit2 turnArmed, bit3 verticalArmed
+    // bit0 cruising, bit1 speedArmed, bit2 turnArmed, bit3 verticalArmed, bit4 swayArmed, bit5 the ship is
+    // making little enough headway to sway.
+    private var syncedCruiseFlags = 0
     // Cruise readouts, each in signed thousandths split low/high (a DataSlot transmits only a 16-bit short):
     // speed m/s (+forward / -reverse), turn deg/s, vertical m/s (+up / -down).
     private var syncedCruiseSpeedLow = 0
@@ -83,6 +87,24 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     private var syncedHelmPos3 = 0
     private var syncedInHand = false // opened on a wheel in the hand: no ship, no position, no controls
     private var syncedAligning = false // is the ship snapping to the grid right now (the "Aligning" label)
+    // The Turn pop-up: top speed in tenths of a deg/s, the three times in hundredths of a second (-1 = no
+    // ship), and a bit per value the ship has set for itself. See ShipHelmBlockEntity.turnTopTenths.
+    private var syncedTurnTop = -1
+    private var syncedTurnHold = -1
+    private var syncedTurnRamp = -1
+    private var syncedTurnCutoff = -1
+    private var syncedTurnOwn = 0
+    // The Sway box's value, signed thousandths of a m/s split low/high like the other cruise readouts.
+    private var syncedCruiseSwayLow = 0
+    private var syncedCruiseSwayHigh = 0
+    // The Sway Handling pop-up: the gate and the top sway speed in hundredths of a m/s, the two cuts in whole
+    // percent (-1 = no ship), and a bit per value the ship has set for itself. See
+    // ShipHelmBlockEntity.swayGateHundredths.
+    private var syncedSwayGate = -1
+    private var syncedSwayTop = -1
+    private var syncedSwayTurnCut = -1
+    private var syncedSwaySpeedCut = -1
+    private var syncedSwayOwn = 0
 
     /** "2/8" for the header, or null when this wheel is not on a ship and so is not one of anything. */
     val helmNumber: String?
@@ -173,6 +195,8 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
                 if (be.cruiseSpeedArmed) f = f or 2
                 if (be.cruiseTurnArmed) f = f or 4
                 if (be.cruiseVerticalArmed) f = f or 8
+                if (be.cruiseSwayArmed) f = f or 0x10
+                if (be.swayAllowed) f = f or 0x20
                 return f
             }
             override fun set(value: Int) { syncedCruiseFlags = value }
@@ -339,7 +363,75 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
             override fun get(): Int = if (blockEntity?.aligning == true) 1 else 0
             override fun set(value: Int) { syncedAligning = value == 1 }
         })
+        // The Turn pop-up's four values and which of them are the ship's own. Appended, like every slot since
+        // the helm number. Each fits one 16-bit slot: the largest is the default top speed of a hull a block
+        // across, 2750 deg/s, and the times are clamped well inside it.
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.turnTopTenths ?: -1
+            override fun set(value: Int) { syncedTurnTop = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.turnHoldHundredths ?: -1
+            override fun set(value: Int) { syncedTurnHold = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.turnRampHundredths ?: -1
+            override fun set(value: Int) { syncedTurnRamp = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.turnCutoffHundredths ?: -1
+            override fun set(value: Int) { syncedTurnCutoff = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.turnOwnFlags ?: 0
+            override fun set(value: Int) { syncedTurnOwn = value }
+        })
+        // The Sway box's value, appended after the Turn pop-up's slots.
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = (blockEntity?.cruiseSwayThousandths ?: 0) and 0xFFFF
+            override fun set(value: Int) { syncedCruiseSwayLow = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = (blockEntity?.cruiseSwayThousandths ?: 0) shr 16
+            override fun set(value: Int) { syncedCruiseSwayHigh = value }
+        })
+        // The Sway Handling pop-up's four values and which of them are the ship's own, appended in turn. The
+        // speeds stop at the boat speed cap, a few thousand hundredths, well inside a 16-bit slot.
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.swayGateHundredths ?: -1
+            override fun set(value: Int) { syncedSwayGate = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.swayTopHundredths ?: -1
+            override fun set(value: Int) { syncedSwayTop = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.swayTurnCutPct ?: -1
+            override fun set(value: Int) { syncedSwayTurnCut = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.swaySpeedCutPct ?: -1
+            override fun set(value: Int) { syncedSwaySpeedCut = value }
+        })
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.swayOwnFlags ?: 0
+            override fun set(value: Int) { syncedSwayOwn = value }
+        })
     }
+
+    // The Turn pop-up's values as synced above, in their display units (see ShipHelmBlockEntity.turnTopTenths).
+    val turnTopTenths: Int get() = blockEntity?.turnTopTenths ?: syncedTurnTop
+    val turnHoldHundredths: Int get() = blockEntity?.turnHoldHundredths ?: syncedTurnHold
+    val turnRampHundredths: Int get() = blockEntity?.turnRampHundredths ?: syncedTurnRamp
+    val turnCutoffHundredths: Int get() = blockEntity?.turnCutoffHundredths ?: syncedTurnCutoff
+    val turnOwnFlags: Int get() = blockEntity?.turnOwnFlags ?: syncedTurnOwn
+
+    // The Sway Handling pop-up's values as synced above (see ShipHelmBlockEntity.swayGateHundredths).
+    val swayGateHundredths: Int get() = blockEntity?.swayGateHundredths ?: syncedSwayGate
+    val swayTopHundredths: Int get() = blockEntity?.swayTopHundredths ?: syncedSwayTop
+    val swayTurnCutPct: Int get() = blockEntity?.swayTurnCutPct ?: syncedSwayTurnCut
+    val swaySpeedCutPct: Int get() = blockEntity?.swaySpeedCutPct ?: syncedSwaySpeedCut
+    val swayOwnFlags: Int get() = blockEntity?.swayOwnFlags ?: syncedSwayOwn
 
     /** Server-authoritative, synced above: the ship is snapping to the grid, and the label should show. */
     val aligning: Boolean get() = blockEntity?.aligning ?: syncedAligning
@@ -388,6 +480,9 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     val cruiseSpeedArmed: Boolean get() = blockEntity?.cruiseSpeedArmed ?: (syncedCruiseFlags and 2 != 0)
     val cruiseTurnArmed: Boolean get() = blockEntity?.cruiseTurnArmed ?: (syncedCruiseFlags and 4 != 0)
     val cruiseVerticalArmed: Boolean get() = blockEntity?.cruiseVerticalArmed ?: (syncedCruiseFlags and 8 != 0)
+    val cruiseSwayArmed: Boolean get() = blockEntity?.cruiseSwayArmed ?: (syncedCruiseFlags and 0x10 != 0)
+    /** The ship is under her sway gate (Sway Handling), or already swaying. */
+    val swayAllowed: Boolean get() = blockEntity?.swayAllowed ?: (syncedCruiseFlags and 0x20 != 0)
     // Thousandths of a unit (see the DataSlots above); the screen divides by 1000 for its three-decimal
     // display. Masking the low half discards the sign the short arrived with, so the high half restores it.
     val cruiseSpeed: Int get() = blockEntity?.cruiseSpeedThousandths
@@ -396,6 +491,8 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         ?: ((syncedCruiseTurnHigh shl 16) or (syncedCruiseTurnLow and 0xFFFF))
     val cruiseVertical: Int get() = blockEntity?.cruiseVerticalThousandths
         ?: ((syncedCruiseVerticalHigh shl 16) or (syncedCruiseVerticalLow and 0xFFFF))
+    val cruiseSway: Int get() = blockEntity?.cruiseSwayThousandths
+        ?: ((syncedCruiseSwayHigh shl 16) or (syncedCruiseSwayLow and 0xFFFF))
 
     // Eureka Auto-Shipwright prefs (per-player).
     val assemblerEnabled: Boolean get() = syncedAssembler and 1 != 0
@@ -441,32 +538,8 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         // (later, the helm's Child checkbox) releases it.
         if (server && blockEntity.isArmadaChild && isChildLockedButton(id)) return true
 
-        // Manual assembler bonus entry ("Auto Floaters/Balloons + N%"). Encoded into a wide button id ABOVE the
-        // cruise band, so it must be decoded first (the cruise check below is an open `id >= CRUISE_VALUE_BASE`).
-        // Per-player like the assembler toggles -- no ship needed, set before assembling.
-        if (id >= ASSEMBLER_BONUS_BASE) {
-            if (server) {
-                val rel = id - ASSEMBLER_BONUS_BASE
-                val which = rel / ASSEMBLER_BONUS_STRIDE
-                val pct = rel % ASSEMBLER_BONUS_STRIDE
-                when (which) {
-                    0 -> AssemblerPreferences.setFloaterBonus(player.uuid, pct)
-                    1 -> AssemblerPreferences.setBalloonBonus(player.uuid, pct)
-                }
-            }
-            return true
-        }
-
-        // Manual cruise value entry -- the textboxes encode {axis, value} into a single (wide) button id.
-        if (id >= CRUISE_VALUE_BASE) {
-            if (server) {
-                val rel = id - CRUISE_VALUE_BASE
-                val axis = rel / CRUISE_AXIS_STRIDE
-                val value = ((rel % CRUISE_AXIS_STRIDE) - CRUISE_VALUE_OFFSET) / 1000.0
-                if (axis in 0..2) blockEntity.setCruiseValue(axis, value)
-            }
-            return true
-        }
+        // The typed numbers -- the cruise boxes and the Auto-Shipwright "+ N%" -- do not come this way; they
+        // have their own payload. See receiveValue.
 
         // Assembler toggles are per-player and need no ship -- handle them before the ship-gated actions.
         when (id) {
@@ -520,22 +593,35 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         if (id == 15 && server) { blockEntity.toggleArmadaParent(player); return true }
         if (id == 16 && server) { blockEntity.toggleArmadaChild(player); return true }
 
-        // "Cruise Control" master -> toggle cruise; 9/10/11 arm the speed/turn/vertical sets.
+        // "Cruise Control" master -> toggle cruise; 9/10/11 arm the speed/turn/vertical sets, 18 the sway.
         if (id == 8 && server) { blockEntity.setCruise(!blockEntity.cruising); return true }
         if (id == 9 && server) { blockEntity.setCruiseAxis(0, !blockEntity.cruiseSpeedArmed); return true }
         if (id == 10 && server) { blockEntity.setCruiseAxis(1, !blockEntity.cruiseTurnArmed); return true }
         if (id == 11 && server) { blockEntity.setCruiseAxis(2, !blockEntity.cruiseVerticalArmed); return true }
+        if (id == BUTTON_SWAY && server) { blockEntity.setCruiseAxis(3, !blockEntity.cruiseSwayArmed); return true }
 
         return super.clickMenuButton(player, id)
     }
 
-    // Which helm buttons drive THIS ship (and so are locked while it's an armada child): the cruise value-entry
-    // band and the ship-control ids. The assembler-bonus band (>= ASSEMBLER_BONUS_BASE) and the assembler
-    // toggles (12/13/14) are per-player prefs, not ship control, so they stay usable at a child's helm.
-    private fun isChildLockedButton(id: Int): Boolean = when {
-        id >= ASSEMBLER_BONUS_BASE -> false
-        id >= CRUISE_VALUE_BASE -> true
-        else -> id in CHILD_LOCKED_IDS
+    // Which helm buttons drive THIS ship (and so are locked while it's an armada child). The assembler toggles
+    // (12/13/14/17) are per-player prefs, not ship control, so they stay usable at a child's helm.
+    private fun isChildLockedButton(id: Int): Boolean = id in CHILD_LOCKED_IDS
+
+    // One typed number, server-side, refused exactly where a click would be: at a wheel in the hand, at a
+    // pirate wheel, and -- for the ship's own values, not the per-player "+ N%" -- at an armada child.
+    private fun applyValue(player: Player, kind: Int, value: Double) {
+        val helm = blockEntity ?: return
+        if (player.level().isClientSide || PirateHelm.gated(helm.blockState)) return
+        when (kind) {
+            VALUE_FLOATER_BONUS -> AssemblerPreferences.setFloaterBonus(player.uuid, value.roundToInt())
+            VALUE_BALLOON_BONUS -> AssemblerPreferences.setBalloonBonus(player.uuid, value.roundToInt())
+            in VALUE_CRUISE..VALUE_CRUISE + 3 ->
+                if (!helm.isArmadaChild) helm.setCruiseValue(kind - VALUE_CRUISE, value)
+            in VALUE_SWAY..VALUE_SWAY + SwayTuning.RESET_ALL -> {
+                val level = player.level() as? net.minecraft.server.level.ServerLevel ?: return
+                if (!helm.isArmadaChild) SwayTunings.apply(level, helm, kind - VALUE_SWAY, value)
+            }
+        }
     }
 
     override fun quickMoveStack(player: Player, index: Int): ItemStack {
@@ -547,42 +633,54 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         val factory: (syncId: Int, playerInv: Inventory) -> ShipHelmScreenMenu = ::ShipHelmScreenMenu
 
         // Ship-control button ids locked while this helm's ship is an armada child (see isChildLockedButton):
-        // 0 assemble, 1 align, 3 disassemble, 4 keep-active, 8 cruise master,
-        // 9/10/11 cruise speed/turn/vertical arms, 15 armada-parent (a child can't lead an armada). The cruise
-        // value-entry band is handled separately (by range). 16 (armada-child) is the one control a child keeps:
-        // it's the release. 17 (Replace All) is a per-player preference like 12/13/14, so it isn't locked.
-        private val CHILD_LOCKED_IDS = setOf(0, 1, 3, 4, 8, 9, 10, 11, 15)
+        // 0 assemble, 1 align, 3 disassemble, 4 keep-active, 8 cruise master, 9/10/11 cruise speed/turn/vertical
+        // arms, 18 the sway arm, 15 armada-parent (a child can't lead an armada). The typed cruise values are
+        // refused the same way in applyValue. 16 (armada-child) is the one control a child keeps: it's the
+        // release. 17 (Replace All) is a per-player preference like 12/13/14, so it isn't locked.
+        private val CHILD_LOCKED_IDS = setOf(0, 1, 3, 4, 8, 9, 10, 11, 15, BUTTON_SWAY)
 
         /** The Crew & Operations book. One of the two ids the old Advanced/Vanilla radio freed up. */
         const val BUTTON_CREW_BOOK = 6
 
+        /** The Sway arm, the Boats tab's third cruise row. The other tabs' third row arms the vertical, 11. */
+        const val BUTTON_SWAY = 18
+
         // Indexed by the low nibble of the synced category, so a value from a newer server can't throw.
         private val PROFILES = ControlProfile.values()
 
-        // Manual cruise value entry rides the vanilla container button-click channel (buttonId is a full VarInt
-        // on the wire), so no new packet is needed. The client encodes {axis, value} as one large id; the server
-        // decodes and clamps. axis: 0 = speed m/s, 1 = turn deg/s, 2 = vertical m/s. Value is fixed-point x1000
-        // so a typed third decimal survives the trip, biased by CRUISE_VALUE_OFFSET to stay positive within its
-        // axis band. That band has to be ten times wider than it was for the same +/- range, so the range is
-        // +/-100 units -- still far beyond anything a ship can physically do, and the server clamps regardless
-        // -- which keeps the whole cruise band clear of ASSEMBLER_BONUS_BASE below.
-        const val CRUISE_VALUE_BASE = 1_000_000
-        const val CRUISE_AXIS_STRIDE = 250_000
-        const val CRUISE_VALUE_OFFSET = 100_000
+        /**
+         * What a typed number is, on the wire: the four cruise boxes from VALUE_CRUISE up (speed m/s, turn
+         * deg/s, vertical m/s, sway m/s -- the cruise axis is the kind less VALUE_CRUISE), the
+         * Auto-Shipwright's two "+ N%" boxes, and the Sway Handling pop-up from VALUE_SWAY up (the SwayTuning
+         * field is the kind less VALUE_SWAY, its RESET_ALL included). Append only.
+         */
+        const val VALUE_CRUISE = 0
+        const val VALUE_FLOATER_BONUS = 4
+        const val VALUE_BALLOON_BONUS = 5
+        const val VALUE_SWAY = 6
 
-        fun encodeCruiseValue(axis: Int, value: Double): Int {
-            // Rounded, not truncated: 0.29 * 1000 is 289.99999999999994 in binary floating point, and
-            // truncating that would quietly enter 0.289 instead.
-            val fixed = (value * 1000.0).roundToInt().coerceIn(-CRUISE_VALUE_OFFSET, CRUISE_VALUE_OFFSET)
-            return CRUISE_VALUE_BASE + axis * CRUISE_AXIS_STRIDE + (fixed + CRUISE_VALUE_OFFSET)
+        /**
+         * Client: send one typed number to the helm menu open as the given container id. The menu lives in
+         * :common and cannot reach the networking package, so it sends through this, which the Fabric client
+         * installs -- the same seam the Turn pop-up uses (TurnTunings.clientSender).
+         */
+        @Volatile
+        @JvmField
+        var valueSender: (Int, Int, Double) -> Unit = { _, _, _ -> }
+
+        /**
+         * Server: a typed number from [player]'s helm menu.
+         *
+         * Its own payload rather than the menu's button channel, which is what carried these before: on 1.20.1
+         * that channel sends the button id as a single byte, so a number packed into it reached a dedicated
+         * server as its low byte -- and that could name a real button. Addressed by container id exactly as a
+         * click is, so only the menu the player actually has open answers it.
+         */
+        fun receiveValue(player: Player, containerId: Int, kind: Int, value: Double) {
+            if (player.isSpectator || value.isNaN() || value.isInfinite()) return
+            val menu = player.containerMenu as? ShipHelmScreenMenu ?: return
+            if (menu.containerId != containerId || !menu.stillValid(player)) return
+            menu.applyValue(player, kind, value)
         }
-
-        // Assembler bonus % entry, on the same vanilla button-click channel but in a band ABOVE the cruise ids
-        // (decoded first in clickMenuButton). which: 0 = floater, 1 = balloon. Percent is a small non-negative int.
-        const val ASSEMBLER_BONUS_BASE = 2_000_000
-        const val ASSEMBLER_BONUS_STRIDE = 1_000
-
-        fun encodeAssemblerBonus(which: Int, percent: Int): Int =
-            ASSEMBLER_BONUS_BASE + which * ASSEMBLER_BONUS_STRIDE + percent.coerceIn(0, ASSEMBLER_BONUS_STRIDE - 1)
     }
 }

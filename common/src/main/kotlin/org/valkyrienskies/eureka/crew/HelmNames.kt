@@ -299,7 +299,7 @@ object HelmNames {
      * one nameable.
      *
      * Sixteen blocks of the wheel, OR standing anywhere on her -- the armada included. The radius alone is the
-     * wrong test for anything reached through a MENU, and that is how both callers get here: a captain opens
+     * wrong test for anything reached through a MENU, and that is how every caller gets here: a captain opens
      * the helm at the wheel and then walks their own deck while it is still up. On a first-rate a hundred
      * blocks long that puts them out of range of a wheel they are standing thirty feet above, and the rename
      * refused in silence -- there being nothing sensible to say to someone who looks like they are nowhere
@@ -309,7 +309,7 @@ object HelmNames {
      * used it. The Crews tab's rename went through that path and worked; the Roster tab's went through this
      * one and did not, for no reason a captain could see, because the two gestures are the same gesture.
      */
-    private fun withinReach(level: ServerLevel, player: ServerPlayer, helm: ShipHelmBlockEntity): Boolean {
+    internal fun withinReach(level: ServerLevel, player: ServerPlayer, helm: ShipHelmBlockEntity): Boolean {
         val pos = helm.blockPos
         val ship = CrewStations.shipOf(level, helm)
         val world = if (ship == null) {
