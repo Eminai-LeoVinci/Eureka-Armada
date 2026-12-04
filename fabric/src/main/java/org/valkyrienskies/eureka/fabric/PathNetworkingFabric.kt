@@ -53,6 +53,8 @@ import org.valkyrienskies.eureka.path.ShipPath
 import org.valkyrienskies.eureka.armada.ArmadaBindings
 import org.valkyrienskies.eureka.follow.ShipFollows
 import org.valkyrienskies.eureka.path.ShipPaths
+import org.valkyrienskies.eureka.ship.TurnTunings
+import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmScreenMenu
 import java.util.UUID
 
 /**
@@ -97,6 +99,8 @@ object PathNetworkingFabric {
     private val BLUEPRINT_NAME_RL: ResourceLocation =
         ResourceLocation.fromNamespaceAndPath(EurekaMod.MOD_ID, "blueprint_name")
     private val SHIP_NAME_RL: ResourceLocation = ResourceLocation.fromNamespaceAndPath(EurekaMod.MOD_ID, "ship_name")
+    private val TURN_TUNING_RL: ResourceLocation = ResourceLocation.fromNamespaceAndPath(EurekaMod.MOD_ID, "turn_tuning")
+    private val HELM_VALUE_RL: ResourceLocation = ResourceLocation.fromNamespaceAndPath(EurekaMod.MOD_ID, "helm_value")
     private val HELM_ITEM_NAME_RL: ResourceLocation =
         ResourceLocation.fromNamespaceAndPath(EurekaMod.MOD_ID, "helm_item_name")
     private val HOLD_LABEL_RL: ResourceLocation = ResourceLocation.fromNamespaceAndPath(EurekaMod.MOD_ID, "hold_label")
@@ -122,6 +126,8 @@ object PathNetworkingFabric {
     private val BLUEPRINT_NAME_TYPE = CustomPacketPayload.Type<BlueprintNamePayload>(BLUEPRINT_NAME_RL)
     private val HELM_ITEM_NAME_TYPE = CustomPacketPayload.Type<HelmItemNamePayload>(HELM_ITEM_NAME_RL)
     private val SHIP_NAME_TYPE = CustomPacketPayload.Type<ShipNamePayload>(SHIP_NAME_RL)
+    private val TURN_TUNING_TYPE = CustomPacketPayload.Type<TurnTuningPayload>(TURN_TUNING_RL)
+    private val HELM_VALUE_TYPE = CustomPacketPayload.Type<HelmValuePayload>(HELM_VALUE_RL)
     private val HOLD_LABEL_TYPE = CustomPacketPayload.Type<HoldLabelPayload>(HOLD_LABEL_RL)
     private val HOLD_TAG_TYPE = CustomPacketPayload.Type<HoldTagPayload>(HOLD_TAG_RL)
 
@@ -176,6 +182,10 @@ object PathNetworkingFabric {
         StreamCodec.composite(ByteBufCodecs.BYTE_ARRAY, HelmNamePayload::data) { HelmNamePayload(it) }
     private val SHIP_NAME_CODEC: StreamCodec<FriendlyByteBuf, ShipNamePayload> =
         StreamCodec.composite(ByteBufCodecs.BYTE_ARRAY, ShipNamePayload::data) { ShipNamePayload(it) }
+    private val TURN_TUNING_CODEC: StreamCodec<FriendlyByteBuf, TurnTuningPayload> =
+        StreamCodec.composite(ByteBufCodecs.BYTE_ARRAY, TurnTuningPayload::data) { TurnTuningPayload(it) }
+    private val HELM_VALUE_CODEC: StreamCodec<FriendlyByteBuf, HelmValuePayload> =
+        StreamCodec.composite(ByteBufCodecs.BYTE_ARRAY, HelmValuePayload::data) { HelmValuePayload(it) }
 
     class ActionPayload(val data: ByteArray) : CustomPacketPayload {
         override fun type() = ACTION_TYPE
@@ -303,6 +313,22 @@ object PathNetworkingFabric {
      */
     class ShipNamePayload(val data: ByteArray) : CustomPacketPayload {
         override fun type() = SHIP_NAME_TYPE
+    }
+
+    /**
+     * One value from the helm's Turn pop-up: the wheel's position, which of the four (or all four back to
+     * the defaults), and the value. Positioned on the wheel for the same reason as [ShipNamePayload].
+     */
+    class TurnTuningPayload(val data: ByteArray) : CustomPacketPayload {
+        override fun type() = TURN_TUNING_TYPE
+    }
+
+    /**
+     * One typed number from the helm menu, a cruise value or an Auto-Shipwright "+ N%". Addressed to the open
+     * menu by its container id, the way a button click is -- see ShipHelmScreenMenu.receiveValue.
+     */
+    class HelmValuePayload(val data: ByteArray) : CustomPacketPayload {
+        override fun type() = HELM_VALUE_TYPE
     }
 
     // The hotkey actions a client can ask for. Ordinals are the wire format; append only.
@@ -433,6 +459,8 @@ object PathNetworkingFabric {
         PayloadTypeRegistry.playC2S().register(BLUEPRINT_NAME_TYPE, BLUEPRINT_NAME_CODEC)
         PayloadTypeRegistry.playC2S().register(HELM_ITEM_NAME_TYPE, HELM_ITEM_NAME_CODEC)
         PayloadTypeRegistry.playC2S().register(SHIP_NAME_TYPE, SHIP_NAME_CODEC)
+        PayloadTypeRegistry.playC2S().register(TURN_TUNING_TYPE, TURN_TUNING_CODEC)
+        PayloadTypeRegistry.playC2S().register(HELM_VALUE_TYPE, HELM_VALUE_CODEC)
 
         // Both of these report whether the push went out, which is what lets ShipCrews fall back to the roster
         // in chat rather than leaving a client the payload cannot reach with a key that does nothing.
@@ -653,6 +681,27 @@ object PathNetworkingFabric {
             }
         }
 
+        ServerPlayNetworking.registerGlobalReceiver(TURN_TUNING_TYPE) { payload, context ->
+            val player = context.player() as? ServerPlayer ?: return@registerGlobalReceiver
+            val buf = FriendlyByteBuf(Unpooled.wrappedBuffer(payload.data))
+            val pos = buf.readBlockPos()
+            val field = buf.readByte().toInt()
+            val value = buf.readDouble()
+            context.server().execute {
+                val level = player.level() as? ServerLevel ?: return@execute
+                TurnTunings.apply(level, player, pos, field, value)
+            }
+        }
+
+        ServerPlayNetworking.registerGlobalReceiver(HELM_VALUE_TYPE) { payload, context ->
+            val player = context.player() as? ServerPlayer ?: return@registerGlobalReceiver
+            val buf = FriendlyByteBuf(Unpooled.wrappedBuffer(payload.data))
+            val containerId = buf.readVarInt()
+            val kind = buf.readByte().toInt()
+            val value = buf.readDouble()
+            context.server().execute { ShipHelmScreenMenu.receiveValue(player, containerId, kind, value) }
+        }
+
         ServerPlayNetworking.registerGlobalReceiver(CREW_OPS_TYPE) { payload, context ->
             val player = context.player() as? ServerPlayer ?: return@registerGlobalReceiver
             val buf = FriendlyByteBuf(Unpooled.wrappedBuffer(payload.data))
@@ -832,6 +881,8 @@ object PathNetworkingFabric {
         // a live sender rather than the no-op default.
         HelmNames.clientSender = { pos, name -> sendHelmName(pos, name) }
         HelmNames.clientShipSender = { pos, name -> sendShipName(pos, name) }
+        TurnTunings.clientSender = { pos, field, value -> sendTurnTuning(pos, field, value) }
+        ShipHelmScreenMenu.valueSender = { id, kind, value -> sendHelmValue(id, kind, value) }
         HelmNames.clientItemNameSender = { name -> sendHelmItemName(name) }
 
         ClientPlayNetworking.registerGlobalReceiver(ROUTES_TYPE) { payload, context ->
@@ -1458,6 +1509,26 @@ object PathNetworkingFabric {
         buf.writeBlockPos(pos)
         buf.writeUtf(name.take(HelmNames.MAX_NAME_LENGTH))
         ClientPlayNetworking.send(ShipNamePayload(toArray(buf)))
+    }
+
+    /** Client: one value from the Turn pop-up for the ship the wheel at [pos] belongs to. */
+    @Environment(EnvType.CLIENT)
+    fun sendTurnTuning(pos: BlockPos, field: Int, value: Double) {
+        val buf = FriendlyByteBuf(Unpooled.buffer())
+        buf.writeBlockPos(pos)
+        buf.writeByte(field)
+        buf.writeDouble(value)
+        ClientPlayNetworking.send(TurnTuningPayload(toArray(buf)))
+    }
+
+    /** Client: one typed number for the helm menu open as [containerId] (see ShipHelmScreenMenu.receiveValue). */
+    @Environment(EnvType.CLIENT)
+    fun sendHelmValue(containerId: Int, kind: Int, value: Double) {
+        val buf = FriendlyByteBuf(Unpooled.buffer())
+        buf.writeVarInt(containerId)
+        buf.writeByte(kind)
+        buf.writeDouble(value)
+        ClientPlayNetworking.send(HelmValuePayload(toArray(buf)))
     }
 
     // region crew manifest codecs
