@@ -650,17 +650,33 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Extra turn sharpness that engages ONLY after holding a turn longer than " +
-                "turnAccelDelay -- then the turn rate climbs beyond the turnSpeed base, sharper the longer you " +
+                "turnHoldTime -- then the turn rate climbs beyond the turnSpeed base, sharper the longer you " +
                 "hold. Tapping never triggers it. 0 = turns stay at the turnSpeed base rate with no acceleration."
         )
         var turnAcceleration = 8.0
 
         @JsonSchema(
-            description = "How long (seconds) a turn key must be held before turnAcceleration kicks in. Below " +
-                "this, only turnSpeed applies -- so tap-tap-tap gives small, fine orbit adjustments while a " +
-                "sustained hold ramps the turn sharper. Default 0.6."
+            description = "Sizes a TAP: roughly how many seconds a turn takes to reach the turnSpeed base rate, " +
+                "so tap-tap-tap gives small, fine orbit adjustments. When a held turn starts to speed up is " +
+                "turnHoldTime. Default 0.6."
         )
         var turnAccelDelay = 0.6
+
+        @JsonSchema(
+            description = "Hold time: how long (seconds) a turn key must be held before turnAcceleration kicks " +
+                "in and the turn climbs past the turnSpeed base toward its top speed. A ship can set its own " +
+                "in the helm's Turn pop-up. Default 0.8."
+        )
+        var turnHoldTime = 0.8
+
+        @JsonSchema(
+            description = "The release cut-off: how long (seconds) a turn takes to stop once you let go of the " +
+                "turn key. The turn rate tapers straight down to zero within this time however fast the ship " +
+                "was turning, so a hard held turn no longer keeps swinging. 0 = stops at once. Holding the " +
+                "opposite turn key brakes at least as hard, at full strength from the start. A turn held by " +
+                "cruise keeps its rate. Default 1.6."
+        )
+        var turnReleaseCutoff = 1.6
 
         @JsonSchema(
             description = "The maximum distance from center of mass to one end of the ship considered by " +
@@ -804,6 +820,35 @@ object EurekaConfig {
                 "turning while cruising just steers live and brakes back to straight on release (legacy)."
         )
         var enableTurnCruise = true
+
+        @JsonSchema(
+            description = "Default headway in m/s under which a boat can sway -- slide sideways without " +
+                "turning. Below it Space sways her right and V left instead of climbing or diving, and the Sway " +
+                "row on the helm's Boats & Ships tab can be used, so a hybrid has to get under way past it " +
+                "before she can take off. Each ship can set her own in the helm's Sway Handling pop-up. " +
+                "Default 0.5."
+        )
+        var swayGateSpeed = 0.5
+
+        @JsonSchema(
+            description = "Default top sway speed in m/s: how fast a boat slides sideways. Each ship can set " +
+                "her own in the helm's Sway Handling pop-up. Never above the boat speed cap (baseSpeed + " +
+                "maxSpeedFromEngines in serverBoat). Default 2.0."
+        )
+        var swayMaxSpeed = 2.0
+
+        @JsonSchema(
+            description = "Default percent of her turning a boat gives up while she sways, for fine " +
+                "positioning. Each ship can set her own in the helm's Sway Handling pop-up. Default 80."
+        )
+        var swayTurnReduction = 80.0
+
+        @JsonSchema(
+            description = "Default percent of her speed ahead and astern a boat gives up while she sways, so " +
+                "the throttle can walk her into a berth. Each ship can set her own in the helm's Sway Handling " +
+                "pop-up. Default 80."
+        )
+        var swaySpeedReduction = 80.0
 
         // Chance that if side will pop, its this chance per side
         @JsonSchema(description = "Chance for popped balloons to pop adjacent balloons, per side")

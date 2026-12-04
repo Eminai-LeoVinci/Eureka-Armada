@@ -75,6 +75,8 @@ import org.valkyrienskies.eureka.crew.CrewTickets
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmScreenMenu
 import org.valkyrienskies.eureka.ship.ControlProfile
 import org.valkyrienskies.eureka.ship.EurekaShipControl
+import org.valkyrienskies.eureka.ship.SwayTuning
+import org.valkyrienskies.eureka.ship.TurnTuning
 import org.valkyrienskies.eureka.ship.ShipInfluenceOrientation
 import org.valkyrienskies.eureka.ship.ShipIntegrity
 import org.valkyrienskies.eureka.util.BuoyancyMath
@@ -132,6 +134,13 @@ private const val TICKET_HEAL_TICKS = 600L
 private const val REMEMBERED_SHIP_KEY = "vs_eureka:remembered_ship"
 private const val SHIP_SLUG_KEY = "vs_eureka:ship_slug"
 private const val BOTTLE_BINDING_KEY = "vs_eureka:bottle_binding"
+
+// The wheel's copy of its ship's turn tuning (TurnTuning), four doubles in field order. Written only when the
+// ship has a tuning of its own, so an ordinary wheel leaves no trace.
+private const val TURN_TUNING_KEY = "vs_eureka:turn_tuning"
+
+// The same for its sway tuning (SwayTuning).
+private const val SWAY_TUNING_KEY = "vs_eureka:sway_tuning"
 
 // Which crew this wheel calls, per captain. Namespaced for the same reason as the Keep Name pair: it rides in
 // `custom_data` on the item, and that bag belongs to everybody.
@@ -357,12 +366,16 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     val cruiseSpeedArmed: Boolean get() = control?.cruiseHorizontalArmed ?: false
     val cruiseTurnArmed: Boolean get() = control?.cruiseTurnArmed ?: false
     val cruiseVerticalArmed: Boolean get() = control?.cruiseVerticalArmed ?: false
+    val cruiseSwayArmed: Boolean get() = control?.cruiseSwayArmed ?: false
+    // Whether the ship is under her sway gate, or already swaying, which greys the helm's Sway row when not.
+    val swayAllowed: Boolean get() = control?.swayAllowed ?: true
     // Thousandths of a unit (value * 1000) so the helm can show three decimals; the client divides by 1000.
     // A turn especially wants that third place -- a tenth of a degree per second is a visibly different
     // circle. Scaled this far the values outgrow the 16-bit DataSlot, so the menu splits each across two.
     val cruiseSpeedThousandths: Int get() = ((control?.cruiseSpeedMps() ?: 0.0) * 1000.0).roundToInt()
     val cruiseTurnThousandths: Int get() = ((control?.cruiseTurnDegPerSec() ?: 0.0) * 1000.0).roundToInt()
     val cruiseVerticalThousandths: Int get() = ((control?.cruiseVerticalMps() ?: 0.0) * 1000.0).roundToInt()
+    val cruiseSwayThousandths: Int get() = ((control?.cruiseSwayMps() ?: 0.0) * 1000.0).roundToInt()
     // The forward a helm-menu cruise thrusts along when nobody is seated. A seated pilot's forward is
     // seat.direction.opposite (VSGamePackets), and the helm seat faces this block's HORIZONTAL_FACING, so the
     // matching seat direction is facing.opposite -- passed into the cruise bridge so a menu-activated cruise has
@@ -372,6 +385,59 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     fun setCruise(enable: Boolean) { control?.setCruiseFromMenu(enable, helmSeatDirection) }
     fun setCruiseAxis(axis: Int, armed: Boolean) { control?.setCruiseAxisArmed(axis, armed, helmSeatDirection) }
     fun setCruiseValue(axis: Int, value: Double) { control?.setCruiseValueMenu(axis, value, helmSeatDirection) }
+
+    // The helm menu's Turn pop-up (server-side, read by the DataSlot sync): the four turn values this ship runs
+    // on in display units -- top speed in tenths of a degree a second, the times in hundredths of a second --
+    // and a bit for each one the ship has set for itself. -1 when this wheel has no ship to tune.
+    val turnTopTenths: Int get() = control?.let { turnSlot(it.turnTopSpeedDeg() * 10.0) } ?: -1
+    val turnHoldHundredths: Int get() = control?.let { turnSlot(it.turnHoldSeconds() * 100.0) } ?: -1
+    val turnRampHundredths: Int get() = control?.let { turnSlot(it.turnRampSeconds() * 100.0) } ?: -1
+    val turnCutoffHundredths: Int get() = control?.let { turnSlot(it.turnCutoffSeconds() * 100.0) } ?: -1
+    val turnOwnFlags: Int get() = control?.turnTuning?.let { t ->
+        (0 until TurnTuning.FIELDS).fold(0) { flags, field -> if (t.isSet(field)) flags or (1 shl field) else flags }
+    } ?: 0
+
+    // What one 16-bit DataSlot can carry. A ramp that never ends, on a category with no turnAcceleration,
+    // is the top of the range, which the screen shows as "--".
+    private fun turnSlot(scaled: Double): Int =
+        if (scaled.isInfinite()) TurnTuning.SLOT_NEVER else scaled.roundToInt().coerceIn(0, TurnTuning.SLOT_NEVER)
+
+    // The helm menu's Sway Handling pop-up, the same way: the gate and the top sway speed in hundredths of a m/s,
+    // the two cuts in whole percent, and a bit for each value the ship has set for itself. -1 with no ship.
+    val swayGateHundredths: Int get() = control?.let { swaySlot(it.swayGateMps() * 100.0) } ?: -1
+    val swayTopHundredths: Int get() = control?.let { swaySlot(it.swayTopMps() * 100.0) } ?: -1
+    val swayTurnCutPct: Int get() = control?.let { swaySlot(it.swayTurnCutPct()) } ?: -1
+    val swaySpeedCutPct: Int get() = control?.let { swaySlot(it.swaySpeedCutPct()) } ?: -1
+    val swayOwnFlags: Int get() = control?.swayTuning?.let { t ->
+        (0 until SwayTuning.FIELDS).fold(0) { flags, field -> if (t.isSet(field)) flags or (1 shl field) else flags }
+    } ?: 0
+
+    private fun swaySlot(scaled: Double): Int = scaled.roundToInt().coerceIn(0, Short.MAX_VALUE.toInt())
+
+    /**
+     * This wheel's copy of its ship's turn tuning -- see TurnTuning. Kept in step with the ship every tick
+     * while the wheel is aboard, and saved with the wheel, which is what lets the tuning outlive the hull: a
+     * disassembly, a bottle and a blueprint copy all carry the wheel's data across, and the wheel that
+     * assembles the next hull hands it back (see assemble).
+     */
+    var turnTuningCopy: TurnTuning = TurnTuning.DEFAULT
+        private set
+
+    fun noteTurnTuning(tuning: TurnTuning) {
+        if (tuning == turnTuningCopy) return
+        turnTuningCopy = tuning
+        setChanged()
+    }
+
+    /** This wheel's copy of its ship's sway tuning (SwayTuning), kept and carried exactly like [turnTuningCopy]. */
+    var swayTuningCopy: SwayTuning = SwayTuning.DEFAULT
+        private set
+
+    fun noteSwayTuning(tuning: SwayTuning) {
+        if (tuning == swayTuningCopy) return
+        swayTuningCopy = tuning
+        setChanged()
+    }
     /**
      * The articles kept at this wheel: who is signed on, and who signed them.
      *
@@ -697,6 +763,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         // As a string rather than an int array: ShipTemplate.stripShipName edits this tag as raw NBT in a
         // template palette, and a string key can be removed there without agreeing on an encoding.
         bottleBinding?.let { output.putString(BOTTLE_BINDING_KEY, it.toString()) }
+        if (!turnTuningCopy.isDefault) output.store(TURN_TUNING_KEY, Codec.DOUBLE.listOf(), turnTuningCopy.toList())
+        if (!swayTuningCopy.isDefault) output.store(SWAY_TUNING_KEY, Codec.DOUBLE.listOf(), swayTuningCopy.toList())
         // Written only when there is a binding, so an ordinary wheel leaves no trace -- which is also what
         // keeps unbound helms stacking with each other on the item side.
         if (crewBindings.isNotEmpty()) {
@@ -724,6 +792,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         shipSlug = input.getStringOpt(SHIP_SLUG_KEY).orElse(null)?.takeIf { it.isNotEmpty() }
         bottleBinding = input.getStringOpt(BOTTLE_BINDING_KEY).orElse(null)
             ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        turnTuningCopy = TurnTuning.fromList(input.read(TURN_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
+        swayTuningCopy = SwayTuning.fromList(input.read(SWAY_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
         loadCrewBindings(decodeCrewBindings(input.read(CREW_BINDINGS_KEY, Codec.STRING.listOf()).orElse(emptyList())))
         pirateTemplate = input.getStringOpt(PIRATE_TEMPLATE_KEY).orElse(null)?.takeIf { it.isNotEmpty() }
         pirateCrew = input.read(PIRATE_CREW_KEY, CompoundTag.CODEC.listOf()).orElse(emptyList())
@@ -1051,6 +1121,9 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // means a ship that has never cruised can still be told to fly a route -- the same forward the
             // helm menu's cruise uses, so both agree on which way is ahead.
             curControl.helmSeatDir = helmSeatDirection
+            // This wheel's copy of the ship's turn tuning, so it leaves with the wheel -- see turnTuningCopy.
+            noteTurnTuning(curControl.turnTuning)
+            noteSwayTuning(curControl.swayTuning)
         }
 
         // Hand back berths that vanilla's job-site code took and never returned. Slow and staggered by
@@ -1186,6 +1259,10 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         // The same name as a captain would read it, spaces and all -- the slug above is for vs-core, which
         // cannot hold a space. This is what every other wheel on the hull is renamed to.
         val helmDisplayAtAssembly = helmName?.string
+        // The turn tuning this wheel carries from its last ship, read now for the same reason: the hull being
+        // built takes it over in applyControl, so a ship disassembled or bottled and built again keeps it.
+        val turnTuningAtAssembly = turnTuningCopy
+        val swayTuningAtAssembly = swayTuningCopy
 
         // The wheel's crew bindings, read here for exactly the same reason: mustering runs in the deferred
         // branch below, by which point this block entity has been blanked by its own relocation.
@@ -1426,6 +1503,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             control.currentBlocks = blockCount
             control.blocksCounted = true
             control.crewStationPos = crewStation
+            control.turnTuning = turnTuningAtAssembly
+            control.swayTuning = swayTuningAtAssembly
             // One station per ship, and a written record of where it landed. This wheel flagged itself
             // before the relocation; the wheels that did NOT win keep old flags forever unless somebody
             // clears them, and stale flags mis-rank every later sweep and template score. Deferred the
