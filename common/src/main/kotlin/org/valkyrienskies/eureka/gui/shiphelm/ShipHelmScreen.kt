@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.client.gui.components.EditBox
+import net.minecraft.client.gui.components.Tooltip
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.core.component.DataComponents
@@ -22,7 +23,9 @@ import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.crew.CrewRoll
 import org.valkyrienskies.eureka.crew.HelmNames
 import org.valkyrienskies.eureka.ship.ControlProfile
+import org.valkyrienskies.eureka.ship.TurnTunings
 import org.valkyrienskies.mod.common.getShipManagingPos
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -34,7 +37,8 @@ import kotlin.math.roundToInt
  *  - three columns: Cruise Control (master + three arm checkboxes, each with a manual value box, labelled for
  *    the category on show), Display HUD (master + Speed/Altitude/Heading), Eureka Auto-Shipwright (master +
  *    Fit Floaters/Balloons with their +N% boxes, Replace All, and the ship's weight).
- *  - a divider, then miscellaneous toggles: Keep Active left, Armada Parent / Armada Child right.
+ *  - a divider, then miscellaneous toggles: Keep Active over the HUD switch on the left, Armada Parent over
+ *    Armada Child on the right.
  *  - bottom row: three info boxes (Top Speed / Blocks / Dimensions) bottom-left, the Assemble/Align/Disassemble
  *    buttons centre, and three boxes bottom-right (Engine Power %, then two readouts chosen by category).
  *
@@ -71,6 +75,18 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
     private lateinit var cruiseSpeedBox: EditBox
     private lateinit var cruiseTurnBox: EditBox
     private lateinit var cruiseVerticalBox: EditBox
+
+    // The ▼ in front of each cruise checkbox, and the pop-up the Turn one opens. Speed and the third row have
+    // nothing behind theirs yet, so they stay grey.
+    private lateinit var speedCaret: ShipHelmCaretButton
+    private lateinit var turnCaret: ShipHelmCaretButton
+    private lateinit var verticalCaret: ShipHelmCaretButton
+    private lateinit var turnPopup: HandlingPopup
+    private lateinit var swayPopup: HandlingPopup
+
+    // What the third cruise row's tooltip says, kept so the tooltip is only rebuilt when that changes. See
+    // updateSwayTip.
+    private var thirdRowTipText: Component? = null
 
     private lateinit var crewBookButton: CrewBookButton
 
@@ -165,10 +181,12 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
                 CRUISE_TEXT, font, { menu.cruising }
             ) { minecraft?.gameMode?.handleInventoryButtonClick(menu.containerId, 8) }
         )
-        // The three arm checkboxes are RE-LABELLED per category (Speed/Rudder/Trim on a boat,
-        // Airspeed/Yaw/Climb on an airship -- see applyAxisLabels). The axes underneath are the same three;
-        // only the words change, so the panel talks about the ship you are actually on. Their hitboxes are
-        // sized from the widest label any category uses, so a re-label never clips or leaves dead pixels.
+        // The three arm checkboxes are RE-LABELLED per category (Speed/Rudder/Sway on a boat,
+        // Airspeed/Yaw/Climb on an airship -- see applyAxisLabels), so the panel talks about the ship you are
+        // actually on. The first two rows are the same axes throughout. The third is the vertical everywhere but
+        // on a boat, which has no use for one and sways instead, so what that row shows and which button it
+        // presses follow the tab on show (swayRow). Their hitboxes are sized from the widest label any category
+        // uses, so a re-label never clips or leaves dead pixels.
         cruiseSpeedCheckbox = addRenderableWidget(
             ShipHelmCheckbox(
                 x + COL1_SUB_X, y + cruiseRowY(0), widestAxisWidth(0),
@@ -184,12 +202,35 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         cruiseVerticalCheckbox = addRenderableWidget(
             ShipHelmCheckbox(
                 x + COL1_SUB_X, y + cruiseRowY(2), widestAxisWidth(2),
-                CRUISE_VERTICAL_TEXT, font, { menu.cruiseVerticalArmed }
-            ) { minecraft?.gameMode?.handleInventoryButtonClick(menu.containerId, 11) }
+                CRUISE_VERTICAL_TEXT, font, { if (swayRow) menu.cruiseSwayArmed else menu.cruiseVerticalArmed }
+            ) {
+                minecraft?.gameMode?.handleInventoryButtonClick(
+                    menu.containerId, if (swayRow) ShipHelmScreenMenu.BUTTON_SWAY else 11
+                )
+            }
         )
         cruiseSpeedBox = addCruiseBox(x + COL1_BOX_X, y + cruiseRowY(0))
         cruiseTurnBox = addCruiseBox(x + COL1_BOX_X, y + cruiseRowY(1))
         cruiseVerticalBox = addCruiseBox(x + COL1_BOX_X, y + cruiseRowY(2))
+        speedCaret = addRenderableWidget(
+            ShipHelmCaretButton(x + CARET_X, y + cruiseRowY(0), CRUISE_SPEED_TEXT, { false }) {}
+        ).also { it.active = false }
+        turnCaret = addRenderableWidget(
+            ShipHelmCaretButton(x + CARET_X, y + cruiseRowY(1), TURN_POPUP_TEXT, { turnPopup.open }) {
+                if (renaming) cancelRename()
+                crewList.close()
+                turnPopup.toggle()
+            }
+        )
+        // The third ▼ opens Sway Handling on the Boats tab. On the other tabs it belongs to the vertical and is a
+        // grey placeholder for now (see updateButtons).
+        verticalCaret = addRenderableWidget(
+            ShipHelmCaretButton(x + CARET_X, y + cruiseRowY(2), SWAY_POPUP_TEXT, { swayPopup.open }) {
+                if (renaming) cancelRename()
+                crewList.close()
+                swayPopup.toggle()
+            }
+        ).also { it.active = false }
         // endregion
 
         // region Column 2: the Crew & Operations book
@@ -306,12 +347,12 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
                 ARMADA_CHILD_TEXT, font, { menu.isArmadaChild }
             ) { minecraft?.gameMode?.handleInventoryButtonClick(menu.containerId, 16) }
         )
-        // The whole piloted-ship HUD behind one switch, in the right column's empty third row -- it was a
-        // master and three sub-toggles that shipped OFF, so ticking the master alone showed nothing at all.
-        // Client config, persisted immediately, exactly as the old cluster was.
+        // The whole piloted-ship HUD behind one switch, under Keep Active the way Child sits under Parent -- it
+        // was a master and three sub-toggles that shipped OFF, so ticking the master alone showed nothing at
+        // all. Client config, persisted immediately, exactly as the old cluster was.
         hudCheckbox = addRenderableWidget(
             ShipHelmCheckbox(
-                x + MISC2_X, y + MISC_Y + 2 * MISC_DY, checkboxWidth(DISPLAY_HUD_TEXT),
+                x + MISC_X, y + MISC_Y + MISC_DY, checkboxWidth(DISPLAY_HUD_TEXT),
                 DISPLAY_HUD_TEXT, font, { EurekaConfig.CLIENT.displayHud }
             ) { EurekaConfig.CLIENT.displayHud = !EurekaConfig.CLIENT.displayHud; EurekaConfigLoader.save() }
         )
@@ -347,6 +388,20 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
                 toggleRename()
             }
         )
+        // endregion
+
+        // region Handling pop-ups
+        // Their boxes and buttons are children, so clicks and typing reach them, but not renderables: render
+        // draws an open pop-up last, over everything it covers. Turn sends on its own payload, addressed by the
+        // wheel's position. Sway rides the menu's value payload, like the cruise boxes.
+        turnPopup = HandlingPopup(font, x, y, HandlingPopup.TURN, { this.focused = it }) { field, value ->
+            pos?.let { TurnTunings.clientSender(it, field, value) }
+        }
+        turnPopup.widgets.forEach { addWidget(it) }
+        swayPopup = HandlingPopup(font, x, y, HandlingPopup.SWAY, { this.focused = it }) { field, value ->
+            ShipHelmScreenMenu.valueSender(menu.containerId, ShipHelmScreenMenu.VALUE_SWAY + field, value)
+        }
+        swayPopup.widgets.forEach { addWidget(it) }
         // endregion
 
         disassembleButton.active = EurekaConfig.SERVER.allowDisassembly
@@ -470,13 +525,12 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         renameButton.message = RENAME_TEXT
     }
 
-    // Parse + send one cruise value box (axis 0 = speed, 1 = turn, 2 = vertical). Blank / unparseable is ignored
-    // (the box refreshes back to the live synced value). Then unfocus so updateButtons re-syncs the clamped value.
+    // Parse + send one cruise value box (axis 0 = speed, 1 = turn, 2 = vertical, 3 = sway). Blank / unparseable
+    // is ignored (the box refreshes back to the live synced value). Then unfocus so updateButtons re-syncs the
+    // clamped value.
     private fun commitCruiseBox(axis: Int, box: EditBox) {
         box.value.trim().toDoubleOrNull()?.let { v ->
-            minecraft?.gameMode?.handleInventoryButtonClick(
-                menu.containerId, ShipHelmScreenMenu.encodeCruiseValue(axis, v)
-            )
+            ShipHelmScreenMenu.valueSender(menu.containerId, ShipHelmScreenMenu.VALUE_CRUISE + axis, v)
         }
         box.isFocused = false
         if (this.focused === box) this.focused = null
@@ -485,15 +539,20 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
     private fun cruiseBoxAxis(box: EditBox): Int = when (box) {
         cruiseSpeedBox -> 0
         cruiseTurnBox -> 1
-        else -> 2
+        else -> if (swayRow) 3 else 2
     }
+
+    // The third cruise row is the Sway while the Boats tab is on show -- see init.
+    private val swayRow: Boolean get() = viewedTab == ControlProfile.BOAT
 
     // Parse + send one assembler bonus box (which 0 = floater, 1 = balloon). Strips the trailing '%', ignores a
     // blank/unparseable entry (the box refreshes back to the synced value), then unfocuses so it re-syncs.
     private fun commitPctBox(which: Int, box: EditBox) {
         box.value.trim().removeSuffix("%").toIntOrNull()?.let { pct ->
-            minecraft?.gameMode?.handleInventoryButtonClick(
-                menu.containerId, ShipHelmScreenMenu.encodeAssemblerBonus(which, pct)
+            ShipHelmScreenMenu.valueSender(
+                menu.containerId,
+                if (which == 0) ShipHelmScreenMenu.VALUE_FLOATER_BONUS else ShipHelmScreenMenu.VALUE_BALLOON_BONUS,
+                pct.toDouble()
             )
         }
         box.isFocused = false
@@ -510,6 +569,8 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
      */
     override fun containerTick() {
         super.containerTick()
+        // Nothing under an open handling pop-up answers, the pad included.
+        if (turnPopup.open || swayPopup.open) return
         // D-pad right opens the book -- "choose", in the crew screens' pad language, and the one control
         // on this menu a pad player reaches for. Drained so the press cannot double as a deck gesture the
         // moment the screen closes underneath it.
@@ -642,10 +703,36 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         cruiseMasterCheckbox.active = cruiseUsable
         cruiseSpeedCheckbox.active = cruiseUsable
         cruiseTurnCheckbox.active = cruiseUsable
-        cruiseVerticalCheckbox.active = cruiseUsable
+        // On the Boats tab the third row is the Sway, offered only to a boat under her sway gate. Peeking
+        // at the Boats tab from another category shows it too, but grey: a sway is a boat's.
+        val swayUsable = cruiseUsable && menu.controlProfile == ControlProfile.BOAT && menu.swayAllowed
+        val thirdUsable = if (swayRow) swayUsable else cruiseUsable
+        cruiseVerticalCheckbox.active = thirdUsable
         updateCruiseBox(cruiseSpeedBox, cruiseVisible, cruiseUsable, menu.cruiseSpeed)
         updateCruiseBox(cruiseTurnBox, cruiseVisible, cruiseUsable, menu.cruiseTurn)
-        updateCruiseBox(cruiseVerticalBox, cruiseVisible, cruiseUsable, menu.cruiseVertical)
+        updateCruiseBox(cruiseVerticalBox, cruiseVisible, thirdUsable, if (swayRow) menu.cruiseSway else menu.cruiseVertical)
+        updateSwayTip()
+
+        // The Turn pop-up tunes the ship, so it opens wherever cruise can be set -- and only once the server
+        // has sent the ship's values, which read -1 while there is no ship to read them off.
+        val turnUsable = cruiseUsable && menu.turnTopTenths >= 0
+        turnCaret.active = turnUsable
+        turnPopup.update(
+            turnUsable,
+            intArrayOf(menu.turnTopTenths, menu.turnHoldHundredths, menu.turnRampHundredths, menu.turnCutoffHundredths),
+            menu.turnOwnFlags
+        )
+
+        // Sway Handling opens from the Boats tab's Sway row wherever cruise can be set, at any speed: the gate it
+        // sets is what greys the row itself. The other tabs' third ▼ stays a grey placeholder.
+        val swayTuneUsable = cruiseUsable && swayRow && menu.swayGateHundredths >= 0
+        verticalCaret.active = swayTuneUsable
+        swayPopup.note = swayNote()
+        swayPopup.update(
+            swayTuneUsable,
+            intArrayOf(menu.swayGateHundredths, menu.swayTopHundredths, menu.swayTurnCutPct, menu.swaySpeedCutPct),
+            menu.swayOwnFlags
+        )
 
         // The book opens the articles, and a captain's crews exist whether or not anything is afloat -- so
         // it is live at every wheel, in the hand included. Unassembled it opens read-only, on the Crews tab.
@@ -726,6 +813,35 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         if (!canName && renaming) cancelRename()
     }
 
+    // The third row's tooltip. On the Boats tab it explains the Sway, or says why it is grey, quoting the ship's
+    // own gate; the other tabs' vertical row has none. Rebuilt only when what it says changes, so a tooltip on
+    // show is not rebuilt every frame.
+    private fun updateSwayTip() {
+        val gate = Component.literal(
+            String.format(Locale.ROOT, "%.2f", menu.swayGateHundredths.coerceAtLeast(0) / 100.0)
+        )
+        val text: Component? = when {
+            !swayRow -> null
+            menu.controlProfile != ControlProfile.BOAT -> SWAY_BOAT_TIP_TEXT
+            !menu.swayAllowed -> Component.translatable("gui.vs_eureka.cruise_sway.slow_tip", gate)
+            menu.isHybridVessel -> Component.translatable("gui.vs_eureka.cruise_sway.hybrid_tip", gate)
+            else -> SWAY_TIP_TEXT
+        }
+        if (text == thirdRowTipText) return
+        thirdRowTipText = text
+        val tip = text?.let { Tooltip.create(it) }
+        cruiseVerticalCheckbox.setTooltip(tip)
+        cruiseVerticalBox.setTooltip(tip)
+    }
+
+    // The note under Sway Handling's boxes: what Space and V do, and for a ship that can also take off or dive,
+    // that she has to get under way before they will.
+    private fun swayNote(): Component = when {
+        menu.isHybridVessel -> SWAY_HYBRID_NOTE
+        menu.hasPressureHull -> SWAY_DIVE_NOTE
+        else -> SWAY_KEYS_NOTE
+    }
+
     // Show a cruise box and, while it isn't being edited, keep it displaying the live synced value. [visible]
     // and [editable] are separate so an armada child can keep the box readable (visible) while locking edits
     // (not editable). The synced value is in thousandths (see ShipHelmScreenMenu) so it renders with three
@@ -782,29 +898,39 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
     }
 
     /**
-     * Everything the container screen draws, and then the open crew list on top of it.
+     * Everything the container screen draws, then the open crew list on top of it, then an open handling pop-up.
      *
      * The list has to be painted after `super.render` or the widgets it hangs over would cover it: the
      * container screen paints background, then widgets, then labels, and an open dropdown belongs above all
      * three. Absolute coordinates here, unlike [renderLabels], because this pose is not translated.
+     *
+     * While the pop-up is open nothing else answers the mouse, so nothing else is shown the mouse either:
+     * a widget under the pop-up would otherwise light up, or put its tooltip over it.
      */
     override fun render(guiGraphics: GuiGraphics, mouseX: Int, mouseY: Int, partialTicks: Float) {
-        super.render(guiGraphics, mouseX, mouseY, partialTicks)
+        val blocked = turnPopup.open || swayPopup.open
+        super.render(guiGraphics, if (blocked) -1 else mouseX, if (blocked) -1 else mouseY, partialTicks)
         crewList.renderOpen(guiGraphics, leftPos, topPos, mouseX, mouseY)
+        turnPopup.render(guiGraphics, mouseX, mouseY, partialTicks, accentOf(viewedTab))
+        swayPopup.render(guiGraphics, mouseX, mouseY, partialTicks, accentOf(viewedTab))
     }
 
     /**
-     * An open crew list takes the click before any widget does, and folds on a click outside itself.
+     * An open crew list takes the click before any widget does, and folds on a click outside itself. An
+     * open handling pop-up takes every click, and closes on one outside itself.
      *
      * Before `super`, because the widget list would otherwise answer first for anything the open list is
      * drawn over -- the click would land on a checkbox under the menu while the menu visibly sat on top of it.
      */
     override fun mouseClicked(mouseButtonEvent: MouseButtonEvent, doubled: Boolean): Boolean {
+        if (turnPopup.mouseClicked(mouseButtonEvent, doubled)) return true
+        if (swayPopup.mouseClicked(mouseButtonEvent, doubled)) return true
         if (crewList.clicked(leftPos, topPos, mouseButtonEvent.x, mouseButtonEvent.y)) return true
         return super.mouseClicked(mouseButtonEvent, doubled)
     }
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
+        if (turnPopup.open || swayPopup.open) return true
         if (crewList.scrolled(leftPos, topPos, mouseX, mouseY, scrollY)) return true
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)
     }
@@ -951,9 +1077,9 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
     }
 
     /**
-     * Re-label the three cruise arm checkboxes for the category on show. The axes are unchanged -- forward,
-     * yaw, vertical -- so this is purely a matter of the panel using the words that belong to the ship you
-     * are on: a boat has a rudder and trims its draught, an airship yaws and climbs.
+     * Re-label the three cruise arm checkboxes for the category on show, so the panel uses the words that
+     * belong to the ship you are on: a boat has a rudder and sways, an airship yaws and climbs. A boat's third
+     * row is a different axis altogether, the Sway -- see init.
      */
     private fun applyAxisLabels(tab: ControlProfile) {
         val labels = axisLabels(tab)
@@ -1031,6 +1157,8 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
     }
 
     override fun keyPressed(keyEvent: KeyEvent): Boolean {
+        if (turnPopup.keyPressed(keyEvent)) return true
+        if (swayPopup.keyPressed(keyEvent)) return true
         if (renaming) {
             when (keyEvent.key()) {
                 GLFW.GLFW_KEY_ESCAPE -> { cancelRename(); return true }
@@ -1126,9 +1254,10 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
             ControlProfile.SUBMARINE -> ShipHelmTab.ACCENT_SUBMARINE
         }
 
-        // The cruise axes, named for each category. Same three axes throughout -- forward, yaw, vertical.
+        // The cruise rows, named for each category: forward, yaw, and a third that is the vertical everywhere
+        // but on a boat, where it is the Sway.
         private fun axisLabels(tab: ControlProfile): Array<Component> = when (tab) {
-            ControlProfile.BOAT -> arrayOf(CRUISE_SPEED_TEXT, CRUISE_RUDDER_TEXT, CRUISE_TRIM_TEXT)
+            ControlProfile.BOAT -> arrayOf(CRUISE_SPEED_TEXT, CRUISE_RUDDER_TEXT, CRUISE_SWAY_TEXT)
             ControlProfile.AIRSHIP -> arrayOf(CRUISE_AIRSPEED_TEXT, CRUISE_YAW_TEXT, CRUISE_CLIMB_TEXT)
             ControlProfile.SUBMARINE -> arrayOf(CRUISE_SPEED_TEXT, CRUISE_RUDDER_TEXT, CRUISE_DIVE_TEXT)
         }
@@ -1171,6 +1300,10 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         private const val COL1_X = 12            // Cruise Control master
         private const val COL1_SUB_X = 16        // the three cruise axis checkboxes
         private const val COL1_BOX_X = 72        // manual value boxes
+        // The ▼ before each axis, centred between the panel's left wall and the checkbox. The wall is the border
+        // column just outside the panel, so the gap is COL1_SUB_X wide: 6 pixels clear of the triangle on the
+        // wall's side and 5 on the checkbox's.
+        private const val CARET_X = (COL1_SUB_X - ShipHelmCaretButton.W + 1) / 2
         private const val COL2_X = 120           // Display HUD master
         private const val COL2_SUB_X = 124
         private const val COL3_X = 190           // Eureka Auto-Shipwright master
@@ -1196,8 +1329,8 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         private const val FIT_SCALE = 0.6f
         private const val FIT_TEXT = 0xFF5A5A5A.toInt()
 
-        // Miscellaneous stack. Two columns: Keep Active on the left, the armada role markers on the right.
-        // MISC2_X clears the widest left label ("Keep Active?" is ~78px wide including its box).
+        // Miscellaneous stack. Two columns: Keep Active over the HUD switch on the left, the armada role markers
+        // on the right. MISC2_X clears the widest left label ("Keep Active?" is ~78px wide including its box).
         private const val MISC_X = 14
         private const val MISC_Y = 144
         private const val MISC_DY = 13
@@ -1242,8 +1375,16 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         private val CRUISE_SPEED_TEXT = Component.translatable("gui.vs_eureka.cruise_speed")
         private val CRUISE_TURN_TEXT = Component.translatable("gui.vs_eureka.cruise_turn")
         private val CRUISE_VERTICAL_TEXT = Component.translatable("gui.vs_eureka.cruise_vertical")
+        private val TURN_POPUP_TEXT = Component.translatable("gui.vs_eureka.turn_popup.title")
         private val CRUISE_RUDDER_TEXT = Component.translatable("gui.vs_eureka.cruise_rudder")
-        private val CRUISE_TRIM_TEXT = Component.translatable("gui.vs_eureka.cruise_trim")
+        private val CRUISE_SWAY_TEXT = Component.translatable("gui.vs_eureka.cruise_sway")
+        // The Sway row's tooltip: what it does, or why it is grey (going too fast, or not a boat).
+        private val SWAY_TIP_TEXT: Component = Component.translatable("gui.vs_eureka.cruise_sway.tip")
+        private val SWAY_BOAT_TIP_TEXT: Component = Component.translatable("gui.vs_eureka.cruise_sway.boat_tip")
+        private val SWAY_POPUP_TEXT = Component.translatable("gui.vs_eureka.sway_popup.title")
+        private val SWAY_KEYS_NOTE = Component.translatable("gui.vs_eureka.sway_popup.note")
+        private val SWAY_HYBRID_NOTE = Component.translatable("gui.vs_eureka.sway_popup.hybrid_note")
+        private val SWAY_DIVE_NOTE = Component.translatable("gui.vs_eureka.sway_popup.dive_note")
         private val CRUISE_AIRSPEED_TEXT = Component.translatable("gui.vs_eureka.cruise_airspeed")
         private val CRUISE_YAW_TEXT = Component.translatable("gui.vs_eureka.cruise_yaw")
         private val CRUISE_CLIMB_TEXT = Component.translatable("gui.vs_eureka.cruise_climb")

@@ -512,6 +512,90 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     @JsonIgnore private var vertIntentSign = 0
     @JsonIgnore private var turnIntentSign = 0
 
+    // The release cut-off's braking episode (physics thread only, see applyPlayerControl). yawBrakeSign is the
+    // spin direction being stopped, 0 when no stop is under way, and yawBrakeRate is the yaw deceleration fixed
+    // when the stop began. yawCommandedLastTick tells a turn that was just let go from a ship sitting idle.
+    @JsonIgnore private var yawBrakeSign = 0
+    @JsonIgnore private var yawBrakeRate = 0.0
+    @JsonIgnore private var yawCommandedLastTick = false
+
+    // Sway, the Boats tab's third cruise row: the whole hull sliding sideways without turning, + to starboard
+    // (right) and - to port (left), the way Space and V push it. The cruise set holds a speed in m/s like the
+    // other sets. A boat only, and only while she makes less headway than her sway gate (see SwayTuning):
+    // physTick ends the set the moment either stops being true. Persisted like the other sets.
+    @JsonProperty("cruiseSway")
+    private var cruiseSwayActive = false
+    @JsonProperty("cruiseSwaySpeed")
+    private var cruiseSwaySpeed = 0.0
+
+    // The sideways speed actually asked for this tick. It eases toward the commanded speed at SWAY_RAMP, and
+    // back to nothing when the sway ends, so a sway never kicks the hull. Physics thread only.
+    @JsonIgnore private var swayNow = 0.0
+
+    // The sideways speed commanded this tick, by the keys or the cruise set, 0 while nothing sways. While it is
+    // not 0 the ship's turning and her speed ahead are cut (see SwayTuning). Physics thread only.
+    @JsonIgnore private var swayCommand = 0.0
+
+    // The cut on the speed ahead, eased in and out at SWAY_CUT_RATE rather than switched, so letting go of a
+    // sway with the throttle held does not throw the whole speed back on at once. 1 = no cut. Physics thread.
+    @JsonIgnore private var swaySpeedScale = 1.0
+
+    // True while Space and V sway the ship instead of climbing or diving: a boat under her sway gate, or one
+    // already swaying. Physics thread only.
+    @JsonIgnore private var swayKeys = false
+
+    // The sway set's intent direction and its hold-the-opposite-key-to-cancel tracker, like the other sets'.
+    @JsonIgnore private var swayIntentSign = 0
+    @JsonIgnore private val swayCancel = CancelState()
+
+    /**
+     * True while the ship makes less headway than her sway gate, or is already swaying, so the helm can offer
+     * Sway. Whether she is a boat is checked on top (canSway, and the menu's own test).
+     */
+    @JsonIgnore @Volatile var swayAllowed = true
+        private set
+
+    // True while the ship is going astern, which swaps A and D the way a car's wheel works in reverse: hold A
+    // and the stern swings to port. Physics thread only, see physTick.
+    @JsonIgnore private var steerAstern = false
+
+    // This ship's own turn handling from the helm's Turn pop-up -- see TurnTuning. TurnTuning.UNSET is the
+    // category's config default, so a ship nobody has tuned handles exactly as the config says. Persisted
+    // with the ship and copied onto every wheel aboard (ShipHelmBlockEntity.turnTuningCopy), so it outlives a
+    // disassembly or a bottle: the wheel that assembles the next hull hands it back. Set on the game thread,
+    // read by the physics.
+    @JsonProperty("turnTopSpeed") @Volatile private var turnTopSpeed = TurnTuning.UNSET
+    @JsonProperty("turnHoldTime") @Volatile private var turnHoldTime = TurnTuning.UNSET
+    @JsonProperty("turnRampTime") @Volatile private var turnRampTime = TurnTuning.UNSET
+    @JsonProperty("turnCutoff") @Volatile private var turnCutoff = TurnTuning.UNSET
+
+    /** The four as one value, for the pop-up and the wheels' copies. No backing field, so not saved twice. */
+    var turnTuning: TurnTuning
+        get() = TurnTuning(turnTopSpeed, turnHoldTime, turnRampTime, turnCutoff)
+        set(value) {
+            turnTopSpeed = value.topSpeed
+            turnHoldTime = value.holdTime
+            turnRampTime = value.rampTime
+            turnCutoff = value.cutoff
+        }
+
+    // This ship's own sway handling from the helm's Sway Handling pop-up -- see SwayTuning. Kept, saved and
+    // carried across a disassembly exactly like the turn tuning above (ShipHelmBlockEntity.swayTuningCopy).
+    @JsonProperty("swayGate") @Volatile private var swayGate = SwayTuning.UNSET
+    @JsonProperty("swayTop") @Volatile private var swayTop = SwayTuning.UNSET
+    @JsonProperty("swayTurnCut") @Volatile private var swayTurnCut = SwayTuning.UNSET
+    @JsonProperty("swaySpeedCut") @Volatile private var swaySpeedCut = SwayTuning.UNSET
+
+    /** The four as one value, for the pop-up and the wheels' copies. No backing field, so not saved twice. */
+    var swayTuning: SwayTuning
+        get() = SwayTuning(swayGate, swayTop, swayTurnCut, swaySpeedCut)
+        set(value) {
+            swayGate = value.gate
+            swayTop = value.topSpeed
+            swayTurnCut = value.turnCut
+            swaySpeedCut = value.speedCut
+        }
+
     private data class ControlData(
         val seatInDirection: Direction,
         var forwardImpulse: Float = 0.0f,
@@ -746,6 +830,18 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             pooledBalloons, pooledFloaters, hybridWet, pooledFullySubmerged, pooledPressureHull
         )
 
+        // Headway: speed along the helm's heading, + ahead and - astern. Sway is offered only below the ship's
+        // sway gate (SwayTuning), and only on a boat, and the set ends the moment either stops being true.
+        // Measured along the heading rather than as the whole speed, so a sway's own sideways speed never shuts
+        // it off. A sway already under way holds the gate open, so a ship swaying with the throttle held keeps
+        // swaying as she gathers way. Under the gate Space and V sway rather than climb or dive (swayKeys), which
+        // is why a hybrid has to get under way before she can take off. The headway also decides which way the
+        // turn keys steer -- see steerAstern below.
+        val surge = surgeOf(physShip, vel, controlData?.seatInDirection ?: helmSeatDir)
+        swayAllowed = abs(surge) < swayGateMps() || swayNow != 0.0 || swayCommand != 0.0
+        swayKeys = canSway()
+        if (cruiseSwayActive && !swayKeys) clearCruiseSway()
+
         // What the damage costs this tick. An airship settles wherever it is -- there is nothing under it
         // but air -- while a boat loses buoyancy, which only means anything while the keel is actually in
         // water: a beached wreck has nowhere lower to go. Computed once here, from THIS hull's integrity
@@ -878,7 +974,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             // A ship following a route counts as piloted for both brakes below: the follower IS the pilot, it
             // just isn't sitting down. Without this the anti-velocity brake fights the thrust carrying the ship
             // along its route.
-            !validPlayer && !aligning && !pathFollowing,
+            // A sway lifts it as well: the helm's own speed controller holds the hull to the sway, and with
+            // nobody seated this brake would only drag it back.
+            !validPlayer && !aligning && !pathFollowing && !(isCruising && cruiseSwayActive && controlData != null),
             // Yaw is braked when there's no pilot -- EXCEPT while a turn-cruise orbit is locked, so a saved/
             // pilotless circling ship keeps its rate instead of being dragged straight. Reads the PERSISTED
             // cruiseTurning (this runs before the resume block rebuilds the transient on the first reload tick).
@@ -976,11 +1074,20 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
 
         // Vertical additive trim: while the vertical set is latched, a held Space/V nudges the held climb/
         // descend rate toward full (tap = small, hold = ramp); releasing keeps it, so the ship holds that rate.
-        if (cruiseVerticalActive) {
+        // While the keys sway (swayKeys) they trim the sway set instead, the same way, toward the top sway speed.
+        if (cruiseVerticalActive && !swayKeys) {
             val liveUp = liveControl?.upImpulse ?: 0.0f
             if (liveUp != 0.0f) {
                 cruiseVerticalRate =
                     (cruiseVerticalRate * (1f - VERTICAL_TRIM) + liveUp * VERTICAL_TRIM).coerceIn(-1.0f, 1.0f)
+            }
+        }
+        if (cruiseSwayActive && swayKeys) {
+            val liveSway = liveControl?.upImpulse ?: 0.0f
+            if (liveSway != 0.0f) {
+                val top = swayTopMps()
+                cruiseSwaySpeed =
+                    (cruiseSwaySpeed * (1.0 - VERTICAL_TRIM) + liveSway * top * VERTICAL_TRIM).coerceIn(-top, top)
             }
         }
 
@@ -994,7 +1101,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // the cruise latch, behind the pilot. Null when nothing is following, which leaves every case below
         // exactly as it was.
         val pathVertical = pathVerticalRate
-        val liveUp = liveControl?.upImpulse ?: 0.0f
+        // While the keys sway (swayKeys) Space and V are not a climb or a dive, so none of it reaches the
+        // vertical below: it is swayIn instead, which the sway command further down reads.
+        val swayIn = if (swayKeys) (liveControl?.upImpulse ?: 0.0f) else 0.0f
+        val liveUp = if (swayKeys) 0.0f else (liveControl?.upImpulse ?: 0.0f)
 
         val effective = if (isCruising) {
             controlData?.let { frozen ->
@@ -1019,6 +1129,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                     frozen.sprintOn
                 )
             }
+        } else if (swayKeys) {
+            // The live course carries Space/V as its climb, which the keys are not right now (see swayIn).
+            controlData?.let { if (it.upImpulse != 0.0f) it.copy(upImpulse = 0.0f) else it }
         } else {
             controlData
         }
@@ -1028,6 +1141,25 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // lets it spring-hold the current depth.
         val verticalInputActive = (effective?.upImpulse ?: 0.0f) != 0.0f
         lastUpImpulse = effective?.upImpulse ?: 0.0f
+
+        // Astern, A and D steer the way a car's wheel does in reverse. Holding S counts as soon as the ship is
+        // not still running ahead, so backing away from a standstill steers astern at once while braking with
+        // S does not. Otherwise it takes real sternway, with a little hysteresis so the keys never flicker.
+        val reverseHeld = (liveControl?.forwardImpulse ?: 0.0f) < 0.0f
+        steerAstern = when {
+            reverseHeld -> surge < ASTERN_EXIT
+            steerAstern -> surge < -ASTERN_EXIT
+            else -> surge < -ASTERN_ENTER
+        }
+        // The sideways speed asked for this tick: the cruise set's while it is latched, else the keys' at the
+        // ship's top sway speed. Nothing runs the speed controller without a course, so nothing would be easing
+        // a sway out either.
+        swayCommand = when {
+            effective == null || !swayKeys -> 0.0
+            isCruising && cruiseSwayActive -> cruiseSwaySpeed.coerceIn(-swayTopMps(), swayTopMps())
+            else -> swayIn * swayTopMps()
+        }
+        if (effective == null) swayNow = 0.0
 
         effective?.let { control ->
             applyPlayerControl(control, body, thrustMultiplier)
@@ -1080,7 +1212,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                     canceledSets.add("Horizontal Disabled")
                 }
             }
-            if (cruiseVerticalActive) {
+            // Space/V cancel the vertical set only while they climb and dive. While they sway they cancel the
+            // sway set instead, after the same hold.
+            if (cruiseVerticalActive && !swayKeys) {
                 signOfD(cruiseVerticalRate.toDouble(), 0.05).let { if (it != 0) vertIntentSign = it }
                 if (vertCancel.update(abs(vertHold), signOfD(vertHold, 0.0), vertIntentSign, EurekaConfig.SERVER.verticalCancelHold)) {
                     cruiseVerticalActive = false
@@ -1089,9 +1223,18 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             }
             if (cruiseTurning) {
                 signOfD(cruiseTurnOmega ?: 0.0, 0.02).let { if (it != 0) turnIntentSign = it }
-                if (turnCancel.update(abs(turnHold), signOfD(turnHold, 0.0), turnIntentSign, EurekaConfig.SERVER.turnCancelHold)) {
+                // Astern the keys steer the other way round (see steerAstern), and so the opposite key does too.
+                val turnHeldSign = if (steerAstern) -signOfD(turnHold, 0.0) else signOfD(turnHold, 0.0)
+                if (turnCancel.update(abs(turnHold), turnHeldSign, turnIntentSign, EurekaConfig.SERVER.turnCancelHold)) {
                     clearCruiseTurn()
                     canceledSets.add("Turn Disabled")
+                }
+            }
+            if (cruiseSwayActive) {
+                signOfD(cruiseSwaySpeed, 0.05).let { if (it != 0) swayIntentSign = it }
+                if (swayCancel.update(abs(vertHold), signOfD(vertHold, 0.0), swayIntentSign, EurekaConfig.SERVER.verticalCancelHold)) {
+                    clearCruiseSway()
+                    canceledSets.add("Sway Disabled")
                 }
             }
             // (Removed) auto-off when every set is canceled: cruise now persists idle until an explicit off.
@@ -1175,7 +1318,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                 // (W/S), vertical (Space/V), turn (A/D). A set with no input stays free/live (turn auto-
                 // straightens, vertical eases to a hover).
                 val latchH = currentControlData.forwardImpulse != 0.0f
-                val latchV = currentControlData.upImpulse != 0.0f
+                // While Space/V sway (swayKeys) they latch the sway instead, at the top sway speed that way.
+                val latchS = swayKeys && currentControlData.upImpulse != 0.0f
+                val latchV = !swayKeys && currentControlData.upImpulse != 0.0f
                 // Only latch turn when turn-cruise is enabled -- otherwise the orbit rate is never captured and
                 // the set would be stuck (uncancellable); the turn key stays free/live.
                 val latchT = currentControlData.leftImpulse != 0.0f && EurekaConfig.SERVER.enableTurnCruise
@@ -1187,12 +1332,19 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                 cruiseHorizontalActive = latchH
                 cruiseVerticalActive = latchV
                 cruiseVerticalRate = if (latchV) currentControlData.upImpulse else 0.0f
+                cruiseSwayActive = latchS
+                cruiseSwaySpeed = if (latchS) signOf(currentControlData.upImpulse) * swayTopMps() else 0.0
                 cruiseTurning = latchT
                 if (!latchT) cruiseTurnOmega = null
                 // Seed each latched set's intent direction so hold-opposite-to-cancel works from the start.
                 fwdIntentSign = if (latchH) signOf(currentControlData.forwardImpulse) else 0
                 vertIntentSign = if (latchV) signOf(currentControlData.upImpulse) else 0
-                turnIntentSign = if (latchT) signOf(currentControlData.leftImpulse) else 0
+                swayIntentSign = if (latchS) signOf(currentControlData.upImpulse) else 0
+                turnIntentSign = when {
+                    !latchT -> 0
+                    steerAstern -> -signOf(currentControlData.leftImpulse)
+                    else -> signOf(currentControlData.leftImpulse)
+                }
                 showCruiseStatus()
             } else {
                 // Turn cruise OFF.
@@ -1216,33 +1368,36 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
      */
     private fun applyPlayerControl(control: ControlData, body: ArmadaBody, thrustMultiplier: Double) {
 
-        val ship = ship ?: return
+        if (ship == null) return
         val lead = body.lead
         val transform = lead.transform
-        val aabb = ship.worldAABB
-        val center = transform.positionInWorld
 
         // region Player controlled rotation
         val omega: Vector3dc = body.angularVelocity
 
-        val largestDistance = run {
-            var dist = center.distance(aabb.minX(), center.y(), aabb.minZ())
-            dist = max(dist, center.distance(aabb.minX(), center.y(), aabb.maxZ()))
-            dist = max(dist, center.distance(aabb.maxX(), center.y(), aabb.minZ()))
-            dist = max(dist, center.distance(aabb.maxX(), center.y(), aabb.maxZ()))
-
-            dist
-        }.coerceIn(0.5, cfg.maxSizeForTurnSpeedPenalty)
+        // The ship's turn radius, which every turn rate below divides by, and the turn values it runs on: its
+        // own from the helm's Turn pop-up, else its category's (see TurnTuning).
+        val r = turnRadiusAt(transform.positionInShip)
+        val top = Math.toRadians(turnTopSpeedDeg(r))
+        // A swaying ship turns at a fraction of her rate (swayTurnCutPct), for the fine work of a berth. Only
+        // the rates she is asked to turn at are cut. Her brakes and her heading hold keep their full strength.
+        val turnScale = if (swayCommand != 0.0) 1.0 - swayTurnCutPct() / 100.0 else 1.0
+        val holdTime = turnHoldSeconds()
+        val ramp = turnRampSeconds()
 
         // === Turn law: engine-independent, with the TURN cruise set (one of the 3 independent sets) ===
-        // largestDistance (computed above) = the ship's turn radius reference.
-        // turnSpeed = base turn rate; turnAcceleration ramps in only after holding past turnAccelDelay.
-        val r = largestDistance
-        val baseCap = cfg.turnSpeed / r
+        // turnSpeed = base turn rate, never above the top speed. Held past the hold time, the turn climbs in a
+        // straight line from the base rate to the top speed over the ramp time.
+        val baseCap = min(cfg.turnSpeed / r, top)
+        // The tap law keeps the config's own delay rather than the ship's hold time: it sizes how far a TAP
+        // turns the ship, which is a matter of feel rather than of when a held turn starts to speed up.
         val delay = cfg.turnAccelDelay.coerceAtLeast(0.05)
+        val tapRate = baseCap / delay
         val held = abs(turnHold) // continuous turn-hold seconds (measured game-side at fixed 20 TPS)
         val turnKeyHeld = control.leftImpulse != 0.0f
-        val dir = if (control.leftImpulse > 0.0f) 1.0 else if (control.leftImpulse < 0.0f) -1.0 else 0.0
+        // Which way the keys turn the hull: swapped astern, like a car's wheel in reverse (see steerAstern).
+        val turnIn = if (steerAstern) -signOf(control.leftImpulse) else signOf(control.leftImpulse)
+        val dir = turnIn.toDouble()
         // Turn cruise is live only in free flight (never while disassembling/aligning, where yaw must snap to grid).
         val freeFlight = isCruising && !disassembling && !aligning && EurekaConfig.SERVER.enableTurnCruise
         // turnLatched = an orbit is armed (Case B: a turn was active at activation). Else Case A: free,
@@ -1250,13 +1405,24 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // OPPOSITE turn for turnCancelHold seconds (the unified per-set cancel block in physTick).
         val turnLatched = freeFlight && cruiseTurning
 
-        // turnAcceleration engages only after holding past the delay (faster influence / sharper free turn).
-        val accelerating = turnKeyHeld && held > delay
-        val effCap = (if (accelerating) baseCap + (cfg.turnAcceleration / r) * (held - delay) else baseCap)
-            .coerceAtMost(TURN_OMEGA_MAX_LINEAR / r)
-        // Rate omega.y changes per second: base ramp reaches baseCap in `delay`s (so taps stay small), then the
-        // turnAcceleration rate. Also the maintain/center brake rate.
-        val chase = if (accelerating) max(baseCap / delay, cfg.turnAcceleration / r) else baseCap / delay
+        // The ramp engages only after holding past the hold time (faster influence / sharper free turn).
+        val accelerating = turnKeyHeld && held > holdTime
+        val rampFraction = when {
+            !accelerating -> 0.0
+            ramp <= 0.0 -> 1.0
+            else -> ((held - holdTime) / ramp).coerceIn(0.0, 1.0)
+        }
+        val effCap = (baseCap + (top - baseCap) * rampFraction) * turnScale
+        // How fast the ramp climbs, rad/s^2: infinite for a ramp of 0, nothing for a category with no
+        // turnAcceleration. With every value at its default this is turnAcceleration / r, as it always was.
+        val rampRate = when {
+            ramp <= 0.0 -> Double.POSITIVE_INFINITY
+            ramp.isInfinite() -> 0.0
+            else -> (top - baseCap).coerceAtLeast(0.0) / ramp
+        }
+        // Rate omega.y changes per second: the tap rate reaches baseCap in `delay`s (so taps stay small), then
+        // the ramp's own rate. Also the center brake rate.
+        val chase = if (accelerating) max(tapRate, rampRate) else tapRate
         // The maintain branch (a latched orbit rate with no live turn key) converges omega.y to
         // cruiseTurnOmega at a P-rate capped here. A C-captured orbit already sits at its rate, so its gap is
         // tiny and the gentle base cap is plenty. But a MENU-TYPED cruiseTurnOmega starts from omega.y = 0,
@@ -1264,47 +1430,99 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // -- it reads as "not turning". Cap the maintain approach at the turnAcceleration rate so a typed rate
         // is reached in ~a second regardless of ship size; the tiny-gap C-cruise hold is unaffected (its
         // error stays well under this cap, so the applied alpha is unchanged).
-        val maintainChase = max(chase, cfg.turnAcceleration / r)
+        val maintainChase = max(tapRate, cfg.turnAcceleration / r)
 
         // A live path command outranks both cruise cases but never the pilot: grabbing the wheel always
         // wins, and pure pursuit simply re-acquires the line once the key is released.
         val pathOmega = pathTurnOmega
 
+        // The release cut-off (turnReleaseCutoff). Letting go of a free turn used to brake at the TAP rate,
+        // baseCap / delay: sized so a tap stays small, and 8 to 9 times weaker than a boat's or a submarine's
+        // spin-up, so a hard held turn coasted for ten seconds and more and could swing a full circle. The
+        // opposite key was no quicker at first, because the hold clock restarts when the key changes direction
+        // and the brake stayed at that same tap rate until turnAccelDelay had passed again.
+        //
+        // Now stopping a turn is one braking EPISODE. It begins when a free turn is let go (or cruise or a route
+        // stops commanding it) and when the opposite key is held against the spin. Its rate is fixed at that
+        // moment from the spin, so the turn runs straight down to zero within the cut-off however fast it was
+        // going, and never brakes softer than the tap rate did. A ship that was simply sitting idle starts none,
+        // so its small corrections keep the gentle tap-rate brake. So does a ship aligning or disassembling,
+        // whose heading belongs to the align controller.
+        val spinSign = signOfD(omega.y(), YAW_STOP_EPS)
+        // A latched orbit is left out of the opposite-key brake: there a tap of the opposite key is the fine
+        // trim of the orbit rate, and a long hold is its cancel gesture.
+        val opposing = turnKeyHeld && !turnLatched && spinSign != 0 && spinSign != turnIn
+        val freeRelease = !turnKeyHeld && pathOmega == null && !turnLatched && !aligning && !disassembling
+        if (yawBrakeSign != 0 && (spinSign != yawBrakeSign || !(opposing || freeRelease))) yawBrakeSign = 0
+        if (yawBrakeSign == 0 && spinSign != 0 && (opposing || (freeRelease && yawCommandedLastTick))) {
+            yawBrakeSign = spinSign
+            val cutoff = turnCutoffSeconds()
+            yawBrakeRate = max(
+                if (cutoff <= 0.0) Double.POSITIVE_INFINITY else abs(omega.y()) / cutoff,
+                tapRate
+            )
+        }
+        yawCommandedLastTick = turnKeyHeld || pathOmega != null || turnLatched
+
         val idealAlphaY: Double = when {
+            turnKeyHeld && yawBrakeSign != 0 -> {
+                // Holding the opposite key against the spin: full strength at once, and never softer than
+                // letting go would be. The target lies past zero, so the brake runs straight through it and
+                // the next tick is an ordinary hold in the new direction.
+                val rate = max(yawBrakeRate, rampRate)
+                ((effCap * dir - omega.y()) * YAW_BRAKE_GAIN).coerceIn(-rate, rate)
+            }
+            turnKeyHeld && accelerating ->
+                // Held past the hold time: follow the ramp closely, so the turn is at its top speed when the
+                // ramp time says it will be. The base law below chases at a gain of 1/s, which on a ramp runs
+                // about a second behind it -- the top speed used to arrive a second or more late, and a ramp
+                // of 0 would never have looked instant.
+                ((effCap * dir - omega.y()) * YAW_BRAKE_GAIN).coerceIn(-chase, chase)
             turnKeyHeld ->
-                // Hold to turn: converge toward the turnSpeed cap (effCap) in the held direction. The ship
-                // starts turning at the base rate IMMEDIATELY; only after turnAccelDelay of continuous hold
-                // does effCap climb (turnAcceleration) for a sharper turn. Latched or not, the HOLD feel is
-                // identical -- the ONLY difference is on RELEASE (below): an armed/latched turn keeps the rate
-                // it reached, a free turn re-centers. (Previously a latched hold ADDED influence from zero, so
-                // on a big ship nothing perceptible happened until acceleration kicked in and then it lurched;
-                // this converges smoothly, with the 0.6 s delay gating only the acceleration as intended.)
+                // Hold to turn: converge toward the base rate in the held direction. The ship starts turning
+                // IMMEDIATELY; only after the hold time does effCap climb for a sharper turn (above). Latched
+                // or not, the HOLD feel is identical -- the ONLY difference is on RELEASE (below): an
+                // armed/latched turn keeps the rate it reached, a free turn re-centers. (Previously a latched
+                // hold ADDED influence from zero, so on a big ship nothing perceptible happened until
+                // acceleration kicked in and then it lurched; this converges smoothly.)
                 (effCap * dir - omega.y()).coerceIn(-chase, chase)
             pathOmega != null ->
                 // Following a recorded route: converge to the rate the follower asked for. maintainChase
                 // is the right limit here for the same reason it is for a MENU-TYPED cruise rate (see
                 // above) -- the command arrives with omega.y at 0 and no hold to ramp it in, so the gentler
                 // base cap would leave a large hull visibly failing to make the corner.
-                (pathOmega - omega.y()).coerceIn(-maintainChase, maintainChase)
+                (pathOmega * turnScale - omega.y()).coerceIn(-maintainChase, maintainChase)
             turnLatched ->
                 // Released while armed / a menu-typed rate: converge to and hold the locked orbit rate.
-                ((cruiseTurnOmega ?: 0.0) - omega.y()).coerceIn(-maintainChase, maintainChase)
+                ((cruiseTurnOmega ?: 0.0) * turnScale - omega.y()).coerceIn(-maintainChase, maintainChase)
+            yawBrakeSign != 0 ->
+                // Let go of a free turn: taper straight down to zero at the episode's rate.
+                ((0.0 - omega.y()) * YAW_BRAKE_GAIN).coerceIn(-yawBrakeRate, yawBrakeRate)
             else ->
-                // Released while free (not cruising): brake back to center.
+                // Free and not turning, or aligning: the gentle tap-rate brake holds the heading, as before.
                 (0.0 - omega.y()).coerceIn(-chase, chase)
         }
 
         // While the orbit is armed, track the achieved rate so a held/tapped adjustment sticks once released.
         if (turnLatched && turnKeyHeld) {
-            cruiseTurnOmega = omega.y()
+            // Swaying, the rate she makes is the cut one. The orbit keeps the uncut rate it stands for, so it
+            // runs at that once the sway ends.
+            if (turnScale > 0.0) cruiseTurnOmega = omega.y() / turnScale
         }
+
+        // The cosmetic roll follows the commanded yaw acceleration, so a hard stop would throw the hull into
+        // just as hard a roll the other way. It is capped at the strongest rate the category's own held turn
+        // commands, so the roll out of a turn never exceeds the roll into it, and a ship tuned to spin up
+        // faster does not roll any harder for it. Nothing the turn law commanded before the cut-off went past
+        // the cap, so an untuned ship banks exactly as it did.
+        val bankCap = max(tapRate, cfg.turnAcceleration / r)
 
         // The commanded yaw acceleration (which covers both the turn and the brake back to centre, since they
         // share idealAlphaY) plus the cosmetic roll into it. The two are about perpendicular axes, so they add
         // exactly and the body only has to distribute once. Sizing this for the armada's real inertia rather
         // than one hull's is the body's job -- nothing here needs to know how much is bound on.
         val idealAlpha = Vector3d(0.0, idealAlphaY, 0.0)
-            .add(getPlayerControlledBankingAlpha(control, lead, -idealAlphaY))
+            .add(getPlayerControlledBankingAlpha(control, lead, -(idealAlphaY.coerceIn(-bankCap, bankCap))))
         body.applyAngularAcceleration(idealAlpha)
         // endregion
 
@@ -1362,7 +1580,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         if (followTarget != null && control.forwardImpulse == 0.0f) {
             val actualForward = vel.dot(forwardVector)
             val topRef = max(estimateTopSpeed(), 1.0)
-            oldSpeed = (oldSpeed + (followTarget - actualForward) / topRef * CRUISE_SPEED_TRIM).coerceIn(-1.0, 1.0)
+            oldSpeed = (oldSpeed + (followTarget * swaySpeedScale - actualForward) / topRef * CRUISE_SPEED_TRIM)
+                .coerceIn(-1.0, 1.0)
         } else if (!cruiseHorizontalActive || control.forwardImpulse != 0.0f) {
             oldSpeed = oldSpeed * (1 - s) + control.forwardImpulse.toDouble() * s // from -1 to 1.
             // A live forward/back input hands control back to the pilot: drop the exact typed target so driving
@@ -1374,7 +1593,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             // Forward component of velocity (vel . heading) so a slight sideways drift doesn't skew the reading.
             val actualForward = vel.dot(forwardVector)
             val topRef = max(estimateTopSpeed(), 1.0)
-            oldSpeed = (oldSpeed + (target - actualForward) / topRef * CRUISE_SPEED_TRIM).coerceIn(-1.0, 1.0)
+            // A sway cuts the speed (see swaySpeedScale below), so the loop aims at the cut speed. Aimed at the
+            // whole one it would wind the throttle up against the cut and overshoot once the sway ended.
+            oldSpeed = (oldSpeed + (target * swaySpeedScale - actualForward) / topRef * CRUISE_SPEED_TRIM)
+                .coerceIn(-1.0, 1.0)
         }
         // Target speed in REAL m/s from here down. The base term is the throttle fraction times the
         // engine-less speed the config allows: linearCasualSpeed/3 is the historical throttle scale and
@@ -1426,6 +1648,13 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // at the head of this same physics tick.
         speed *= ShipIntegrity.speedMultiplier(damageIntegrity, pirateHelms > 0)
 
+        // A swaying ship creeps ahead and astern at a fraction of her speed (swaySpeedCutPct), so the throttle
+        // can walk her into a berth. Taken here with the damage, for the same reason: the drag trim below then
+        // converges on the cut speed instead of winding against it. Eased in and out, see swaySpeedScale.
+        val swayScaleTarget = if (swayCommand != 0.0) 1.0 - swaySpeedCutPct() / 100.0 else 1.0
+        swaySpeedScale += (swayScaleTarget - swaySpeedScale).coerceIn(-SWAY_CUT_RATE * PHYS_DT, SWAY_CUT_RATE * PHYS_DT)
+        speed *= swaySpeedScale
+
         // Drag trim: integrate the shortfall between the speed being asked for and the speed actually
         // being made, so the ship converges on the former instead of stalling out below it (see
         // dragTrimMps). Skipped while a typed cruise target is set, because that path already closes its
@@ -1467,6 +1696,17 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // and the config key finally means what it says.
         forwardVector.mul(speed)
 
+        // Sway: a sideways speed on top of the heading's, + to starboard, eased in and out at SWAY_RAMP so it
+        // never kicks the hull. The controller below then holds the hull to it like any other target speed.
+        swayNow += (swayCommand - swayNow).coerceIn(-SWAY_RAMP * PHYS_DT, SWAY_RAMP * PHYS_DT)
+        if (swayNow != 0.0) {
+            // Starboard is ahead x up, which in the ship's own frame is (-z, 0, x) of the seat's facing.
+            val seat = control.seatInDirection
+            val starboard = Vector3d(-seat.stepZ.toDouble(), 0.0, seat.stepX.toDouble())
+            lead.transform.shipToWorldRotation.transform(starboard)
+            forwardVector.add(starboard.mul(swayNow))
+        }
+
         val playerUpDirection = lead.transform.shipToWorldRotation.transform(Vector3d(0.0, 1.0, 0.0))
         val velOrthogonalToPlayerUp = vel.sub(playerUpDirection.mul(playerUpDirection.dot(vel)), Vector3d())
 
@@ -1498,7 +1738,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     }
 
     /**
-     * How many of the three cruise sets -- speed, turn, vertical -- are currently holding a value for the
+     * How many of the cruise sets -- speed, turn, vertical, sway -- are currently holding a value for the
      * pilot. This is what separates the two names the status line goes under: one set is a ship holding
      * one thing while you steer the rest, and that is cruise control; two or more and the ship is flying
      * itself, which is an auto-pilot.
@@ -1506,7 +1746,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     private fun automatedSets(): Int =
         (if (cruiseHorizontalActive) 1 else 0) +
             (if (cruiseTurning) 1 else 0) +
-            (if (cruiseVerticalActive) 1 else 0)
+            (if (cruiseVerticalActive) 1 else 0) +
+            (if (cruiseSwayActive) 1 else 0)
 
     /**
      * [sets] is passed explicitly by the switching-OFF paths, because half of them clear the latches
@@ -1545,7 +1786,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         turnCancel.reset()
     }
 
-    // Clears ALL three cruise latch sets (horizontal / vertical / turn) -- used on the whole-cruise-end paths
+    // Clears ALL the cruise latch sets (horizontal / vertical / turn / sway) -- used on the whole-cruise-end paths
     // (C toggled off, anchored, dismount-while-not-cruising, reload with no captured course).
     private fun clearCruiseLatches() {
         cruiseHorizontalActive = false
@@ -1557,6 +1798,29 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         fwdCancel.reset()
         vertCancel.reset()
         clearCruiseTurn()
+        clearCruiseSway()
+    }
+
+    // Ends a sway. Its sideways speed eases out from wherever it had got to rather than stopping dead.
+    private fun clearCruiseSway() {
+        cruiseSwayActive = false
+        cruiseSwaySpeed = 0.0
+        swayIntentSign = 0
+        swayCancel.reset()
+    }
+
+    // Whether a sway could run right now: a boat under her sway gate, or one already swaying (swayAllowed).
+    private fun canSway(): Boolean = swayAllowed && activeProfile == ControlProfile.BOAT
+
+    /**
+     * The ship's headway in m/s: its velocity along the way [seatDir] faces, + ahead and - astern. With no
+     * heading to measure along, all of the horizontal speed counts.
+     */
+    private fun surgeOf(lead: PhysShip, vel: Vector3dc, seatDir: Direction?): Double {
+        if (seatDir == null) return sqrt(vel.x() * vel.x() + vel.z() * vel.z())
+        val ahead = Vector3d(seatDir.stepX.toDouble(), seatDir.stepY.toDouble(), seatDir.stepZ.toDouble())
+        lead.transform.shipToWorldRotation.transform(ahead)
+        return vel.dot(ahead)
     }
 
     private fun signOf(v: Float): Int = if (v > 0.0f) 1 else if (v < 0.0f) -1 else 0
@@ -1768,6 +2032,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     val cruiseHorizontalArmed: Boolean @JsonIgnore get() = cruiseHorizontalActive
     val cruiseVerticalArmed: Boolean @JsonIgnore get() = cruiseVerticalActive
     val cruiseTurnArmed: Boolean @JsonIgnore get() = cruiseTurning
+    val cruiseSwayArmed: Boolean @JsonIgnore get() = cruiseSwayActive
 
     // Current latched values in human units, for the helm textbox readouts (signed: +fwd/-rev, +up/-down,
     // +/- turn). Vertical/turn read their locked setpoints; speed reads the ship's ACTUAL velocity.
@@ -1785,6 +2050,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         return if (rate >= 0.0) rate * cfg.baseImpulseElevationRate else rate * cfg.baseImpulseDescendRate
     }
     fun cruiseTurnDegPerSec(): Double = (cruiseTurnOmega ?: 0.0) * 180.0 / PI
+    fun cruiseSwayMps(): Double = if (cruiseSwayActive) cruiseSwaySpeed else 0.0
 
     // A helm-menu cruise has no seated pilot, so there is no ControlData -- and without one physTick's `effective`
     // is null, applyPlayerControl never runs, and a typed speed/turn/vertical can't move the ship (thrust needs a
@@ -1811,22 +2077,25 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         showCruiseStatus(sets)
     }
 
-    // Arm/disarm one cruise set from a helm checkbox (0 = speed/horizontal, 1 = turn, 2 = vertical). Arming a
-    // set with no recorded value leaves it free/live at 0 until the pilot drives or types a value. Arming any
-    // set also switches cruise on.
+    // Arm/disarm one cruise set from a helm checkbox (0 = speed/horizontal, 1 = turn, 2 = vertical, 3 = sway).
+    // Arming a set with no recorded value leaves it free/live at 0 until the pilot drives or types a value.
+    // Arming any set also switches cruise on. A sway only arms where it could run (see canSway).
     fun setCruiseAxisArmed(axis: Int, armed: Boolean, seatDir: Direction) {
         when (axis) {
             0 -> { cruiseHorizontalActive = armed; if (!armed) { fwdIntentSign = 0; fwdCancel.reset(); cruiseTargetSpeedMps = null } }
             1 -> { if (armed) cruiseTurning = true else clearCruiseTurn() }
             2 -> { cruiseVerticalActive = armed; if (!armed) { cruiseVerticalRate = 0.0f; vertIntentSign = 0; vertCancel.reset() } }
+            3 -> { if (!armed) clearCruiseSway() else if (canSway()) cruiseSwayActive = true else return }
         }
         if (armed) { isCruising = true; ensureMenuCourse(seatDir) }
     }
 
     // Manual cruise value entry from a helm textbox, clamped SERVER-side to what the ship can physically do
     // (the client sends the raw typed value; the server owns the real config + ship size). axis: 0 = speed m/s
-    // (+fwd/-rev), 1 = turn deg/s (+/-), 2 = vertical m/s (+up/-down). Arms the set and turns cruise on.
+    // (+fwd/-rev), 1 = turn deg/s (+/-), 2 = vertical m/s (+up/-down), 3 = sway m/s (+starboard/-port). Arms the
+    // set and turns cruise on -- except a sway where none could run (see canSway), which changes nothing.
     fun setCruiseValueMenu(axis: Int, value: Double, seatDir: Direction) {
+        if (axis == 3 && !canSway()) return
         isCruising = true
         ensureMenuCourse(seatDir)
         when (axis) {
@@ -1854,10 +2123,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                 fwdIntentSign = signOfD(oldSpeed, 0.05)
             }
             1 -> {
-                // Clamp the typed turn rate to the SMALLER of the ship's physical limit and a fixed
-                // CRUISE_TURN_DEG_MAX ceiling. The physical cap alone reached ~86 deg/s on large ships, which
+                // Clamp the typed turn rate to the SMALLER of the ship's top turn speed and a fixed
+                // CRUISE_TURN_DEG_MAX ceiling. The top speed alone reached ~86 deg/s on large ships, which
                 // the pilot found far too aggressive; CRUISE_TURN_DEG_MAX keeps the tightest cruise turn sane.
-                val physMax = TURN_OMEGA_MAX_LINEAR / turnRadiusEstimate() // rad/s
+                val physMax = Math.toRadians(turnTopSpeedDeg()) // rad/s
                 val maxOmega = minOf(physMax, CRUISE_TURN_DEG_MAX * PI / 180.0)
                 val omega = (value * PI / 180.0).coerceIn(-maxOmega, maxOmega)
                 cruiseTurnOmega = omega
@@ -1877,6 +2146,14 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                     .coerceIn(-1.0, 1.0).toFloat()
                 cruiseVerticalActive = true
                 vertIntentSign = signOfD(cruiseVerticalRate.toDouble(), 0.05)
+            }
+            3 -> {
+                // No faster than the ship's top sway speed. The physics clamps it again, so lowering the top
+                // later reins in a sway already under way.
+                val swayMax = swayTopMps()
+                cruiseSwaySpeed = value.coerceIn(-swayMax, swayMax)
+                cruiseSwayActive = true
+                swayIntentSign = signOfD(cruiseSwaySpeed, 0.05)
             }
         }
     }
@@ -1900,9 +2177,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
 
     val pathTurnRadius: Double @JsonIgnore get() = turnRadiusEstimate()
 
-    /** The physical yaw-rate ceiling for this hull, rad/s -- the same cap a typed cruise turn is clamped to. */
+    /** The yaw-rate ceiling for this hull, rad/s -- the same cap a typed cruise turn is clamped to. */
     val pathTurnCap: Double @JsonIgnore get() =
-        minOf(TURN_OMEGA_MAX_LINEAR / turnRadiusEstimate(), CRUISE_TURN_DEG_MAX * PI / 180.0)
+        minOf(Math.toRadians(turnTopSpeedDeg()), CRUISE_TURN_DEG_MAX * PI / 180.0)
 
     /**
      * The world-space direction thrust actually pushes along, written into [dest]; null when the ship has no
@@ -2124,14 +2401,74 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     }
     // endregion
 
-    // Ship turn-radius estimate (blocks) for clamping a typed turn rate: half the horizontal diagonal of the
-    // ship-local AABB, coerced to the same [0.5, maxSizeForTurnSpeedPenalty] band applyPlayerControl uses.
+    // Ship turn-radius estimate (blocks) for sizing the route follower's aim-ahead: half the horizontal
+    // diagonal of the ship-local AABB, coerced to the same [0.5, maxSizeForTurnSpeedPenalty] band as turnRadius.
     private fun turnRadiusEstimate(): Double {
         val a = ship?.shipAABB ?: return cfg.maxSizeForTurnSpeedPenalty
         val dx = (a.maxX() - a.minX()) / 2.0
         val dz = (a.maxZ() - a.minZ()) / 2.0
         return sqrt(dx * dx + dz * dz).coerceIn(0.5, cfg.maxSizeForTurnSpeedPenalty)
     }
+
+    /**
+     * The hull's turn radius r, blocks: centre of mass to the farthest corner of the hull, on the level. Every
+     * turn rate divides by it, so a big ship turns slower than a small one, up to maxSizeForTurnSpeedPenalty.
+     *
+     * Measured in the SHIP's frame. It used to be measured off the world box, which grows when a hull lies
+     * diagonal to the world grid, so a small boat turned as much as a quarter slower heading north-east than
+     * heading north -- and the Turn pop-up's top speed has to be a speed the ship actually turns at.
+     */
+    private fun turnRadiusAt(com: Vector3dc): Double {
+        val a = ship?.shipAABB ?: return cfg.maxSizeForTurnSpeedPenalty
+        val dx = max(abs(a.minX() - com.x()), abs(a.maxX() - com.x()))
+        val dz = max(abs(a.minZ() - com.z()), abs(a.maxZ() - com.z()))
+        return sqrt(dx * dx + dz * dz).coerceIn(0.5, cfg.maxSizeForTurnSpeedPenalty)
+    }
+
+    private fun turnRadius(): Double =
+        ship?.let { turnRadiusAt(it.transform.positionInShip) } ?: cfg.maxSizeForTurnSpeedPenalty
+
+    // The four turn values this ship runs on, in the Turn pop-up's units: its own, else its category's.
+
+    /** The fastest a held turn gets, deg/s. The default is the old fixed ceiling, an edge speed of 24 m/s. */
+    fun turnTopSpeedDeg(r: Double = turnRadius()): Double =
+        if (turnTopSpeed >= 0.0) turnTopSpeed else Math.toDegrees(TURN_OMEGA_MAX_LINEAR / r)
+
+    /** Seconds a turn key is held before the turn starts to speed up. */
+    fun turnHoldSeconds(): Double =
+        if (turnHoldTime >= 0.0) turnHoldTime else cfg.turnHoldTime.coerceAtLeast(0.0)
+
+    /**
+     * Seconds the turn then takes to climb from the base rate to the top speed. The default is however long
+     * the category's turnAcceleration takes to make that climb -- the r in the climb and in the rate cancels,
+     * so it is the same for every size of hull -- and never, for a category with no acceleration at all.
+     */
+    fun turnRampSeconds(): Double = when {
+        turnRampTime >= 0.0 -> turnRampTime
+        cfg.turnAcceleration > 0.0 ->
+            (TURN_OMEGA_MAX_LINEAR - cfg.turnSpeed).coerceAtLeast(0.0) / cfg.turnAcceleration
+        else -> Double.POSITIVE_INFINITY
+    }
+
+    /** Seconds a let-go turn takes to stop: the release cut-off. */
+    fun turnCutoffSeconds(): Double =
+        if (turnCutoff >= 0.0) turnCutoff else cfg.turnReleaseCutoff.coerceAtLeast(0.0)
+
+    /** Headway in m/s under which Space and V sway: the ship's own, else the server's swayGateSpeed. */
+    fun swayGateMps(): Double =
+        (if (swayGate >= 0.0) swayGate else EurekaConfig.SERVER.swayGateSpeed).coerceIn(0.0, SwayTuning.speedCap())
+
+    /** The fastest the ship sways, m/s: her own, else the server's swayMaxSpeed. Never above the boat speed cap. */
+    fun swayTopMps(): Double =
+        (if (swayTop >= 0.0) swayTop else EurekaConfig.SERVER.swayMaxSpeed).coerceIn(0.0, SwayTuning.speedCap())
+
+    /** How much of her turning a swaying ship gives up, in percent. */
+    fun swayTurnCutPct(): Double =
+        (if (swayTurnCut >= 0.0) swayTurnCut else EurekaConfig.SERVER.swayTurnReduction).coerceIn(0.0, 100.0)
+
+    /** How much of her speed ahead and astern a swaying ship gives up, in percent. */
+    fun swaySpeedCutPct(): Double =
+        (if (swaySpeedCut >= 0.0) swaySpeedCut else EurekaConfig.SERVER.swaySpeedReduction).coerceIn(0.0, 100.0)
     // endregion
 
     /**
@@ -2252,8 +2589,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         private const val ALIGN_THRESHOLD = 0.01
         private const val DISASSEMBLE_THRESHOLD = 0.02
 
-        // Sanity cap on the turn-acceleration phase, as an edge LINEAR speed (m/s); divided by the ship's
-        // turn radius to get the max lockable yaw rate. Stops a very long hold from spinning the ship absurdly.
+        // The default top turn speed, as an edge LINEAR speed (m/s); divided by the ship's turn radius to get
+        // the yaw rate. A ship's own top speed from the helm's Turn pop-up replaces it (see TurnTuning).
         private const val TURN_OMEGA_MAX_LINEAR = 24.0
 
         // Hard ceiling (deg/s) on a turn rate typed into the helm's manual Turn box. The physical cap above
@@ -2317,6 +2654,30 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
          * where the number is spelled out.
          */
         private const val PHYS_DT = 1.0 / 60.0
+
+        /**
+         * How stiffly the release cut-off brakes, per second. The episode's rate caps it, so this only decides
+         * how the last of the turn is taken out: stiff enough that the turn runs straight down to zero instead
+         * of trailing off. Half of one tick's worth at 60 Hz, so it settles without overshoot, and it stays
+         * stable even if physics ran three times slower.
+         */
+        private const val YAW_BRAKE_GAIN = 0.5 / PHYS_DT
+
+        /** Yaw rate (rad/s) below which a ship counts as not turning, about 0.06 degrees a second. */
+        private const val YAW_STOP_EPS = 1e-3
+
+        /** How quickly a sway eases in and out, m/s per second: the default top sway speed in two seconds. */
+        private const val SWAY_RAMP = 1.0
+
+        /** How quickly a sway's cut on the speed ahead comes and goes, per second: 80% of it in 1.6 seconds. */
+        private const val SWAY_CUT_RATE = 0.5
+
+        /**
+         * Sternway (m/s) that hands the turn keys over to steering astern, and the smaller figure under which
+         * they come back -- see steerAstern. With S held they switch from anything under ASTERN_EXIT ahead.
+         */
+        private const val ASTERN_ENTER = 0.5
+        private const val ASTERN_EXIT = 0.2
     }
 
     override fun onServerTick() {
