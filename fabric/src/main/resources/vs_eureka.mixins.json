@@ -28,7 +28,9 @@
     "MixinVillagerCrewDeath",
     "MixinVillagerCrewTenure",
     "MixinYieldJobSite",
-    "MixinRecipeManager"
+    "MixinRecipeManager",
+    "MixinPotionBrewingShipBottle",
+    "MixinPotionContentsMarine"
   ],
   "client": [
     "client.MixinRaycastUtils",
