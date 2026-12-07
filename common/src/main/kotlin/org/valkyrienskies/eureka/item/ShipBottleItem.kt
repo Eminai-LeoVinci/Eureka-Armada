@@ -26,8 +26,8 @@ import java.util.function.Consumer
  *
  * Two gestures, in this order:
  *
- * 1. **Sneak** and right-click a ship's wheel to *mark* it. Handled by the loader-side block hook, since the
- *    click lands on a block.
+ * 1. **Sneak** and right-click a ship -- her wheel or any other block aboard -- to *mark* it. Handled by the
+ *    loader-side block hook, since the click lands on a block.
  * 2. **Stand** and right-click to *throw*. The bottle arcs out, lands, and sets off for the wheel it was
  *    marked with.
  *
@@ -37,8 +37,8 @@ import java.util.function.Consumer
  *
  * ## Why the throw refuses while sneaking
  * Not taste -- necessity. Fabric's block hook runs server-side, but the client sees it pass and carries on into
- * its own item-use path, so one sneaking right-click on a wheel arrives here as *two* interactions: the mark,
- * and then a use. Without this guard the bottle marks the wheel and immediately throws itself at it, and the
+ * its own item-use path, so one sneaking right-click on a ship arrives here as *two* interactions: the mark,
+ * and then a use. Without this guard the bottle marks the ship and immediately throws itself at it, and the
  * player never gets to walk away.
  */
 class ShipBottleItem(properties: Properties) : Item(properties) {
@@ -60,7 +60,7 @@ class ShipBottleItem(properties: Properties) : Item(properties) {
         if (ShipBottle.markedHelm(stack) == null) {
             PathMessages.send(
                 serverPlayer,
-                "Sneak and right-click a ship's wheel to mark it, then throw the bottle.",
+                "Sneak and right-click a ship to mark it, then throw the bottle.",
                 PathMessages.Kind.WARN
             )
             // Consumed rather than passed: the hint has been given, and swinging the arm as well would suggest
