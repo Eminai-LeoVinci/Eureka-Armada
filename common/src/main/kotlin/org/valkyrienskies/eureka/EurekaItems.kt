@@ -23,7 +23,7 @@ object EurekaItems {
         ResourceKey.create(Registries.CREATIVE_MODE_TAB, ResourceLocation(EurekaMod.MOD_ID, "eureka_tab"))
 
     /**
-     * The empty bottle. Sneak and right-click a ship's wheel to mark it, then throw the bottle to take the ship.
+     * The empty bottle. Sneak and right-click a ship to mark it, then throw the bottle to take the ship.
      *
      * The mark is a block interaction and lives in a UseBlockCallback on the Fabric side; the throw is an
      * ordinary use and lives on the item.

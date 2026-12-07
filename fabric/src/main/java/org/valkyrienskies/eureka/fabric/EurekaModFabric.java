@@ -250,6 +250,13 @@ public class EurekaModFabric implements ModInitializer {
         public void onInitializeClient() {
             EurekaMod.initClient();
 
+            // A marked Ship Bottle tips the other way in the inventory: its model override reads this.
+            net.minecraft.client.renderer.item.ItemProperties.register(
+                EurekaItems.INSTANCE.getSHIP_BOTTLE().get(),
+                new net.minecraft.resources.ResourceLocation("vs_eureka", "marked"),
+                (stack, level, entity, seed) ->
+                    org.valkyrienskies.eureka.bottle.ShipBottle.INSTANCE.markedHelm(stack) != null ? 1.0F : 0.0F);
+
             // The controller is read straight off the hardware; poll it once, before anything reads it this tick.
             ClientTickEvents.START_CLIENT_TICK.register(client -> ShipGamepad.INSTANCE.poll());
             // The helm's F5 cycle takes its presses before vanilla handles them (see HelmCamera).
