@@ -31,7 +31,9 @@
     "MixinShipAssemblerSpawnGrace",
     "MixinUnloadedShipSpawnGrace",
     "MixinPathNavigationGroundYShips",
-    "MixinRecipeManager"
+    "MixinRecipeManager",
+    "MixinPotionBrewingShipBottle",
+    "MixinPotionUtilsMarine"
   ],
   "client": [
     "client.PlayerEntityModelMixin",

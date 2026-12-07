@@ -6,6 +6,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.registry.FabricBrewingRecipeRegistry;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -23,6 +24,9 @@ import net.minecraft.client.renderer.entity.ThrownItemRenderer;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.client.renderer.RenderType;
 import org.valkyrienskies.eureka.EurekaBlockEntities;
 import org.valkyrienskies.eureka.EurekaBlocks;
@@ -41,6 +45,7 @@ import org.valkyrienskies.eureka.ship.ShipTeleportCarry;
 import org.valkyrienskies.eureka.crew.CrewOverboard;
 import org.valkyrienskies.eureka.EurekaItems;
 import org.valkyrienskies.eureka.EurekaMod;
+import org.valkyrienskies.eureka.EurekaPotions;
 import org.valkyrienskies.eureka.armada.ArmadaBindings;
 import org.valkyrienskies.eureka.armada.ArmadaCommand;
 import org.valkyrienskies.eureka.blockentity.renderer.CannonBlockEntityRenderer;
@@ -89,6 +94,11 @@ public class EurekaModFabric implements ModInitializer {
         new FuelRegistryImpl();
 
         EurekaMod.init();
+
+        // The Marine Potion's brew, a water bottle and a Heart of the Sea. The Ship Bottle's brew is no
+        // potion-to-potion mix and is answered in MixinPotionBrewingShipBottle instead.
+        FabricBrewingRecipeRegistry.registerPotionRecipe(
+            Potions.WATER, Ingredient.of(Items.HEART_OF_THE_SEA), EurekaPotions.marine());
 
         // Sneak + right-click a wheel with an empty Ship Bottle to take the ship. Registered BEFORE the crew
         // hooks on purpose: both want crouch+right-click on a helm, and whichever registers first gets to
