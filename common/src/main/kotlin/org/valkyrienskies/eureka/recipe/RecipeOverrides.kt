@@ -334,6 +334,18 @@ object RecipeOverrides {
         // Up to 0.1.2: paper + lapis. 0.1.3 adds the feather.
         "vs_eureka:blueprint" to listOf(
             shapeless(listOf(s("minecraft:paper"), s("minecraft:lapis_lazuli")), "vs_eureka:blueprint", 1)
+        ),
+        // Up to 0.1.2: an eye of ender over a heart of the sea over a glass bottle. Brewed from 0.1.3, so an
+        // untouched entry moves to "remove".
+        "vs_eureka:ship_bottle" to listOf(
+            shaped(
+                listOf(
+                    none(), s("minecraft:ender_eye"), none(),
+                    none(), s("minecraft:heart_of_the_sea"), none(),
+                    none(), s("minecraft:glass_bottle"), none()
+                ),
+                "vs_eureka:ship_bottle", 1
+            )
         )
     )
 
@@ -469,21 +481,9 @@ object RecipeOverrides {
             )
         }
 
-        // Ship Bottle:  _ E _   _ H _   _ B _
-        // (E=eye of ender, H=heart of the sea, B=glass bottle) -- an Armada item rather than a classic
-        // Eureka one, but it lives here so it is retunable from the same config as everything else.
-        // The padding columns are stripped when the pattern is parsed, so this works in any column.
-        root.add(
-            "vs_eureka:ship_bottle",
-            shaped(
-                listOf(
-                    none(), s("minecraft:ender_eye"), none(),
-                    none(), s("minecraft:heart_of_the_sea"), none(),
-                    none(), s("minecraft:glass_bottle"), none()
-                ),
-                "vs_eureka:ship_bottle", 1
-            )
-        )
+        // Ship Bottle: brewed, not crafted, since 0.1.3 -- a Marine Potion under a Nautilus Shell in a brewing
+        // stand (EurekaPotions). "remove" keeps the old crafting recipe off. Write a recipe here to bring one back.
+        root.addProperty("vs_eureka:ship_bottle", "remove")
 
         // Ship Blueprint: shapeless paper + lapis + feather -- the page, the blue and the quill it is drawn with.
         // Cheap on purpose -- a blueprint costs nothing to draft and is worth nothing until a shipwright reads
