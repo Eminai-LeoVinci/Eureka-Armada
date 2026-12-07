@@ -18,6 +18,7 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaItems
+import org.valkyrienskies.eureka.armada.ArmadaGroup
 import org.valkyrienskies.eureka.block.ShipHelmBlock
 import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.crew.CrewMuster
@@ -122,6 +123,39 @@ object ShipBottle {
         PathMessages.send(player, "Marked '$shipName' -- throw the bottle to take it.", PathMessages.Kind.GOOD, PathMessages.Topic.BOTTLE_MARKING)
         return true
     }
+
+    /**
+     * Mark [stack] for the ship [pos] is part of, from any block aboard: planking, a balloon, a door, a fence.
+     * False when [pos] is on no assembled ship at all, so the click can carry on as it would have; true when
+     * the click was about a ship, whether it marked her or refused with a message.
+     *
+     * The mark itself is still a WHEEL's -- the wheel's binding is the identity that survives a capture and
+     * release (see [resolveMarkedHelm]) -- so it goes on the ship's crew station, the one wheel every bottle
+     * marked this way shares, or on any wheel aboard a hull with no station. A welded hull with no wheel of its
+     * own (a balloon or a tender bonded to her) marks the vessel it belongs to.
+     */
+    fun markShip(level: ServerLevel, player: ServerPlayer, pos: BlockPos, stack: ItemStack): Boolean {
+        val clicked = level.getLoadedShipManagingPos(pos) as? LoadedServerShip ?: return false
+        val wheel = wheelOf(level, clicked)
+            ?: ArmadaGroup.rootOf(level, clicked).takeIf { it.id != clicked.id }?.let { wheelOf(level, it) }
+        if (wheel == null) {
+            PathMessages.send(player, "That ship has no wheel -- a bottle needs one to mark her.", PathMessages.Kind.WARN)
+            return true
+        }
+        // mark() gates the wheel; this gates the whole ship. A raider is pirate everywhere, and her planking
+        // must not be the way round the door on her wheel.
+        val ship = CrewStations.shipOf(level, wheel)
+        if (ship != null && PirateHelm.shipHasPirateWheel(level, ship)) {
+            PirateHelm.deny(player)
+            return true
+        }
+        mark(level, player, wheel.blockPos, stack)
+        return true
+    }
+
+    /** The wheel a bottle marked anywhere on [ship] is bound to: her crew station, or else any wheel aboard. */
+    private fun wheelOf(level: ServerLevel, ship: LoadedServerShip): ShipHelmBlockEntity? =
+        CrewStations.stationOf(level, ship) ?: CrewStations.helmsAboard(level, ship)?.firstOrNull()
 
     /**
      * Where a marked wheel is right now, in world space, or null if its ship is not loaded.
