@@ -10,8 +10,8 @@ import org.valkyrienskies.eureka.blueprint.Blueprint
 import org.valkyrienskies.eureka.bottle.ShipBottle
 
 /**
- * Sneak and right-click a ship's wheel to take a reading of the ship: with an empty Ship Bottle, that marks it
- * for capture; with a blank blueprint, it drafts a page.
+ * Sneak and right-click a ship to take a reading of it: an empty Ship Bottle marks it for capture from any
+ * block aboard -- the wheel, planking, a balloon, a door -- and a blank blueprint drafts a page from its wheel.
  *
  * Crouching is what separates this from opening the helm menu, which is a standing right-click. It shares that
  * gesture with the Heart of the Sea offering, so this handler is registered FIRST and claims the click when the
@@ -33,17 +33,24 @@ object BottleRegistrationsFabric {
             if (!bottling && !drafting) return@register InteractionResult.PASS
 
             val pos = hit.blockPos
-            if (level.getBlockState(pos).block !is ShipHelmBlock) return@register InteractionResult.PASS
+            val onWheel = level.getBlockState(pos).block is ShipHelmBlock
+            // A bottle marks from anywhere aboard; a blank page still drafts from the wheel only.
+            if (!onWheel && !bottling) return@register InteractionResult.PASS
 
             val serverLevel = level as? ServerLevel ?: return@register InteractionResult.PASS
             val serverPlayer = player as? ServerPlayer ?: return@register InteractionResult.PASS
 
-            // Whether this wheel steers an assembled ship at all is the common module's business either way,
-            // since VS2's ship lookups are Kotlin extensions that only resolve there.
+            // Whether this block is part of an assembled ship at all is the common module's business either
+            // way, since VS2's ship lookups are Kotlin extensions that only resolve there.
             if (bottling) {
-                // Marks the wheel; the ship does not move yet. Throwing the bottle is what takes it -- see
-                // ShipBottleItem.
-                ShipBottle.mark(serverLevel, serverPlayer, pos, stack)
+                // Marks the ship; it does not move yet. Throwing the bottle is what takes it -- see
+                // ShipBottleItem. A click off the wheel marks the ship's own wheel, and a click on no ship at
+                // all is none of ours, so it carries on as it would have.
+                if (onWheel) {
+                    ShipBottle.mark(serverLevel, serverPlayer, pos, stack)
+                } else if (!ShipBottle.markShip(serverLevel, serverPlayer, pos, stack)) {
+                    return@register InteractionResult.PASS
+                }
             } else {
                 // Reads the ship onto the page and leaves it exactly where it is.
                 val page = Blueprint.draft(serverLevel, serverPlayer, pos)

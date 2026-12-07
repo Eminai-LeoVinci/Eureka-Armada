@@ -222,6 +222,13 @@ public class EurekaModFabric implements ModInitializer {
         public void onInitializeClient() {
             EurekaMod.initClient();
 
+            // A marked Ship Bottle tips the other way in the inventory: its model override reads this.
+            net.minecraft.client.renderer.item.ItemProperties.register(
+                EurekaItems.INSTANCE.getSHIP_BOTTLE().get(),
+                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("vs_eureka", "marked"),
+                (stack, level, entity, seed) ->
+                    org.valkyrienskies.eureka.bottle.ShipBottle.INSTANCE.markedHelm(stack) != null ? 1.0F : 0.0F);
+
             // Reading a blueprint is a purely client-side affair -- the page travels whole in the item's own
             // component -- but the item lives in :common, which cannot name a Screen. Same indirection as
             // PathMessages: common declares the hook, the client entrypoint fills it in.
