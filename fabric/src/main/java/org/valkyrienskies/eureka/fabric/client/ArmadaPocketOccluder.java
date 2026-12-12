@@ -20,10 +20,13 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
@@ -37,6 +40,7 @@ import net.minecraft.client.renderer.DynamicUniforms;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayerGroup;
 import net.minecraft.client.renderer.rendertype.OutputTarget;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.ChunkPos;
@@ -53,9 +57,9 @@ import org.slf4j.LoggerFactory;
 import org.valkyrienskies.core.api.ships.ClientShip;
 import org.valkyrienskies.core.api.ships.LoadedShip;
 import org.valkyrienskies.core.api.ships.properties.ShipTransform;
-import org.valkyrienskies.eureka.EurekaBlocks;
 import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.EurekaMod;
+import org.valkyrienskies.eureka.armada.SubAir;
 import org.valkyrienskies.mod.common.VSClientGameUtils;
 import org.valkyrienskies.mod.common.VSGameUtilsKt;
 import org.valkyrienskies.mod.common.render.ShipRenderHooks;
@@ -82,33 +86,48 @@ import org.valkyrienskies.mod.mixinducks.client.world.ClientChunkCacheDuck;
  *   <li>{@link #beginWorldTranslucent}: copy the live colour and depth to SAVED. Draw the pocket's exterior
  *       faces (all of them, no culling) into two private depth textures: FRONT keeps the nearest face per pixel
  *       (LESS into a buffer cleared to far), BACK the farthest (GREATER into a buffer cleared to near). Along
- *       any ray FRONT..BACK is the span of the pocket. With the camera itself inside the pocket FRONT is
- *       cleared to 0 instead, so the span starts at the eye.</li>
+ *       any ray FRONT..BACK is the span of the pocket. BACK is drawn from the pocket grown by one cell (the
+ *       shell, see {@link #buildShell}): any block is a wall to the fill, and a wall that does not fill its
+ *       cell -- a slab, a stair, a trapdoor, the wheel -- leaves room in that cell for the sea's surface,
+ *       which has to count as inside. FRONT stays the pocket itself, so the sea in front of a hull is never
+ *       touched. A hull the camera itself stands in is kept out of both: its span starts at the eye, so only
+ *       its far side is drawn, into a third texture of its own, and the other hulls on screen share one
+ *       FRONT..BACK of their own.</li>
  *   <li>The world's translucent terrain draws exactly as it normally would. Nothing of ours is in the live
  *       depth buffer.</li>
  *   <li>{@link #endWorldTranslucent}: copy the live depth to CURRENT and run one full-screen pass. A pixel
  *       whose CURRENT is nearer than SAVED had translucent geometry land on it; if that depth lies within
- *       FRONT..BACK the fragment was inside the pocket, and the pixel gets SAVED colour and SAVED depth back.
- *       Every other pixel is untouched.</li>
+ *       FRONT..BACK, or between the eye and the far side of the hull the camera is in, the fragment was inside
+ *       a pocket, and the pixel gets SAVED colour and SAVED depth back. Every other pixel is untouched.</li>
  * </ol>
- * Water outside the pocket is never affected, in any direction, so a hull can be looked through from outside
- * and the surface above a shallow submerged roof stays. The one loss is the water BEHIND an in-pocket fragment
- * along the same ray (the sea surface beyond the far wall, seen through the interior plane): its contribution
- * was blended under the interior fragment and the restore removes both. The old pass lost that too.
+ * Water outside the pocket and the one cell around it is never affected, in any direction, so a hull can be
+ * looked through from outside and the surface above a shallow submerged roof stays. The one loss is the water
+ * BEHIND an in-pocket fragment along the same ray (the sea surface beyond the far wall, seen through the
+ * interior plane): its contribution was blended under the interior fragment and the restore removes both. The
+ * old pass lost that too.
  *
- * <p>The pocket mesh is the exterior boundary of the ship's sub air, in ship space, rebuilt on a slow cadence
- * from a read of the ship's blocks that is spread over frames; it no longer depends on where the water is, so
- * a bobbing hull never re-meshes, and the read is only started once the ship's shipyard chunks have arrived
- * (a missing chunk reads as air and would pass for "no sub air" for the next half minute). Per frame the work is two
- * copies, two boundary draws and one full-screen pass, and only while some pocket actually straddles the
- * water's surface -- a hull riding above the sea or fully under it costs nothing.
+ * <p>The pocket mesh is the exterior boundary of the ship's dry air, in ship space, and the shell is the same
+ * for the pocket grown by one cell. Every ship with a pocket has both, with or without a shaderpack; only a
+ * pocket too scattered for a shell goes without one, and is measured against the pocket itself. They are kept
+ * current by a read of the ship's blocks on a slow cadence, spread over frames, and a read that finds the same
+ * dry cells the meshes in use were built from changes nothing: only a pocket that really changed is meshed
+ * again. Neither mesh depends on where the water is, so a bobbing hull never re-meshes, and the read is only
+ * started once the ship's shipyard chunks have arrived (a missing chunk reads as air and would pass for "no
+ * sub air"). A ship that has only just come into view is read again every second for a while, since her dry
+ * air is laid a moment after she is made and reaches the client later still. Per frame the work is two copies,
+ * three boundary draws and one full-screen pass, and only while the water's surface actually passes through
+ * some pocket or the cell around it -- a hull riding above the sea or fully under it costs nothing.
  *
  * <p>Under a shaderpack the colour target is the pack's own set of buffers, which a single-attachment restore
  * cannot put back; there the same FRONT/EXIT bookkeeping steers the world's water into two draws instead --
  * beyond the pockets, then in front of them -- so nothing lands inside one to begin with (see
- * {@link #beginShaderInner}). Non-convex pockets along a ray (an L-shaped hull) are treated as their convex
- * span, which can remove water in the gap between two arms; and while the camera is inside one pocket a
- * second pocket on screen starts its span at the eye too. Both are accepted.
+ * {@link #beginShaderInner}), or, by default, the live depth is pushed forward for that one draw wherever the
+ * opaque scene ends inside a pocket or the sea's surface crosses the ray inside one, so the water cannot land
+ * there (see {@link #beginMaskInner}). Non-convex pockets along a ray (an L-shaped hull) are treated as their
+ * convex span, which can remove water in the gap between two arms; two hulls the camera is outside of, standing
+ * in line on a ray, are one span as well, so the sea between them can go where both are see-through; and under
+ * the double draw, while the camera is inside one pocket a second pocket on screen starts its span at the eye
+ * too. All three are accepted.
  *
  * <p>Ported ideas from LGPL-3.0 Valkyrien Skies 2 into this GPL-3.0 project, which the LGPL expressly permits.
  */
@@ -123,10 +142,25 @@ public final class ArmadaPocketOccluder {
     /** How often a ship's pocket boundary is re-read from its blocks. Movement never triggers a rebuild. */
     private static final long REBUILD_INTERVAL_MS = 3_000L;
     /**
-     * Ships with no sub air at all (almost every ship) are re-checked far less often: the scan walks the whole
-     * block AABB, and a harbour full of ordinary boats should not pay for submarines.
+     * Ships with no dry air at all are re-checked less often: the scan walks the whole block AABB, and a harbour
+     * full of bare hulls should not pay for the ones with a hold to keep dry.
      */
-    private static final long EMPTY_REBUILD_INTERVAL_MS = 30_000L;
+    private static final long EMPTY_REBUILD_INTERVAL_MS = 10_000L;
+    /**
+     * How long a ship counts as newly seen. Her dry air is laid a moment after she is made (assembled, let out
+     * of a bottle) and the client may not even know her block box yet, so the first read of a new ship is the one
+     * most likely to find nothing where there is about to be something.
+     */
+    private static final long NEW_SHIP_WINDOW_MS = 20_000L;
+    /** How soon a newly seen ship is read again after a read that found no pocket, or no block box. */
+    private static final long NEW_SHIP_RETRY_MS = 1_000L;
+    /**
+     * Ceilings on a shell mesh (see {@link #buildShell}): the cells of the pocket grown by one, and the faces
+     * drawn for them. A compact pocket grows by a fraction; only a huge, sheet-thin or scattered one could pass
+     * either, and it then goes without a shell and is measured against the pocket itself.
+     */
+    private static final int SHELL_MAX_CELLS = 4 * MAX_VOXELS;
+    private static final int SHELL_MAX_FACES = 4 * MAX_VOXELS;
     /** How soon a read is retried when one of the ship's shipyard chunks has not arrived on the client yet. */
     private static final long CHUNK_RETRY_MS = 1_000L;
     /**
@@ -140,6 +174,19 @@ public final class ArmadaPocketOccluder {
     private static final long CHUNK_WAIT_MAX_MS = 5_000L;
     /** How far the water's surface may sit outside the pocket's world extent and still count as inside it. */
     private static final double SURFACE_MARGIN = 0.5;
+    /**
+     * The shaderpack mask's picture of the sea's surface beside a hull: a closed slab from this far under the
+     * water level up to it. Vanilla draws the surface at the level and a pack may draw it a few centimetres
+     * lower; a ray is taken to cross the surface where it leaves the slab.
+     */
+    private static final double LEVEL_BAND = 0.08;
+    /**
+     * How far that slab reaches past the pocket's world footprint on every side: past the shell at any roll,
+     * and then far enough that a ray running along inside the slab leaves it through a side outside the hull.
+     */
+    private static final double LEVEL_REACH = 3.0;
+    /** A ship whose water level is further than this from the frame's gets no slab that frame. */
+    private static final double LEVEL_SAME = 0.02;
 
     /** Debug view: the restore pass paints the pixels it puts back bright green instead of the saved colour. */
     private static boolean debug = false;
@@ -157,6 +204,8 @@ public final class ArmadaPocketOccluder {
     private static RenderPipeline seedAPipeline;
     private static RenderPipeline seedBPipeline;
     private static RenderPipeline restoreBPipeline;
+    private static RenderPipeline maskPipeline;
+    private static RenderPipeline maskRestorePipeline;
 
     private static final Map<Long, ShipMesh> MESHES = new HashMap<>();
     private static ClientLevel lastLevel = null;
@@ -173,25 +222,45 @@ public final class ArmadaPocketOccluder {
     private static GpuTextureView frontDepthView;
     private static GpuTexture backDepth;
     private static GpuTextureView backDepthView;
-    // Shaderpack path only: EXIT (the nearest face a ray leaves a pocket through) and AFTER_A (the depth once the
-    // "beyond" draw is done).
+    // The shaderpack double draw's EXIT (the nearest face a ray leaves a pocket through) and AFTER_A (the depth
+    // once the "beyond" draw is done). The other two paths have no EXIT, and keep in its texture the far side of
+    // the hull the camera stands in (OWN BACK; see drawBoundary). Only the double draw has an AFTER_A; the mask
+    // keeps in its texture where each ray leaves the sea's surface slab (LEVEL; see drawLevel).
     private static GpuTexture exitDepth;
     private static GpuTextureView exitDepthView;
     private static GpuTexture afterADepth;
     private static GpuTextureView afterADepthView;
+    /**
+     * The live depth texture the scratch was built against. SAVED colour's view carries the framebuffers Blaze3D
+     * makes for it, one per depth texture and keyed by that texture's GL id; a main target rebuilt at the same
+     * size can hand its new depth texture the old id, and the framebuffer found under it would still hold the
+     * deleted one. So a different live depth texture, same id or not, means a fresh scratch.
+     */
+    private static GpuTexture scratchLiveDepth;
 
     /** The full-screen quad the restore pass draws, in clip space. Built once. */
     private static GpuBuffer quadBuffer;
+    /** A unit cube in the boundary's vertex format: the sea's surface slab, placed per ship. Built once. */
+    private static GpuBuffer levelCubeBuffer;
+    /** The index count of that cube: six quads. */
+    private static final int LEVEL_CUBE_INDICES = 36;
 
     // Per-frame state between begin and end.
     private static final List<ShipMesh> FRAME_MESHES = new ArrayList<>();
+    /** Which of FRAME_MESHES, by index, are hulls the camera stands in this frame. */
+    private static final BitSet FRAME_CAMERA_IN = new BitSet();
+    /** One transform per frame hull, then one per surface slab ({@link #frameLevelCount} of them). */
     private static GpuBufferSlice[] frameTransforms;
+    /** How many surface slabs this frame draws; only the mask has any. */
+    private static int frameLevelCount = 0;
     private static GpuBuffer frameIndexBuffer;
     private static VertexFormat.IndexType frameIndexType;
     private static boolean frameActive = false;
     private static boolean frameCameraInside = false;
     /** This frame took the shaderpack path (endShaderInner rather than endInner). */
     private static boolean frameShader = false;
+    /** This frame's translucent layer is drawing behind the shaderpack depth mask. */
+    private static boolean frameMask = false;
     /** The shaderpack path is inside its own, second draw of the world's translucent layer. */
     private static boolean reentrant = false;
     /** That second draw is running: the depth test is turned to GREATER for it (see the Sodium mixin). */
@@ -199,11 +268,38 @@ public final class ArmadaPocketOccluder {
     private static long framesDrawn = 0;
     private static long framesRestored = 0;
     private static long framesShader = 0;
+    private static long framesMasked = 0;
+    /** Masked frames in which at least one surface slab was drawn. */
+    private static long framesLevel = 0;
+    /** The water level the last frame's slabs stood at; NaN when it drew none. */
+    private static double lastLevelY = Double.NaN;
     private static int lastActiveShips = 0;
 
     private static final class ShipMesh {
         private GpuBuffer vertexBuffer;
         private int indexCount;
+        /**
+         * The boundary of the pocket grown by one cell in every direction, in the same local coordinates: the
+         * far side of the pocket on every path. Built with the boundary at every mesh build; null only for a
+         * pocket past the shell's ceilings (see {@link #buildShell}). Lives and dies with {@link #vertexBuffer}.
+         */
+        private GpuBuffer shellVertexBuffer;
+        private int shellIndexCount;
+        /** What the meshes were built from: the signature of the read's dry cells (see {@link Scan#sigSum}). */
+        private long sigSum;
+        private long sigXor;
+        // This frame's answers of the surface test, kept for the mask's surface slab: the water level read
+        // beside the pocket, the world footprint of the pocket's box and that box's centre.
+        private double surfaceY;
+        private double footMinX;
+        private double footMaxX;
+        private double footMinZ;
+        private double footMaxZ;
+        private double centreX;
+        private double centreY;
+        private double centreZ;
+        /** When this ship was first seen; a new ship's empty reads are retried sooner (NEW_SHIP_WINDOW_MS). */
+        private final long firstSeenMs;
         // Shipyard corner the vertices are stored relative to (float precision would wobble at 28 million).
         private int minX;
         private int minY;
@@ -226,12 +322,21 @@ public final class ArmadaPocketOccluder {
         private int voxels;
         private int faces;
 
+        private ShipMesh(final long now) {
+            this.firstSeenMs = now;
+        }
+
         private void close() {
             if (vertexBuffer != null) {
                 vertexBuffer.close();
                 vertexBuffer = null;
             }
+            if (shellVertexBuffer != null) {
+                shellVertexBuffer.close();
+                shellVertexBuffer = null;
+            }
             indexCount = 0;
+            shellIndexCount = 0;
             voxels = 0;
             faces = 0;
         }
@@ -240,6 +345,15 @@ public final class ArmadaPocketOccluder {
     /** One time-sliced read of a ship's shipyard box: what has been found so far, and where to resume. */
     private static final class Scan {
         private final LongOpenHashSet voxels = new LongOpenHashSet();
+        /**
+         * A signature of {@link #voxels}: the sum and the xor of a 64-bit mix of each cell's packed position.
+         * With the count and the minimum corner it tells whether two reads found the same pocket, without
+         * keeping the earlier set.
+         */
+        private long sigSum;
+        private long sigXor;
+        /** The ship carries sub air or hull air, switched on or not. */
+        private boolean dryAirSeen = false;
         private final int x0;
         private final int y0;
         private final int z0;
@@ -293,6 +407,7 @@ public final class ArmadaPocketOccluder {
     /** One line for {@code /vs sub-status}. */
     public static String describe() {
         int withGeometry = 0;
+        int withShell = 0;
         int faces = 0;
         int voxels = 0;
         for (final ShipMesh m : MESHES.values()) {
@@ -301,14 +416,21 @@ public final class ArmadaPocketOccluder {
                 faces += m.faces;
                 voxels += m.voxels;
             }
+            if (m.shellIndexCount > 0) {
+                withShell++;
+            }
         }
         return "occluder=" + (broken ? "BROKEN" : EurekaConfig.CLIENT.getSubmarineOccluder())
             + " debug=" + debug + " shaderpack=" + SubAirClient.shaderPackInUse()
-            + " ships=" + MESHES.size() + " withPocket=" + withGeometry
+            + " ships=" + MESHES.size() + " withPocket=" + withGeometry + " withShell=" + withShell
             + " pocketVoxels=" + voxels + " boundaryFaces=" + faces
             + " activeAtSurface=" + lastActiveShips + " cameraInside=" + frameCameraInside
-            + " framesDrawn=" + framesDrawn + " framesShader=" + framesShader + " framesRestored=" + framesRestored
-            + (withGeometry == 0 ? " (no sub air in any loaded ship)"
+            + " framesDrawn=" + framesDrawn + " framesShader=" + framesShader + " framesMasked=" + framesMasked
+            + " framesLevel=" + framesLevel
+            + " level=" + (Double.isNaN(lastLevelY) ? "none" : String.format(Locale.ROOT, "%.3f", lastLevelY))
+            + " framesRestored=" + framesRestored
+            + " shaderMask=" + EurekaConfig.CLIENT.getSubmarineShaderMask()
+            + (withGeometry == 0 ? " (no sub air or hull air in any loaded ship)"
                 : lastActiveShips == 0 ? " (no pocket straddles the water's surface right now)" : "");
     }
 
@@ -334,7 +456,9 @@ public final class ArmadaPocketOccluder {
         }
         frameActive = false;
         frameShader = false;
+        frameMask = false;
         lastActiveShips = 0;
+        lastLevelY = Double.NaN;
         final Minecraft mc = Minecraft.getInstance();
         final ClientLevel level = mc.level;
         if (level == null) {
@@ -366,6 +490,8 @@ public final class ArmadaPocketOccluder {
                 // Experimental under a pack: the double draw is its own switch (see EurekaConfig).
                 if (EurekaConfig.CLIENT.getSubmarineShaderOccluder()) {
                     beginShaderInner(level, renderer, matrices, x, y, z, sampler);
+                } else if (EurekaConfig.CLIENT.getSubmarineShaderMask()) {
+                    beginMaskInner(level);
                 }
             } else {
                 beginInner(level);
@@ -408,18 +534,25 @@ public final class ArmadaPocketOccluder {
         final long now = System.currentTimeMillis();
         final Vector3d scratch = new Vector3d();
         final LongOpenHashSet seen = new LongOpenHashSet();
-        boolean scannedThisFrame = false;
+        // At most one ship is read per frame, and never more than SCAN_BUDGET blocks of it. A read under way is
+        // carried on before another starts; otherwise the ship that has been due the longest goes, so that big
+        // hulls read again every second while they are new cannot keep the ships after them waiting.
+        LoadedShip dueShip = null;
+        ShipMesh dueMesh = null;
         for (final LoadedShip ship : VSGameUtilsKt.getShipObjectWorld(level).getLoadedShips()) {
             seen.add(ship.getId());
-            final ShipMesh mesh = MESHES.computeIfAbsent(ship.getId(), id -> new ShipMesh());
-            // At most one ship is read per frame, and never more than SCAN_BUDGET blocks of it.
-            if (!scannedThisFrame && (mesh.scan != null || now >= mesh.nextScanMs)) {
-                scan(level, ship, mesh, now);
-                scannedThisFrame = true;
+            final ShipMesh mesh = MESHES.computeIfAbsent(ship.getId(), id -> new ShipMesh(now));
+            if ((dueMesh == null || dueMesh.scan == null) && (mesh.scan != null
+                || (now >= mesh.nextScanMs && (dueMesh == null || mesh.nextScanMs < dueMesh.nextScanMs)))) {
+                dueShip = ship;
+                dueMesh = mesh;
             }
             if (windowWater && mesh.indexCount > 0) {
                 relightOnDepthChange(level, ship, mesh, now, scratch);
             }
+        }
+        if (dueMesh != null) {
+            scan(level, dueShip, dueMesh, now);
         }
         // Ships that are gone (unloaded, bottled, sunk) take their buffers with them.
         if (MESHES.size() > seen.size()) {
@@ -501,7 +634,9 @@ public final class ArmadaPocketOccluder {
         }
         frameActive = false;
         try {
-            if (frameShader) {
+            if (frameMask) {
+                endMaskInner();
+            } else if (frameShader) {
                 endShaderInner();
             } else {
                 endInner();
@@ -523,10 +658,12 @@ public final class ArmadaPocketOccluder {
     }
 
     /**
-     * The part both paths share: which pockets straddle the surface this frame, their transforms, the scratch
-     * textures, the boundary index buffer and whether the camera is inside one. False = nothing to do.
+     * The part every path shares: which pockets straddle the surface this frame, their transforms, the scratch
+     * textures, the boundary index buffer and whether the camera is inside one. {@code levels} is the mask's
+     * path, which also places the sea's surface slabs (see {@link #drawLevel}). False = nothing to do.
      */
-    private static boolean prepareFrame(final ClientLevel level) {
+    private static boolean prepareFrame(final ClientLevel level, final boolean levels) {
+        frameLevelCount = 0;
         final Vec3 cam =
             ((CameraPositionDuck) Minecraft.getInstance().gameRenderer.getMainCamera()).vs_eureka$cameraPosition();
         if (cam == null) {
@@ -539,11 +676,11 @@ public final class ArmadaPocketOccluder {
         final Matrix4f camModelView = new Matrix4f(RenderSystem.getModelViewMatrix());
 
         FRAME_MESHES.clear();
+        FRAME_CAMERA_IN.clear();
         final List<Matrix4f> modelViews = new ArrayList<>();
         boolean cameraInside = false;
         final Vector3d scratch = new Vector3d();
         final BlockPos.MutableBlockPos camCursor = new BlockPos.MutableBlockPos();
-        final var subAir = EurekaBlocks.INSTANCE.getSUB_AIR().get();
         for (final LoadedShip ship : VSGameUtilsKt.getShipObjectWorld(level).getLoadedShips()) {
             final ShipMesh mesh = MESHES.get(ship.getId()); // kept current by tickPockets
             if (mesh == null || mesh.vertexBuffer == null || mesh.indexCount <= 0) {
@@ -560,9 +697,16 @@ public final class ArmadaPocketOccluder {
             // physics pose (what SubAir.isShielded reads) trails it by up to a tick of movement, and with the
             // camera against a wall or the roof that was enough to flip FRONT's clear value against the faces
             // for a frame -- the interior plane flashed in a moving sub with the third-person camera.
+            // Kept per hull: only the hull the camera stands in has its span start at the eye. The other
+            // hulls on screen keep a FRONT..BACK of their own, or the sea in front of them would go with it.
+            // Inside means inside what is drawn, which is the shell, or in a cell that counts as her dry air
+            // (deeper in a closed ladder well): with the eye in a ladder's or the wheel's own cell her nearest
+            // face would otherwise lie beyond the eye, and the surface between the two would stay.
             xform.getWorldToShip().transformPosition(cam.x, cam.y, cam.z, scratch);
             camCursor.set((int) Math.floor(scratch.x), (int) Math.floor(scratch.y), (int) Math.floor(scratch.z));
-            if (level.getBlockState(camCursor).getBlock() == subAir) {
+            final boolean cameraHere =
+                inDrawnPocket(level, camCursor) || SubAir.dryKindAt(level, camCursor) != null;
+            if (cameraHere) {
                 cameraInside = true;
             }
             poseStack.pushPose();
@@ -573,6 +717,7 @@ public final class ArmadaPocketOccluder {
                 VSClientGameUtils.transformRenderWithShip(
                     xform, poseStack, mesh.minX, mesh.minY, mesh.minZ, cam.x, cam.y, cam.z);
                 modelViews.add(new Matrix4f(camModelView).mul(poseStack.last().pose()));
+                FRAME_CAMERA_IN.set(FRAME_MESHES.size(), cameraHere);
                 FRAME_MESHES.add(mesh);
             } finally {
                 poseStack.popPose();
@@ -593,32 +738,115 @@ public final class ArmadaPocketOccluder {
         }
         ensureQuad();
 
+        // The mask's surface slabs: the unit cube stretched, in world space about the camera, into a box from
+        // LEVEL_BAND under the frame's water level up to it over each pocket's footprint and LEVEL_REACH
+        // around. The camera is taken off in doubles before the cast, as for the boundary. All of a frame's
+        // slabs stand at one level, and a ship whose sea stands at another gets none.
+        final List<Matrix4f> levelViews = new ArrayList<>();
+        if (levels) {
+            ensureLevelCube();
+            final double levelY = FRAME_MESHES.get(frameLevelHull(cam)).surfaceY;
+            for (final ShipMesh m : FRAME_MESHES) {
+                if (Math.abs(m.surfaceY - levelY) > LEVEL_SAME) {
+                    continue;
+                }
+                levelViews.add(new Matrix4f(camModelView)
+                    .translate((float) (m.footMinX - LEVEL_REACH - cam.x), (float) (levelY - LEVEL_BAND - cam.y),
+                        (float) (m.footMinZ - LEVEL_REACH - cam.z))
+                    .scale((float) (m.footMaxX - m.footMinX + 2.0 * LEVEL_REACH), (float) LEVEL_BAND,
+                        (float) (m.footMaxZ - m.footMinZ + 2.0 * LEVEL_REACH)));
+            }
+            lastLevelY = levelY;
+        }
+
+        // One write for the hulls and the slabs together: the slabs' transforms follow the hulls'.
+        final int hulls = FRAME_MESHES.size();
         final DynamicUniforms uniforms = RenderSystem.getDynamicUniforms();
-        final DynamicUniforms.Transform[] transforms = new DynamicUniforms.Transform[FRAME_MESHES.size()];
-        for (int i = 0; i < FRAME_MESHES.size(); i++) {
-            transforms[i] = new DynamicUniforms.Transform(
-                modelViews.get(i), new Vector4f(1.0f, 1.0f, 1.0f, 1.0f), new Vector3f(), new Matrix4f());
+        final DynamicUniforms.Transform[] transforms = new DynamicUniforms.Transform[hulls + levelViews.size()];
+        for (int i = 0; i < transforms.length; i++) {
+            transforms[i] = new DynamicUniforms.Transform(i < hulls ? modelViews.get(i) : levelViews.get(i - hulls),
+                new Vector4f(1.0f, 1.0f, 1.0f, 1.0f), new Vector3f(), new Matrix4f());
         }
         frameTransforms = uniforms.writeTransforms(transforms);
+        frameLevelCount = levelViews.size();
 
-        int maxIndexCount = 0;
+        int maxIndexCount = LEVEL_CUBE_INDICES;
         for (final ShipMesh m : FRAME_MESHES) {
-            maxIndexCount = Math.max(maxIndexCount, m.indexCount);
+            // One index buffer serves every boundary draw, a shell's and a slab's included.
+            maxIndexCount = Math.max(maxIndexCount, Math.max(m.indexCount, m.shellIndexCount));
         }
         final RenderSystem.AutoStorageIndexBuffer seq = RenderSystem.getSequentialBuffer(VertexFormat.Mode.QUADS);
-        frameIndexBuffer = seq.getBuffer(Math.max(maxIndexCount, 6));
+        frameIndexBuffer = seq.getBuffer(maxIndexCount);
         frameIndexType = seq.type();
 
-        // Camera inside a pocket: the span starts at the eye, so FRONT is left at 0 (nothing passes LESS
-        // against 0) and every pocket pixel restores from the eye out to its back face. Handles the water line
-        // crossing the voxel the camera stands in, where no pocket face lies between eye and plane.
+        // Camera inside a pocket: that hull's span starts at the eye, which handles the water line crossing the
+        // voxel the camera stands in, where no pocket face lies between eye and plane. The restore and the mask
+        // do it per hull (FRAME_CAMERA_IN); the double draw still does it for the whole frame, leaving FRONT at
+        // 0 (nothing passes LESS against 0).
         frameCameraInside = cameraInside;
         return true;
     }
 
+    /**
+     * In this hull's pocket as it is drawn: a dry cell, or the cell of a block that touches one, edge and
+     * corner neighbours included -- a cell of the shell with a block in it. Plain air next to a pocket stays
+     * outside: that is the deck above the cap, or the sea. Leaves {@code cell} where it was.
+     */
+    private static boolean inDrawnPocket(final ClientLevel level, final BlockPos.MutableBlockPos cell) {
+        final BlockState state = level.getBlockState(cell);
+        if (SubAir.isDry(state)) {
+            return true;
+        }
+        if (state.isAir()) {
+            return false; // plain air, or dry air that is switched off
+        }
+        final int x = cell.getX();
+        final int y = cell.getY();
+        final int z = cell.getZ();
+        boolean found = false;
+        for (int dx = -1; dx <= 1 && !found; dx++) {
+            for (int dy = -1; dy <= 1 && !found; dy++) {
+                for (int dz = -1; dz <= 1 && !found; dz++) {
+                    found = (dx | dy | dz) != 0
+                        && SubAir.isDry(level.getBlockState(cell.set(x + dx, y + dy, z + dz)));
+                }
+            }
+        }
+        cell.set(x, y, z);
+        return found;
+    }
+
+    /**
+     * The frame hull whose water level the frame's surface slabs stand at: the hull the camera is in, else the
+     * one whose pocket box centre is nearest the camera (of two as near, the first). One level a frame, since
+     * LEVEL holds one depth a pixel and slabs at two heights would hide each other.
+     */
+    private static int frameLevelHull(final Vec3 cam) {
+        int pick = 0;
+        boolean pickOwn = false;
+        double pickDistance = Double.MAX_VALUE;
+        for (int i = 0; i < FRAME_MESHES.size(); i++) {
+            final boolean own = FRAME_CAMERA_IN.get(i);
+            if (pickOwn && !own) {
+                continue;
+            }
+            final ShipMesh m = FRAME_MESHES.get(i);
+            final double dx = m.centreX - cam.x;
+            final double dy = m.centreY - cam.y;
+            final double dz = m.centreZ - cam.z;
+            final double distance = dx * dx + dy * dy + dz * dz;
+            if ((own && !pickOwn) || distance < pickDistance) {
+                pick = i;
+                pickOwn = own;
+                pickDistance = distance;
+            }
+        }
+        return pick;
+    }
+
     /** No shaderpack: the per-pixel colour + depth restore described in the class comment. */
     private static void beginInner(final ClientLevel level) {
-        if (!prepareFrame(level)) {
+        if (!prepareFrame(level, false)) {
             return;
         }
         final GpuTextureView depth = liveDepth();
@@ -634,9 +862,18 @@ public final class ArmadaPocketOccluder {
         //    Cached on the live view, a FRONT/BACK texture recreated after a level change could inherit the id
         //    of the one just deleted and land every boundary draw in a stale framebuffer -- the occluder went
         //    quietly inert. SAVED colour lives and dies with FRONT and BACK.
-        drawBoundary(encoder, "armada_pocket_front", savedColorView, frontDepthView,
-            frameCameraInside ? 0.0 : 1.0, frontPipeline());
-        drawBoundary(encoder, "armada_pocket_back", savedColorView, backDepthView, 0.0, backPipeline());
+        //    A hull the camera stands in goes into neither: its span starts at the eye, so its farthest face
+        //    alone is kept, in OWN BACK. With the camera in no hull that pass only clears, and FRONT and BACK
+        //    hold every pocket.
+        //    Both far sides are drawn from the shell where the ship has one, FRONT from the pocket itself: a
+        //    wall that does not fill its cell (a slab floor, a trapdoor, the wheel) lets the surface stand in
+        //    that cell, a cell beyond the pocket's own far face.
+        drawBoundary(encoder, "armada_pocket_front", savedColorView, frontDepthView, 1.0, frontPipeline(),
+            HULLS_OTHER, false);
+        drawBoundary(encoder, "armada_pocket_back", savedColorView, backDepthView, 0.0, backPipeline(),
+            HULLS_OTHER, true);
+        drawBoundary(encoder, "armada_pocket_own_back", savedColorView, exitDepthView, 0.0, backPipeline(),
+            HULLS_CAMERA, true);
         frameActive = true;
         framesDrawn++;
     }
@@ -665,6 +902,7 @@ public final class ArmadaPocketOccluder {
             pass.bindTexture("CurrentDepth", currentDepthView, sampler);
             pass.bindTexture("FrontDepth", frontDepthView, sampler);
             pass.bindTexture("BackDepth", backDepthView, sampler);
+            pass.bindTexture("OwnBackDepth", exitDepthView, sampler);
             pass.setVertexBuffer(0, quadBuffer);
             pass.setIndexBuffer(quadIndices, quadIndexType);
             pass.drawIndexed(0, 0, 6, 1);
@@ -694,7 +932,7 @@ public final class ArmadaPocketOccluder {
      */
     private static void beginShaderInner(final ClientLevel level, final Object renderer, final Object matrices,
         final double x, final double y, final double z, final Object sampler) {
-        if (!prepareFrame(level)) {
+        if (!prepareFrame(level, false)) {
             return;
         }
         final GpuTextureView depth = liveDepth();
@@ -706,8 +944,9 @@ public final class ArmadaPocketOccluder {
 
         copyTexture(encoder, depth.texture(), savedDepth);
         drawBoundary(encoder, "armada_pocket_front", savedColorView, frontDepthView,
-            frameCameraInside ? 0.0 : 1.0, frontPipeline());
-        drawBoundary(encoder, "armada_pocket_exit", savedColorView, exitDepthView, 1.0, exitPipeline());
+            frameCameraInside ? 0.0 : 1.0, frontPipeline(), HULLS_ALL, false);
+        drawBoundary(encoder, "armada_pocket_exit", savedColorView, exitDepthView, 1.0, exitPipeline(),
+            HULLS_ALL, false);
 
         // Seed for the "beyond" draw.
         try (RenderPass pass = encoder.createRenderPass(() -> "armada_pocket_seed_a", savedColorView,
@@ -775,17 +1014,163 @@ public final class ArmadaPocketOccluder {
         framesRestored++;
     }
 
+    /**
+     * Under a shaderpack, the mask: nothing is drawn twice and no colour is touched. The pocket's span per pixel
+     * goes into FRONT and BACK as without a pack; then the live depth is pushed forward to the pocket's entry (0
+     * for the hull the camera stands in) on every pixel where a visible pocket has the opaque scene ending
+     * inside it or on its far side, or has the sea's surface crossing the pixel's ray inside it. The world's
+     * translucent layer then draws through the pack as usual and simply cannot land water there.
+     * {@link #endMaskInner} puts the real depth back before anything else reads it, so the pack composites a
+     * scene in which that water was never drawn.
+     *
+     * <p>The second case is what a hull of glass needs. A ship's glass is drawn after the world's water, so
+     * through it the opaque scene is the sea bed, far beyond the pocket, and the first case never holds; the
+     * same goes for an open hatch seen from below, or the holes of a trapdoor. The water cannot be read back
+     * under a pack, so where it will land is predicted from the water level beside the hull (see
+     * {@link #drawLevel}), allowing for the few centimetres a pack may lower the surface by. Waves a pack moves
+     * further than that are not covered, and on a pixel masked this way no translucent block of the world
+     * beyond the entry is drawn either.
+     *
+     * <p>Where the view runs on past the pocket and the surface does not cross the ray inside it, nothing is
+     * masked: the sea beyond has to draw, and one depth value cannot let it through while holding back water in
+     * the room.
+     *
+     * <p>"On its far side" is measured against the pocket grown by one cell (the shell mesh), not the pocket
+     * itself, as on the path without a pack. Any block is a wall to the fill, and a wall that is not a full cube
+     * -- a slab deck, a stair-built bilge, a chest, a trapdoor -- shows its surface somewhere inside its own
+     * cell, beyond the pocket's boundary face; against the exact boundary those pixels read as "the view runs
+     * on" and kept their water. FRONT stays exact: where the water may start again is the pocket's own near face.
+     */
+    private static void beginMaskInner(final ClientLevel level) {
+        if (!prepareFrame(level, true)) {
+            return;
+        }
+        final GpuTextureView depth = liveDepth();
+        final CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
+        final GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        final RenderSystem.AutoStorageIndexBuffer seq = RenderSystem.getSequentialBuffer(VertexFormat.Mode.QUADS);
+        final GpuBuffer quadIndices = seq.getBuffer(6);
+        final VertexFormat.IndexType quadIndexType = seq.type();
+
+        copyTexture(encoder, depth.texture(), savedDepth);
+        // The spans as for the restore (see beginInner): the hulls the camera is outside of into FRONT and BACK,
+        // the far side of the one it stands in into OWN BACK. Both far sides come from the shell meshes.
+        drawBoundary(encoder, "armada_pocket_front", savedColorView, frontDepthView, 1.0, frontPipeline(),
+            HULLS_OTHER, false);
+        drawBoundary(encoder, "armada_pocket_back", savedColorView, backDepthView, 0.0, backPipeline(),
+            HULLS_OTHER, true);
+        drawBoundary(encoder, "armada_pocket_own_back", savedColorView, exitDepthView, 0.0, backPipeline(),
+            HULLS_CAMERA, true);
+        // Where each ray leaves the sea's surface, into LEVEL. Like the three above it is a texture of ours:
+        // the live depth is only ever written by the full-screen pass below.
+        drawLevel(encoder);
+
+        // No clear: every pixel the shader does not write keeps the scene's own depth.
+        try (RenderPass pass = encoder.createRenderPass(() -> "armada_pocket_mask", savedColorView,
+            OptionalInt.empty(), depth, OptionalDouble.empty())) {
+            pass.setPipeline(maskPipeline());
+            pass.bindTexture("SavedDepth", savedDepthView, nearest);
+            pass.bindTexture("FrontDepth", frontDepthView, nearest);
+            pass.bindTexture("BackDepth", backDepthView, nearest);
+            pass.bindTexture("OwnBackDepth", exitDepthView, nearest);
+            pass.bindTexture("LevelDepth", afterADepthView, nearest);
+            pass.setVertexBuffer(0, quadBuffer);
+            pass.setIndexBuffer(quadIndices, quadIndexType);
+            pass.drawIndexed(0, 0, 6, 1);
+        }
+        frameMask = true;
+        frameActive = true;
+        framesMasked++;
+        if (frameLevelCount > 0) {
+            framesLevel++;
+        }
+    }
+
+    private static void endMaskInner() {
+        final GpuTextureView depth = liveDepth();
+        if (depth == null) {
+            return;
+        }
+        final CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
+        copyTexture(encoder, depth.texture(), currentDepth);
+        final GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        final RenderSystem.AutoStorageIndexBuffer seq = RenderSystem.getSequentialBuffer(VertexFormat.Mode.QUADS);
+        final GpuBuffer quadIndices = seq.getBuffer(6);
+        final VertexFormat.IndexType quadIndexType = seq.type();
+        // The mirror of the mask: the same tests on the same textures (LEVEL has not been written since), so
+        // exactly the pixels it pushed forward get the scene's depth back.
+        try (RenderPass pass = encoder.createRenderPass(() -> "armada_pocket_mask_restore", savedColorView,
+            OptionalInt.empty(), depth, OptionalDouble.empty())) {
+            pass.setPipeline(maskRestorePipeline());
+            pass.bindTexture("SavedDepth", savedDepthView, nearest);
+            pass.bindTexture("FrontDepth", frontDepthView, nearest);
+            pass.bindTexture("BackDepth", backDepthView, nearest);
+            pass.bindTexture("OwnBackDepth", exitDepthView, nearest);
+            pass.bindTexture("LevelDepth", afterADepthView, nearest);
+            pass.bindTexture("CurrentDepth", currentDepthView, nearest);
+            pass.setVertexBuffer(0, quadBuffer);
+            pass.setIndexBuffer(quadIndices, quadIndexType);
+            pass.drawIndexed(0, 0, 6, 1);
+        }
+        framesRestored++;
+    }
+
+    /** Which of the frame's hulls a boundary draw takes: all of them, those the camera stands in, or the rest. */
+    private static final int HULLS_ALL = 0;
+    private static final int HULLS_CAMERA = 1;
+    private static final int HULLS_OTHER = 2;
+
+    /**
+     * Clear {@code depth} to {@code clearDepth}, then draw into it the boundary of the frame's hulls that
+     * {@code hulls} names. The clear happens as the pass opens, so a pass that finds no hull to draw still leaves
+     * the texture cleared. {@code shell} draws each pocket grown by one cell where the ship has that mesh, and
+     * the pocket itself where it has not: every far side is drawn that way, every near side from the pocket.
+     */
     private static void drawBoundary(final CommandEncoder encoder, final String label, final GpuTextureView color,
-        final GpuTextureView depth, final double clearDepth, final RenderPipeline pipeline) {
+        final GpuTextureView depth, final double clearDepth, final RenderPipeline pipeline, final int hulls,
+        final boolean shell) {
         try (RenderPass pass = encoder.createRenderPass(() -> label, color, OptionalInt.empty(), depth,
             OptionalDouble.of(clearDepth))) {
             pass.setPipeline(pipeline);
             RenderSystem.bindDefaultUniforms(pass);
             for (int i = 0; i < FRAME_MESHES.size(); i++) {
+                if (hulls != HULLS_ALL && FRAME_CAMERA_IN.get(i) != (hulls == HULLS_CAMERA)) {
+                    continue;
+                }
+                final ShipMesh mesh = FRAME_MESHES.get(i);
+                final boolean grown = shell && mesh.shellVertexBuffer != null && mesh.shellIndexCount > 0;
                 pass.setUniform("DynamicTransforms", frameTransforms[i]);
-                pass.setVertexBuffer(0, FRAME_MESHES.get(i).vertexBuffer);
+                pass.setVertexBuffer(0, grown ? mesh.shellVertexBuffer : mesh.vertexBuffer);
                 pass.setIndexBuffer(frameIndexBuffer, frameIndexType);
-                pass.drawIndexed(0, 0, FRAME_MESHES.get(i).indexCount, 1);
+                pass.drawIndexed(0, 0, grown ? mesh.shellIndexCount : mesh.indexCount, 1);
+            }
+        }
+    }
+
+    /**
+     * LEVEL, for the mask alone: where each pixel's ray leaves the thin band the sea's surface lies in beside
+     * a hull at the surface. The band is a closed slab -- top, bottom and four sides -- from LEVEL_BAND under
+     * the water level up to it, over the pocket's world footprint and LEVEL_REACH around. It is drawn like
+     * BACK, with the same pipeline: GREATER into a texture cleared to near, so the farthest face on a pixel is
+     * kept and 0 means no slab is there. A ray that crosses the surface inside the hull leaves the slab through
+     * its top or bottom inside her; one that runs along inside the band leaves through a side beyond her, which
+     * the mask reads as outside the span. Two bare faces would not do: near the footprint's edge only one of
+     * them is on the pixel. Slabs at one height combine exactly, which is why a frame has one level.
+     *
+     * <p>The texture is AFTER_A's, which no pass of the mask's path uses otherwise. A frame without a slab
+     * still clears it, as the pass opens.
+     */
+    private static void drawLevel(final CommandEncoder encoder) {
+        try (RenderPass pass = encoder.createRenderPass(() -> "armada_pocket_level", savedColorView,
+            OptionalInt.empty(), afterADepthView, OptionalDouble.of(0.0))) {
+            pass.setPipeline(backPipeline());
+            RenderSystem.bindDefaultUniforms(pass);
+            final int first = FRAME_MESHES.size();
+            for (int i = 0; i < frameLevelCount; i++) {
+                pass.setUniform("DynamicTransforms", frameTransforms[first + i]);
+                pass.setVertexBuffer(0, levelCubeBuffer);
+                pass.setIndexBuffer(frameIndexBuffer, frameIndexType);
+                pass.drawIndexed(0, 0, LEVEL_CUBE_INDICES, 1);
             }
         }
     }
@@ -796,30 +1181,76 @@ public final class ArmadaPocketOccluder {
 
     /**
      * Does the water's surface pass through this pocket's world-space extent? The eight corners of the pocket's
-     * ship-space box give its world extent (conservative for a rolled hull); the surface height is read in the
-     * column under the pocket's centre. No water there at all -- a hull in the air, or on land -- answers no.
+     * ship-space box give its world extent (conservative for a rolled hull). A ship with a shell is tested
+     * with that box grown by one cell on every side first: the far side of her pocket lies a cell beyond it,
+     * and the surface standing in that cell (over a carpet, under a trapdoor) has to bring her into the frame.
+     *
+     * <p>The surface height is read in the column under the pocket's centre. Where that column holds no water
+     * in range (a reef or a pier post under her middle) the columns at the four quarter points of the pocket's
+     * world footprint are tried, low X low Z, high X low Z, low X high Z, high X high Z, and the first that
+     * finds water decides. No water in any of them -- a hull in the air, or on land -- answers no.
+     *
+     * <p>A yes leaves the level, the footprint and the centre of the pocket's box on the mesh for this frame.
      */
     private static boolean straddlesSurface(final ClientLevel level, final Matrix4dc shipToWorld,
         final ShipMesh mesh, final Vector3d scratch) {
+        final int grow = mesh.shellVertexBuffer != null && mesh.shellIndexCount > 0 ? 1 : 0;
         double minY = Double.MAX_VALUE;
         double maxY = -Double.MAX_VALUE;
+        double footMinX = Double.MAX_VALUE;
+        double footMaxX = -Double.MAX_VALUE;
+        double footMinZ = Double.MAX_VALUE;
+        double footMaxZ = -Double.MAX_VALUE;
         double sumX = 0.0;
+        double sumY = 0.0;
         double sumZ = 0.0;
         for (int corner = 0; corner < 8; corner++) {
+            final boolean highX = (corner & 1) != 0;
+            final boolean highY = (corner & 2) != 0;
+            final boolean highZ = (corner & 4) != 0;
+            // The pocket's own box: its footprint and its centre.
             shipToWorld.transformPosition(
-                (corner & 1) == 0 ? mesh.minX : mesh.maxX,
-                (corner & 2) == 0 ? mesh.minY : mesh.maxY,
-                (corner & 4) == 0 ? mesh.minZ : mesh.maxZ, scratch);
+                highX ? mesh.maxX : mesh.minX,
+                highY ? mesh.maxY : mesh.minY,
+                highZ ? mesh.maxZ : mesh.minZ, scratch);
+            footMinX = Math.min(footMinX, scratch.x);
+            footMaxX = Math.max(footMaxX, scratch.x);
+            footMinZ = Math.min(footMinZ, scratch.z);
+            footMaxZ = Math.max(footMaxZ, scratch.z);
+            sumX += scratch.x;
+            sumY += scratch.y;
+            sumZ += scratch.z;
+            // The box the surface is tested against: a cell larger where she has a shell.
+            if (grow != 0) {
+                shipToWorld.transformPosition(
+                    highX ? mesh.maxX + grow : mesh.minX - grow,
+                    highY ? mesh.maxY + grow : mesh.minY - grow,
+                    highZ ? mesh.maxZ + grow : mesh.minZ - grow, scratch);
+            }
             minY = Math.min(minY, scratch.y);
             maxY = Math.max(maxY, scratch.y);
-            sumX += scratch.x;
-            sumZ += scratch.z;
         }
-        final double surface = waterSurface(level, sumX / 8.0, sumZ / 8.0, maxY, minY);
+        double surface = waterSurface(level, sumX / 8.0, sumZ / 8.0, maxY, minY);
+        for (int quarter = 0; quarter < 4 && Double.isNaN(surface); quarter++) {
+            surface = waterSurface(level,
+                footMinX + (footMaxX - footMinX) * ((quarter & 1) == 0 ? 0.25 : 0.75),
+                footMinZ + (footMaxZ - footMinZ) * ((quarter & 2) == 0 ? 0.25 : 0.75), maxY, minY);
+        }
         if (Double.isNaN(surface)) {
             return false;
         }
-        return surface > minY - SURFACE_MARGIN && surface < maxY + SURFACE_MARGIN;
+        if (surface <= minY - SURFACE_MARGIN || surface >= maxY + SURFACE_MARGIN) {
+            return false;
+        }
+        mesh.surfaceY = surface;
+        mesh.footMinX = footMinX;
+        mesh.footMaxX = footMaxX;
+        mesh.footMinZ = footMinZ;
+        mesh.footMaxZ = footMaxZ;
+        mesh.centreX = sumX / 8.0;
+        mesh.centreY = sumY / 8.0;
+        mesh.centreZ = sumZ / 8.0;
+        return true;
     }
 
     /**
@@ -878,7 +1309,10 @@ public final class ArmadaPocketOccluder {
             ? RenderSystem.outputColorTextureOverride : target.getColorTextureView();
     }
 
-    /** Scratch textures sized and formatted like the live ones; rebuilt when either changes. */
+    /**
+     * Scratch textures sized and formatted like the live ones; rebuilt when either changes, and whenever the live
+     * depth texture is a different object than the one they were built against (see {@link #scratchLiveDepth}).
+     */
     private static boolean ensureScratch(final GpuTextureView depth, final GpuTextureView color) {
         final GpuTexture liveDepthTex = depth.texture();
         final GpuTexture liveColorTex = color.texture();
@@ -887,12 +1321,14 @@ public final class ArmadaPocketOccluder {
         if (w <= 0 || h <= 0 || liveColorTex.getWidth(0) != w || liveColorTex.getHeight(0) != h) {
             return false;
         }
-        if (savedDepth != null && savedDepth.getWidth(0) == w && savedDepth.getHeight(0) == h
+        if (savedDepth != null && scratchLiveDepth == liveDepthTex
+            && savedDepth.getWidth(0) == w && savedDepth.getHeight(0) == h
             && savedDepth.getFormat() == liveDepthTex.getFormat()
             && savedColor != null && savedColor.getFormat() == liveColorTex.getFormat()) {
             return true;
         }
         closeScratch();
+        scratchLiveDepth = liveDepthTex;
         final int usage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING
             | GpuTexture.USAGE_RENDER_ATTACHMENT;
         savedColor = RenderSystem.getDevice().createTexture(
@@ -943,6 +1379,24 @@ public final class ArmadaPocketOccluder {
         }
     }
 
+    /** The unit cube the surface slabs are stretched from: the six faces of one cell, as the boundary's quads. */
+    private static void ensureLevelCube() {
+        if (levelCubeBuffer != null) {
+            return;
+        }
+        final LongOpenHashSet cell = new LongOpenHashSet();
+        cell.add(BlockPos.asLong(0, 0, 0));
+        try (ByteBufferBuilder byteBuilder = new ByteBufferBuilder(512)) {
+            final BufferBuilder builder =
+                new BufferBuilder(byteBuilder, VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+            emitExteriorFaces(builder, cell, 0, 0, 0, 0, 0, 0);
+            try (MeshData data = builder.buildOrThrow()) {
+                levelCubeBuffer = RenderSystem.getDevice().createBuffer(
+                    () -> "armada_pocket_level_cube", GpuBuffer.USAGE_VERTEX, data.vertexBuffer());
+            }
+        }
+    }
+
     private static void closeScratch() {
         savedColorView = closeView(savedColorView);
         savedColor = closeTexture(savedColor);
@@ -958,6 +1412,7 @@ public final class ArmadaPocketOccluder {
         exitDepth = closeTexture(exitDepth);
         afterADepthView = closeView(afterADepthView);
         afterADepth = closeTexture(afterADepth);
+        scratchLiveDepth = null;
     }
 
     private static GpuTextureView closeView(final GpuTextureView view) {
@@ -986,8 +1441,9 @@ public final class ArmadaPocketOccluder {
         if (mesh.scan == null) {
             final var aabb = ship.getShipAABB();
             if (aabb == null) {
+                // No block box (yet: a ship just made has none on the client for a moment).
                 mesh.close();
-                mesh.nextScanMs = now + EMPTY_REBUILD_INTERVAL_MS;
+                mesh.nextScanMs = now + emptyRescanDelay(mesh, now, false);
                 return;
             }
             // Every shipyard chunk under the box should have arrived. On the client a chunk that has not reads
@@ -1017,12 +1473,22 @@ public final class ArmadaPocketOccluder {
         // Pass 1, a slice at a time: which voxels are sub air. Packed BlockPos longs: the set is what makes
         // "exterior" cheap in pass 2.
         final Scan s = mesh.scan;
-        final var subAir = EurekaBlocks.INSTANCE.getSUB_AIR().get();
         final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         for (int budget = SCAN_BUDGET; budget > 0 && !s.done(); budget--) {
             cursor.set(s.x, s.y, s.z);
-            if (level.getBlockState(cursor).getBlock() == subAir) {
-                s.voxels.add(BlockPos.asLong(s.x, s.y, s.z));
+            final BlockState state = level.getBlockState(cursor);
+            // Dry air that has been switched off (a hull going down) is no pocket, but it marks a ship worth
+            // reading again soon: the switch may come back on.
+            if (SubAir.isDryAir(state.getBlock())) {
+                s.dryAirSeen = true;
+            }
+            if (SubAir.isDry(state)) {
+                final long packed = BlockPos.asLong(s.x, s.y, s.z);
+                s.voxels.add(packed);
+                // A bijective mix, so swapping one cell for another always changes the sum.
+                final long mixed = HashCommon.murmurHash3(packed);
+                s.sigSum += mixed;
+                s.sigXor ^= mixed;
                 s.minX = Math.min(s.minX, s.x);
                 s.minY = Math.min(s.minY, s.y);
                 s.minZ = Math.min(s.minZ, s.z);
@@ -1054,11 +1520,27 @@ public final class ArmadaPocketOccluder {
         finish(ship, mesh, s, now);
     }
 
-    /** A finished read becomes the boundary mesh -- or nothing, for a ship without sub air. */
+    /**
+     * How long until a ship that just read as having no pocket is read again. A newly seen ship soon: the server
+     * lays her dry air a moment after she is made, and a read that came first would otherwise leave the sea in
+     * her hold until the slow cadence came round. After that, a ship carrying dry air that is switched off is
+     * read as often as one with a pocket (the switch may come back on), and one with none at all seldom.
+     */
+    private static long emptyRescanDelay(final ShipMesh mesh, final long now, final boolean dryAirSeen) {
+        if (now - mesh.firstSeenMs < NEW_SHIP_WINDOW_MS) {
+            return NEW_SHIP_RETRY_MS;
+        }
+        return dryAirSeen ? REBUILD_INTERVAL_MS : EMPTY_REBUILD_INTERVAL_MS;
+    }
+
+    /**
+     * A finished read becomes the boundary mesh and its shell -- or nothing, for a ship without sub air. A read
+     * that found the very pocket the meshes in use were built from leaves them alone.
+     */
     private static void finish(final LoadedShip ship, final ShipMesh mesh, final Scan s, final long now) {
-        mesh.close();
         if (s.voxels.isEmpty()) {
-            mesh.nextScanMs = now + EMPTY_REBUILD_INTERVAL_MS;
+            mesh.close();
+            mesh.nextScanMs = now + emptyRescanDelay(mesh, now, s.dryAirSeen);
             if (debug) {
                 LOGGER.info("Pocket occluder: ship {} scanned [{},{},{}]..[{},{},{}] and found no sub air",
                     ship.getId(), s.x0, s.y0, s.z0, s.x1, s.y1, s.z1);
@@ -1066,6 +1548,15 @@ public final class ArmadaPocketOccluder {
             return;
         }
         mesh.nextScanMs = now + REBUILD_INTERVAL_MS;
+        // The same dry cells as last time, by count, corner and signature: the boundary and the shell follow
+        // from the cells alone, so both are what a rebuild would make again. Most reads end here; a mesh that
+        // was closed for any reason has a count of 0 and never matches.
+        if (mesh.vertexBuffer != null && mesh.indexCount > 0 && mesh.voxels == s.voxels.size()
+            && mesh.sigSum == s.sigSum && mesh.sigXor == s.sigXor
+            && mesh.minX == s.minX && mesh.minY == s.minY && mesh.minZ == s.minZ) {
+            return;
+        }
+        mesh.close();
         mesh.minX = s.minX;
         mesh.minY = s.minY;
         mesh.minZ = s.minZ;
@@ -1098,8 +1589,68 @@ public final class ArmadaPocketOccluder {
                 mesh.indexCount = data.drawState().indexCount();
                 mesh.voxels = s.voxels.size();
                 mesh.faces = faces;
+                mesh.sigSum = s.sigSum;
+                mesh.sigXor = s.sigXor;
                 LOGGER.debug("Pocket occluder: ship {} has {} sub-air voxels, {} boundary faces",
                     ship.getId(), s.voxels.size(), faces);
+            }
+        }
+        // The shell goes with every boundary, with or without a shaderpack: the restore and the mask both take
+        // the pocket's far side from it.
+        if (mesh.vertexBuffer != null) {
+            buildShell(mesh, s);
+        }
+    }
+
+    /**
+     * The second mesh of a ship with a pocket: the boundary of the pocket grown by one cell in every direction,
+     * edge and corner neighbours included, in the pocket mesh's own local coordinates. "The far side of the
+     * pocket" is measured against it on every path, so the cell of a wall that does not fill it still lies on
+     * the near side of that far side from any angle (see {@link #beginInner} and {@link #beginMaskInner}). A
+     * pocket past either ceiling ({@link #SHELL_MAX_CELLS}, {@link #SHELL_MAX_FACES}) gets no shell.
+     */
+    private static void buildShell(final ShipMesh mesh, final Scan s) {
+        final LongOpenHashSet shell = new LongOpenHashSet(s.voxels);
+        // One axis at a time. Growing by a cell along X, then what that gave along Y, then along Z, reaches
+        // all 26 neighbours of every voxel while adding little more than the pocket's own surface.
+        for (int axis = 0; axis < 3; axis++) {
+            final int dx = axis == 0 ? 1 : 0;
+            final int dy = axis == 1 ? 1 : 0;
+            final int dz = axis == 2 ? 1 : 0;
+            for (final long packed : shell.toLongArray()) {
+                final int x = BlockPos.getX(packed);
+                final int y = BlockPos.getY(packed);
+                final int z = BlockPos.getZ(packed);
+                shell.add(BlockPos.asLong(x - dx, y - dy, z - dz));
+                shell.add(BlockPos.asLong(x + dx, y + dy, z + dz));
+            }
+            if (shell.size() > SHELL_MAX_CELLS) {
+                return; // this ship is then measured against her pocket itself
+            }
+        }
+        try (ByteBufferBuilder byteBuilder = new ByteBufferBuilder(4096)) {
+            final BufferBuilder builder =
+                new BufferBuilder(byteBuilder, VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+            int faces = 0;
+            final var it = shell.iterator();
+            while (it.hasNext()) {
+                final long packed = it.nextLong();
+                final int x = BlockPos.getX(packed);
+                final int y = BlockPos.getY(packed);
+                final int z = BlockPos.getZ(packed);
+                faces += emitExteriorFaces(builder, shell, x, y, z, x - s.minX, y - s.minY, z - s.minZ);
+                if (faces > SHELL_MAX_FACES) {
+                    return; // too scattered a pocket: no shell, as past the cell ceiling
+                }
+            }
+            final MeshData data = builder.build();
+            if (data == null) {
+                return;
+            }
+            try (data) {
+                mesh.shellVertexBuffer = RenderSystem.getDevice().createBuffer(
+                    () -> "armada_pocket_shell_verts", GpuBuffer.USAGE_VERTEX, data.vertexBuffer());
+                mesh.shellIndexCount = data.drawState().indexCount();
             }
         }
     }
@@ -1215,6 +1766,28 @@ public final class ArmadaPocketOccluder {
         return restoreBPipeline;
     }
 
+    // The mask writes a depth NEARER than the one in the buffer and its restore a FARTHER one, so LESS and
+    // GREATER pass exactly the pixels each shader writes while keeping depth writes on. Every sampler named
+    // here is bound by the pass that uses the pipeline: one left unbound would read whatever texture is on its
+    // unit.
+    private static RenderPipeline maskPipeline() {
+        if (maskPipeline == null) {
+            maskPipeline = buildDepthPassPipeline("armada/pocket_mask", "core/pocket_mask",
+                DepthTestFunction.LESS_DEPTH_TEST, "SavedDepth", "FrontDepth", "BackDepth", "OwnBackDepth",
+                "LevelDepth");
+        }
+        return maskPipeline;
+    }
+
+    private static RenderPipeline maskRestorePipeline() {
+        if (maskRestorePipeline == null) {
+            maskRestorePipeline = buildDepthPassPipeline("armada/pocket_mask_restore", "core/pocket_mask_restore",
+                DepthTestFunction.GREATER_DEPTH_TEST, "SavedDepth", "FrontDepth", "BackDepth", "OwnBackDepth",
+                "LevelDepth", "CurrentDepth");
+        }
+        return maskRestorePipeline;
+    }
+
     /**
      * Depth-only write of the boundary into a private depth texture. No culling, so both faces of the boundary
      * take part: with LESS the nearest one wins (FRONT), with GREATER the farthest (BACK). No bias -- these
@@ -1263,6 +1836,7 @@ public final class ArmadaPocketOccluder {
             .withSampler("CurrentDepth")
             .withSampler("FrontDepth")
             .withSampler("BackDepth")
+            .withSampler("OwnBackDepth")
             .withDepthTestFunction(DepthTestFunction.GREATER_DEPTH_TEST)
             .withCull(false)
             .withColorWrite(true)
@@ -1282,6 +1856,12 @@ public final class ArmadaPocketOccluder {
      */
     private static RenderPipeline buildDepthPassPipeline(final String location, final String fragmentShader,
         final String... samplers) {
+        return buildDepthPassPipeline(location, fragmentShader, DepthTestFunction.LESS_DEPTH_TEST, samplers);
+    }
+
+    /** As above with the depth test named: the mask's passes do not clear, so the test has to suit what they write. */
+    private static RenderPipeline buildDepthPassPipeline(final String location, final String fragmentShader,
+        final DepthTestFunction test, final String... samplers) {
         final RenderPipeline.Builder builder = RenderPipeline.builder()
             .withLocation(location)
             .withVertexShader(Identifier.fromNamespaceAndPath(EurekaMod.MOD_ID, "core/pocket_restore"))
@@ -1290,7 +1870,7 @@ public final class ArmadaPocketOccluder {
             builder.withSampler(sampler);
         }
         return builder
-            .withDepthTestFunction(DepthTestFunction.LESS_DEPTH_TEST)
+            .withDepthTestFunction(test)
             .withCull(false)
             .withColorWrite(false)
             .withDepthWrite(true)
@@ -1300,6 +1880,13 @@ public final class ArmadaPocketOccluder {
 
     // endregion
 
+    /** Client tick: once the world is gone, let go of its level and of every GL object built for it. */
+    public static void releaseIfWorldGone(final Minecraft mc) {
+        if (mc.level == null && lastLevel != null) {
+            clear();
+        }
+    }
+
     /** Drop every cached mesh and scratch texture (level change, or after a failure). */
     public static void clear() {
         for (final ShipMesh m : MESHES.values()) {
@@ -1307,15 +1894,23 @@ public final class ArmadaPocketOccluder {
         }
         MESHES.clear();
         FRAME_MESHES.clear();
+        FRAME_CAMERA_IN.clear();
+        frameLevelCount = 0;
         frameActive = false;
         frameShader = false;
+        frameMask = false;
         reentrant = false;
         beyondPass = false;
         lastActiveShips = 0;
+        lastLevelY = Double.NaN;
         closeScratch();
         if (quadBuffer != null) {
             quadBuffer.close();
             quadBuffer = null;
+        }
+        if (levelCubeBuffer != null) {
+            levelCubeBuffer.close();
+            levelCubeBuffer = null;
         }
         lastLevel = null;
     }

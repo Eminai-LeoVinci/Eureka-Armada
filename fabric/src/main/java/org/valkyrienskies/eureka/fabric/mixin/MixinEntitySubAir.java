@@ -57,6 +57,10 @@ public abstract class MixinEntitySubAir {
      * <p>Evaluated at BOTH the eye and the feet because they answer different questions -- the eye decides the
      * overlay and breathing, the feet decide footing -- and a hull is either dry or it isn't, so either being in
      * sub air is enough.
+     *
+     * <p>A body whose eye and feet are both in the cell of a fitting that stands in dry air (a ladder two cells
+     * tall, a doorway) is dry as well: neither point is in a dry air cell there, yet all of it is inside the
+     * hull. It takes both points, so a swimmer outside with one point in a cell of the hull's skin stays wet.
      */
     @Inject(method = "baseTick", at = @At("HEAD"))
     private void vs_eureka$updateSubAir(final CallbackInfo ci) {
@@ -73,7 +77,9 @@ public abstract class MixinEntitySubAir {
             return;
         }
         vs_eureka$inSubAir = SubAir.INSTANCE.isShielded(lvl, self.getX(), eyeY, self.getZ())
-            || SubAir.INSTANCE.isShielded(lvl, self.getX(), self.getY(), self.getZ());
+            || SubAir.INSTANCE.isShielded(lvl, self.getX(), self.getY(), self.getZ())
+            || (SubAir.isShieldedWide(lvl, self.getX(), eyeY, self.getZ())
+                && SubAir.isShieldedWide(lvl, self.getX(), self.getY(), self.getZ()));
     }
 
     /** No eye-in-water: kills the blue overlay, the oxygen meter and drowning damage. */

@@ -140,8 +140,17 @@ object CrewRegistrationsFabric {
         }
     }
 
-    /** Free [villager]'s berth and tell their captain, if they held one. */
-    private fun strikeOff(villager: Villager) {
+    /**
+     * Free [villager]'s berth and tell their captain, if they held one.
+     *
+     * Public for `MixinVillagerCrewDeath`, which strikes every DEATH through here at the head of `Villager.die`.
+     * That is ahead of both events above -- a zombie's kill converts its victim from inside `die`, and
+     * AFTER_DEATH comes later still -- so for a death they find the berth already gone and say nothing, and the
+     * captain hears it once. The only thing that still reaches here first is a conversion nobody died in:
+     * lightning.
+     */
+    @JvmStatic
+    fun strikeOff(villager: Villager) {
         val server = villager.level().server ?: return
         val ledger = CrewLedger.get(server)
         // Read the name BEFORE striking them out: the berth is what the name is filed against, and the message

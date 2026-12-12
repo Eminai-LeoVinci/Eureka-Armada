@@ -12,13 +12,17 @@ import net.minecraft.network.chat.Component
 import net.minecraft.util.FormattedCharSequence
 import org.lwjgl.glfw.GLFW
 import org.valkyrienskies.eureka.ship.SwayTuning
+import org.valkyrienskies.eureka.ship.SpeedTuning
 import org.valkyrienskies.eureka.ship.TurnTuning
+import org.valkyrienskies.eureka.ship.VerticalTuning
 import java.util.Locale
 
 /**
  * A handling pop-up: one set of a ship's own values, opened from the ▼ in front of a cruise checkbox. The Turn
  * row opens [TURN], the ship's turn handling (TurnTuning). The Boats tab's Sway row opens [SWAY], her sway
- * handling (SwayTuning).
+ * handling (SwayTuning). (speed) The Speed row, on every tab, opens [SPEED], her speed handling (SpeedTuning).
+ * (N36) The third row opens [CLIMB] on the Airships tab and [DIVE] on the Submarine tab: her climb and dive sets
+ * (VerticalTuning).
  *
  * A box per value, each showing the value the ship runs on. Grey is the default from the config, white is a value
  * the ship has of its own. Enter, Tab or clicking away sets a typed value; an emptied box goes back to the
@@ -390,7 +394,12 @@ class HandlingPopup(
                 Component.literal("%")
             ),
             tips = listOf(
-                Component.translatable("gui.vs_eureka.sway_popup.gate.tip"),
+                // (Q/E sway) Drop and Inventory by their bound names (Q and E by default) sway her at a helm too.
+                Component.translatable(
+                    "gui.vs_eureka.sway_popup.gate.tip",
+                    Component.keybind("key.drop"),
+                    Component.keybind("key.inventory")
+                ),
                 Component.translatable("gui.vs_eureka.sway_popup.top.tip"),
                 Component.translatable("gui.vs_eureka.sway_popup.turn_cut.tip"),
                 Component.translatable("gui.vs_eureka.sway_popup.speed_cut.tip")
@@ -406,6 +415,107 @@ class HandlingPopup(
                 }
             },
             noteLines = 3
+        )
+
+        /**
+         * (speed) The Speed row's pop-up, on every tab: the ship's own speed handling (SpeedTuning), six times in
+         * seconds, to the hundredth. Six rows and a two-line note end at panel y 176, inside the panel.
+         */
+        val SPEED = Spec(
+            title = Component.translatable("gui.vs_eureka.speed_popup.title"),
+            labels = listOf(
+                Component.translatable("gui.vs_eureka.speed_popup.hold"),
+                Component.translatable("gui.vs_eureka.speed_popup.ramp"),
+                Component.translatable("gui.vs_eureka.speed_popup.cutoff"),
+                Component.translatable("gui.vs_eureka.speed_popup.brake"),
+                Component.translatable("gui.vs_eureka.speed_popup.astern"),
+                Component.translatable("gui.vs_eureka.speed_popup.halt")
+            ),
+            units = List(SpeedTuning.FIELDS) { Component.literal("s") },
+            tips = listOf(
+                Component.translatable("gui.vs_eureka.speed_popup.hold.tip"),
+                Component.translatable("gui.vs_eureka.speed_popup.ramp.tip"),
+                Component.translatable("gui.vs_eureka.speed_popup.cutoff.tip"),
+                Component.translatable("gui.vs_eureka.speed_popup.brake.tip"),
+                Component.translatable("gui.vs_eureka.speed_popup.astern.tip"),
+                Component.translatable("gui.vs_eureka.speed_popup.halt.tip")
+            ),
+            defaultsTip = Component.translatable("gui.vs_eureka.speed_popup.defaults.tip"),
+            resetAll = SpeedTuning.RESET_ALL,
+            format = { _, value -> if (value < 0) "" else String.format(Locale.ROOT, "%.2f", value / 100.0) },
+            noteLines = 2
+        )
+
+        // (N36) Every Climb and Dive Handling tip ends by saying that an emptied box goes back to her default.
+        private val EMPTY_TIP = Component.translatable("gui.vs_eureka.vertical_popup.empty.tip")
+
+        private fun verticalTip(key: String): Component = Component.translatable(key).append(" ").append(EMPTY_TIP)
+
+        /**
+         * (N36) The Airships tab's Climb row's pop-up: the ship's own climb set (VerticalTuning), used whenever her
+         * balloons fly her. Two top rates in m/s and three times in seconds, to the hundredth like Speed Handling's.
+         * Five rows and a two-line note end at panel y 162, inside the panel.
+         */
+        val CLIMB = Spec(
+            title = Component.translatable("gui.vs_eureka.climb_popup.title"),
+            labels = listOf(
+                Component.translatable("gui.vs_eureka.climb_popup.top_up"),
+                Component.translatable("gui.vs_eureka.climb_popup.top_down"),
+                Component.translatable("gui.vs_eureka.climb_popup.ramp_up"),
+                Component.translatable("gui.vs_eureka.climb_popup.ramp_down"),
+                Component.translatable("gui.vs_eureka.climb_popup.stop")
+            ),
+            units = listOf(
+                Component.literal("m/s"),
+                Component.literal("m/s"),
+                Component.literal("s"),
+                Component.literal("s"),
+                Component.literal("s")
+            ),
+            tips = listOf(
+                verticalTip("gui.vs_eureka.climb_popup.top_up.tip"),
+                verticalTip("gui.vs_eureka.climb_popup.top_down.tip"),
+                verticalTip("gui.vs_eureka.climb_popup.ramp_up.tip"),
+                verticalTip("gui.vs_eureka.climb_popup.ramp_down.tip"),
+                verticalTip("gui.vs_eureka.climb_popup.stop.tip")
+            ),
+            defaultsTip = Component.translatable("gui.vs_eureka.climb_popup.defaults.tip"),
+            resetAll = VerticalTuning.RESET_ALL,
+            format = { _, value -> if (value < 0) "" else String.format(Locale.ROOT, "%.2f", value / 100.0) },
+            noteLines = 2
+        )
+
+        /**
+         * (N36) The Submarine tab's Dive row's pop-up: the ship's own dive set (VerticalTuning), used while her depth
+         * hold is on, whatever tab is shown. The same shape as [CLIMB].
+         */
+        val DIVE = Spec(
+            title = Component.translatable("gui.vs_eureka.dive_popup.title"),
+            labels = listOf(
+                Component.translatable("gui.vs_eureka.dive_popup.top_up"),
+                Component.translatable("gui.vs_eureka.dive_popup.top_down"),
+                Component.translatable("gui.vs_eureka.dive_popup.ramp_up"),
+                Component.translatable("gui.vs_eureka.dive_popup.ramp_down"),
+                Component.translatable("gui.vs_eureka.dive_popup.stop")
+            ),
+            units = listOf(
+                Component.literal("m/s"),
+                Component.literal("m/s"),
+                Component.literal("s"),
+                Component.literal("s"),
+                Component.literal("s")
+            ),
+            tips = listOf(
+                verticalTip("gui.vs_eureka.dive_popup.top_up.tip"),
+                verticalTip("gui.vs_eureka.dive_popup.top_down.tip"),
+                verticalTip("gui.vs_eureka.dive_popup.ramp_up.tip"),
+                verticalTip("gui.vs_eureka.dive_popup.ramp_down.tip"),
+                verticalTip("gui.vs_eureka.dive_popup.stop.tip")
+            ),
+            defaultsTip = Component.translatable("gui.vs_eureka.dive_popup.defaults.tip"),
+            resetAll = VerticalTuning.RESET_ALL,
+            format = { _, value -> if (value < 0) "" else String.format(Locale.ROOT, "%.2f", value / 100.0) },
+            noteLines = 2
         )
     }
 }

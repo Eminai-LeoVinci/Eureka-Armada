@@ -13,27 +13,23 @@ import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaMod
 import org.valkyrienskies.eureka.path.PathMessages
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
- * A small stack of path messages above the hotbar, a single-slot prompt line, and the hold ring at the
- * crosshair.
+ * A small stack of path messages above the hotbar, and a single-slot prompt line.
  *
  * The action bar this replaces holds one message and is overwritten by the next, so a burst of three arriving
  * on the same tick showed only the third -- for a few frames. Here they queue instead: newest at the bottom,
  * each holding for several seconds and fading out on its own clock.
  *
- * ## Three channels, because they behave differently
+ * ## Two channels, because they behave differently
  * [add] is for events -- things that happened once and are worth reading. They STACK.
  *
  * [prompt] is for "keep holding this key", which is re-sent every tick for as long as the key is down. Stacking
  * that would bury everything else under forty identical lines in two seconds, so it gets one slot that the
  * newest write replaces and that clears itself shortly after the writes stop.
  *
- * [setHoldProgress] is the ring that fills round the crosshair while SHIFT+R or SHIFT+P is held down. It is at
- * the crosshair rather than down with the text because it is not something to READ -- it answers "how much
- * longer" at a glance, without moving your eyes off what the ship is about to hit.
+ * (The hold ring that sat round the crosshair went with the last keys that were held rather than tapped, when
+ * the Routes wheel replaced SHIFT+P and SHIFT+R's hold in 0.1.3.)
  */
 @Environment(EnvType.CLIENT)
 object PathHud {
@@ -50,9 +46,12 @@ object PathHud {
     @Volatile
     private var promptUntilMs = 0L
 
-    /** How full the hold ring is, 0 to 1. Written each client tick by [PathKeybinds], read on the render thread. */
+    // (halt) The halt line: one slot, fed every tick while H is held at a helm (HelmKeys), and when it was last fed.
     @Volatile
-    private var holdProgress = 0.0f
+    private var haltText: Component? = null
+
+    @Volatile
+    private var haltFedMs = 0L
 
     /** Lines are dropped oldest-first past this, so a runaway sender can't fill the screen. */
     private const val MAX_ENTRIES = 6
@@ -68,17 +67,16 @@ object PathHud {
     /** Bottom of the stack, measured up from the bottom of the screen -- clear of the hotbar and action bar. */
     private const val BOTTOM_MARGIN = 84
 
-    /**
-     * Ring radius in GUI pixels. The crosshair is 15x15, so anything past 8 clears it; 9 leaves a hair of gap
-     * rather than appearing to be part of it.
-     */
-    private const val RING_RADIUS = 9.0
-
-    /** Enough dots that a 9-pixel radius reads as a line rather than as beads. */
-    private const val RING_SEGMENTS = 56
-
-    private const val RING_TRACK_ARGB = 0x3866CCFF
-    private const val RING_FILL_ARGB = 0xE066CCFF.toInt()
+    // (halt) The halt line: its scale against the lines above it, its light grey and how opaque it is (0xB4, about
+    // 70%), its backdrop's alpha (about 15%, the lines above have 38%), how long it holds after its last feed and how
+    // long it then takes to fade, and the room the lines above leave it while it shows.
+    private const val HALT_SCALE = 0.75f
+    private const val HALT_RGB = 0xD0D0D0
+    private const val HALT_TEXT_ALPHA = 0xB4
+    private const val HALT_BACKDROP_ALPHA = 0x26
+    private const val HALT_LINGER_MS = 250L
+    private const val HALT_FADE_MS = 400L
+    private const val HALT_ROOM = 10
 
     fun register() {
         HudElementRegistry.addLast(
@@ -118,32 +116,46 @@ object PathHud {
         promptUntilMs = System.currentTimeMillis() + PROMPT_LINGER_MS
     }
 
-    /** Set how full the hold ring is, 0 to 1. Called every client tick; 0 means "don't draw it". */
-    fun setHoldProgress(progress: Float) {
-        holdProgress = progress.coerceIn(0.0f, 1.0f)
+    /**
+     * (halt) Set (or refresh) the halt line, "Halting" or "Halted": call every tick while H is held at a helm. It
+     * holds HALT_LINGER_MS after the last call, then fades. Switched in Messages (helmHalt), like any topic.
+     */
+    fun halt(text: Component) {
+        if (!PathMessages.Topic.HELM_HALT.shown) return
+        haltText = text
+        haltFedMs = System.currentTimeMillis()
     }
 
     fun clear() {
         entries.clear()
         promptText = null
-        holdProgress = 0.0f
+        haltText = null
     }
 
     private fun render(graphics: GuiGraphics, @Suppress("UNUSED_PARAMETER") delta: DeltaTracker) {
         val mc = Minecraft.getInstance()
         if (mc.options.hideGui || mc.player == null) return
 
-        drawHoldRing(graphics, holdProgress)
-
         val now = System.currentTimeMillis()
         entries.removeAll { now - it.bornMs >= it.lifeMs }
 
         val prompt = promptText?.takeIf { now < promptUntilMs }
-        if (entries.isEmpty() && prompt == null) return
+        // (halt) The halt line, while it is fed and through its linger and fade after.
+        val haltAge = now - haltFedMs
+        val haltLine = haltText?.takeIf { haltAge < HALT_LINGER_MS + HALT_FADE_MS }
+        if (entries.isEmpty() && prompt == null && haltLine == null) return
 
         val font = mc.font
         val centreX = graphics.guiWidth() / 2
         var y = graphics.guiHeight() - BOTTOM_MARGIN
+
+        // (halt) At the very bottom of the group, small and faint, clear of the action bar and the item name; the lines
+        // above make room for it while it shows.
+        if (haltLine != null) {
+            val fading = (haltAge - HALT_LINGER_MS).coerceAtLeast(0L).toFloat() / HALT_FADE_MS
+            drawHalt(graphics, font, haltLine, centreX, y, (1.0f - fading).coerceIn(0.0f, 1.0f))
+            y -= HALT_ROOM
+        }
 
         // The prompt sits at the bottom of the group, closest to the crosshair, because it is the one line
         // that is asking the player to do something right now.
@@ -161,34 +173,6 @@ object PathHud {
             val alpha = if (remaining >= FADE_MS) 1.0f else (remaining.toFloat() / FADE_MS).coerceIn(0.0f, 1.0f)
             drawLine(graphics, font, entry.text, centreX, y, entry.argb, alpha)
             y -= LINE_HEIGHT
-        }
-    }
-
-    /**
-     * The hold ring: a dim circle of dots round the crosshair, brightening clockwise from twelve as the key is
-     * held, closed when the action fires.
-     *
-     * Drawn as single pixels rather than as an arc primitive because [GuiGraphics.fill] is the whole toolkit
-     * here -- no shader, no mesh, nothing to keep in sync with a resource pack, and at this radius a ring of
-     * 56 dots is indistinguishable from a stroked circle.
-     *
-     * The unfilled track is drawn too, not just the filled part. Without it there is no way to tell a hold
-     * that has barely started from one nearly done: a lone bright arc has no scale.
-     */
-    private fun drawHoldRing(graphics: GuiGraphics, progress: Float) {
-        if (progress <= 0.0f) return
-
-        val centreX = graphics.guiWidth() / 2
-        val centreY = graphics.guiHeight() / 2
-
-        for (i in 0 until RING_SEGMENTS) {
-            val fraction = i.toFloat() / RING_SEGMENTS
-            // From twelve o'clock, clockwise. Screen Y grows downward, so a plain sine sweeps that way already.
-            val angle = fraction * 2.0 * Math.PI - Math.PI / 2.0
-            val x = centreX + Math.round(cos(angle) * RING_RADIUS).toInt()
-            val y = centreY + Math.round(sin(angle) * RING_RADIUS).toInt()
-            val argb = if (fraction < progress) RING_FILL_ARGB else RING_TRACK_ARGB
-            graphics.fill(x, y, x + 1, y + 1, argb)
         }
     }
 
@@ -211,5 +195,31 @@ object PathHud {
 
         val textAlpha = (alpha * 255).toInt().coerceIn(0, 255)
         graphics.drawString(font, text, x, y, (argb and 0x00FFFFFF) or (textAlpha shl 24), true)
+    }
+
+    // (halt) The halt line, HALT_SCALE the size of the lines above, light grey and translucent over a faint backdrop,
+    // centred on [centreX] with its top at [y]. [fade] is 1 while it is fed and falls to 0 over its fade. The pose is a
+    // 2D Matrix3x2fStack in 1.21.11, so the coordinates are divided by the scale.
+    private fun drawHalt(
+        graphics: GuiGraphics,
+        font: net.minecraft.client.gui.Font,
+        text: Component,
+        centreX: Int,
+        y: Int,
+        fade: Float
+    ) {
+        val textAlpha = (HALT_TEXT_ALPHA * fade).toInt().coerceIn(0, 255)
+        // An alpha under 4 reads as opaque to the font, so a line all but faded out is simply not drawn.
+        if (textAlpha < 4) return
+        val pose = graphics.pose()
+        pose.pushMatrix()
+        pose.scale(HALT_SCALE, HALT_SCALE)
+        val width = font.width(text)
+        val x = Math.round(centreX / HALT_SCALE - width / 2.0f)
+        val sy = Math.round(y / HALT_SCALE)
+        val backdrop = (HALT_BACKDROP_ALPHA * fade).toInt().coerceIn(0, 255)
+        graphics.fill(x - 3, sy - 2, x + width + 3, sy + 9, backdrop shl 24)
+        graphics.drawString(font, text, x, sy, HALT_RGB or (textAlpha shl 24), false)
+        pose.popMatrix()
     }
 }

@@ -73,6 +73,9 @@ object ShipFoundering {
             // A hull that has gone ungoverned has no further use for a wheel. Before the wreck latch,
             // because breaking her helms is what hands a pirate to it.
             strikeIfUngoverned(level, ship, control)
+            // The strike can take her last wheel and, with it, a control nothing else holds (deleteIfEmpty).
+            // Nothing below may flood or latch through a control the ship no longer carries.
+            if (ship.getAttachment(EurekaShipControl::class.java) !== control) continue
 
             // Maintained before anything else looks at this hull, because it decides WHICH of the two
             // deaths she is dying -- and a ship shot down keeps her wheel, so the test below would
@@ -80,11 +83,46 @@ object ShipFoundering {
             val wrecked = updateWreck(level, ship, control)
 
             if (control.helms >= 1 && !wrecked) {
-                if (watches.remove(ship.id) != null) control.founderInWater = false
+                // Her water flag is cleared by her own physics on its first healthy tick, which cannot race a hold
+                // still running there (a raider below her line keeps her wheel for the second it takes to strike it).
+                watches.remove(ship.id)
                 graces.remove(ship.id)
+                // (hull air) A wheel answers again: the sea is shut out of her dry air, where it was. Not while she
+                // is still under her freefall line, though: with the wreck latch off her physics goes on sinking
+                // her there, wheel or no wheel, and she is put right on the pass that finds her mended (an armada
+                // child excepted: her lead carries her). A control that has not looked yet this session looks once
+                // whatever its flag says, since one made anew knows nothing of a flood an older one let in.
+                val child = ArmadaShipControl.get(ship)?.isChild == true
+                val falling = ShipIntegrity.freefall(control)
+                // A child under her line has no healthy tick to clear these, so one bound while she was going down
+                // kept her drain and was pressed down under her lead, wheel aboard.
+                if (child && falling) {
+                    control.founderInWater = false
+                    control.founderRamp = 0.0
+                }
+                if ((control.dryAirFlooded || !control.dryAirChecked) && (!falling || child)) {
+                    SubAir.setFlooded(level, ship, false)
+                    control.dryAirFlooded = false
+                    control.dryAirChecked = true
+                }
                 continue
             }
-            if (ArmadaShipControl.get(ship)?.isChild == true) continue
+            // Never probed, an armada child never carries the water flag: a saved one had her ramp drain her and
+            // press her down for good (12-08 review). Nor the drain it left, which her physics never undoes once the
+            // flag is down, so a child already pressed down stayed so; nor a hold, which cancelled her whole weight
+            // under her lead's float for as long as she stayed bound. A prize's hold is the pirate manager's to drop;
+            // her physics ignores it while she is bound, where it can tell (both 12-08 review).
+            if (ArmadaShipControl.get(ship)?.isChild == true) {
+                control.founderInWater = false
+                control.founderRamp = 0.0
+                if (!PirateStore.get(level).frozenShips.containsKey(ship.id)) control.founderHold = false
+                // (hull air) Carried by her lead she is not going down: the sea is shut out of her dry air again.
+                if (control.dryAirFlooded) {
+                    SubAir.setFlooded(level, ship, false)
+                    control.dryAirFlooded = false
+                }
+                continue
+            }
             if (ship.isStatic) {
                 watches.remove(ship.id)
                 continue
@@ -95,6 +133,11 @@ object ShipFoundering {
             if (PirateStore.get(level).frozenShips.containsKey(ship.id)) {
                 control.founderInWater = probeWater(level, ship)
                 watches.remove(ship.id)
+                // (hull air) A held prize is dry, whatever a pass before the hold began made of her.
+                if (control.dryAirFlooded) {
+                    SubAir.setFlooded(level, ship, false)
+                    control.dryAirFlooded = false
+                }
                 continue
             }
 
@@ -104,7 +147,10 @@ object ShipFoundering {
             val cfg = EurekaConfig.SERVER
             // Not for a wreck. The grace answers a wheel being taken from a sound ship; a hull shot to
             // pieces has already had her window, and it was the whole fight that got her here.
-            if (!wrecked && cfg.helmlessGraceEnabled) {
+            // Nor for a hull whose grace has run out: that is saved, so a restart cannot grant her a fresh one and
+            // refloat her from wherever she had got to, the seabed included (N27 critic), nor hang her in the air
+            // again. Not read off her ramp: a restart in the second before this pass first held her could start it.
+            if (!wrecked && cfg.helmlessGraceEnabled && !control.graceSpent) {
                 val now = level.gameTime
                 val deadline = graces.getOrPut(ship.id) {
                     if (cfg.helmlessGraceSeconds <= 0.0) Long.MAX_VALUE
@@ -114,10 +160,25 @@ object ShipFoundering {
                     control.founderHold = true
                     control.founderInWater = probeWater(level, ship)
                     watches.remove(ship.id)
+                    // (hull air) So is a hull in her grace: a wheel set and lost again inside one pass begins a new
+                    // grace without the pass above ever having seen her answer it.
+                    if (control.dryAirFlooded) {
+                        SubAir.setFlooded(level, ship, false)
+                        control.dryAirFlooded = false
+                    }
                     continue
                 }
+                control.graceSpent = true
             }
             control.founderHold = false
+
+            // (hull air) She is going down now, her grace run out or shot to a wreck: the sea is let into her dry
+            // air, so the water takes hold of whoever is aboard and shows in her rooms. The blocks keep their
+            // places for the wheel that might still save her.
+            if (!control.dryAirFlooded) {
+                SubAir.setFlooded(level, ship, true)
+                control.dryAirFlooded = true
+            }
 
             control.founderInWater = probeWater(level, ship)
 
@@ -200,8 +261,7 @@ object ShipFoundering {
         }
 
         EntityShipCollisionUtils.markWorldFreeze(level, holdAABB, 2_000_000_000L)
-        // Sub air is air to VS2 and would be left behind in the shipyard as a ghost pocket; clear it first.
-        (ship as? LoadedServerShip)?.let { SubAir.clear(level, it) }
+        // Her sub air is cleared by unfillShip itself, once it is certain to go ahead.
         if (!ShipAssembler.unfillShip(
                 level, ship, anchor,
                 BlockPos.containing(inWorld.x, inWorld.y, inWorld.z),
@@ -397,6 +457,18 @@ object ShipFoundering {
             if (!level.isLoaded(at)) continue
             if (level.getFluidState(at).`is`(FluidTags.WATER)) return true
         }
+        // Her keel layer too, across her footprint (N27 critic): a buoyant hull draws about a block, so in shallow
+        // water the centre-line probes above read air and seabed, and a held prize read as airborne -- she hovered
+        // through her hold and never foundered after it.
+        val box = ship.worldAABB
+        val keelY = box.minY() + 0.2
+        for ((fx, fz) in KEEL_PROBES) {
+            val at = BlockPos.containing(
+                box.minX() + (box.maxX() - box.minX()) * fx, keelY, box.minZ() + (box.maxZ() - box.minZ()) * fz
+            )
+            if (!level.isLoaded(at)) continue
+            if (level.getFluidState(at).`is`(FluidTags.WATER)) return true
+        }
         return false
     }
 
@@ -413,4 +485,7 @@ object ShipFoundering {
 
     /** A hull moving less than this per second is resting on something. */
     private const val SETTLE_EPSILON = 0.15
+
+    /** Where [probeWater] samples her keel layer: her footprint's middle and four points toward its corners. */
+    private val KEEL_PROBES = listOf(0.5 to 0.5, 0.25 to 0.25, 0.75 to 0.25, 0.25 to 0.75, 0.75 to 0.75)
 }

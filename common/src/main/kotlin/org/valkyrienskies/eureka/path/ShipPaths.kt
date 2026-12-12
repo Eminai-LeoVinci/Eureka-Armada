@@ -44,6 +44,9 @@ object ShipPaths {
     /** Consecutive server ticks each replaying ship has been too far off its line to be merely lagging. */
     private val blockedTicks = ConcurrentHashMap<Long, Int>()
 
+    /** Ticks a Follow Route ship has been more than the engage range off its line, by ship id. See [checkDerailed]. */
+    private val derailTicks = ConcurrentHashMap<Long, Int>()
+
     // region tick
 
     /**
@@ -84,6 +87,7 @@ object ShipPaths {
                 // not stopped following, it has stopped existing for now, and [restoreBindings] re-arms it from
                 // the binding the moment it comes back. This is the same path a world reload takes.
                 followers.remove(shipId)
+                derailTicks.remove(shipId)
                 KeelAnchor.forget(shipId)
                 continue
             }
@@ -160,7 +164,7 @@ object ShipPaths {
                 if (track.dwellCount == 0) ""
                 else ", ${track.dwellCount} stop(s) totalling ${formatDuration(track.lapSeconds - track.movingSeconds)}"
             " -- ${formatDuration(track.movingSeconds)} flying$stops"
-        } ?: " -- no timing recorded, so SHIFT+P only"
+        } ?: " -- no timing recorded, so Follow Route only"
         tell(
             level, recorder.playerId,
             "Route '${path.name}' saved: ${path.length.toInt()} blocks, " +
@@ -201,6 +205,7 @@ object ShipPaths {
         }
 
         if (checkBlocked(level, ship, control, follower)) return
+        if (checkDerailed(level, ship, follower)) return
 
         // Mirror the follower's progress onto the saved binding, the same way physTick mirrors the live cruise
         // course onto its flat persisted fields. A handful of field stores a tick, and it is what lets a reload
@@ -267,6 +272,13 @@ object ShipPaths {
             blockedTicks.remove(ship.id)
             return false
         }
+        // (N16) A replay waits at anchor (PathFollower), and the servo's error and stall are left as they read when she
+        // anchored (physTick returns before the servo runs): not a blockage, and the count starts afresh once she
+        // weighs anchor. Unguarded, an anchor dropped against an obstruction or in the join ease released the route.
+        if (control.atAnchor) {
+            blockedTicks.remove(ship.id)
+            return false
+        }
 
         val cfg = EurekaConfig.SERVER
         val error = control.pathServoError
@@ -298,6 +310,40 @@ object ShipPaths {
     }
 
     /**
+     * Follow Route lets go once the ship has been more than the engage range off its line for a second (the
+     * user's design, 12-07). The pilot may steer off it freely and pure pursuit pulls them back, but a ship
+     * driven away from the line on purpose is no longer following it. The same distance the route snaps on from,
+     * so the rule reads the same both ways; the second of grace keeps a hull that engaged right at the edge from
+     * being dropped on its first wobble. Playback is held to its line by [checkBlocked] instead.
+     *
+     * Returns true if the ship was released.
+     */
+    private fun checkDerailed(level: ServerLevel, ship: LoadedServerShip, follower: PathFollower): Boolean {
+        if (follower.mode.isReplay) {
+            derailTicks.remove(ship.id)
+            return false
+        }
+        val range = EurekaConfig.SERVER.pathEngageRange
+        if (follower.trackingError <= range) {
+            derailTicks.remove(ship.id)
+            return false
+        }
+        val ticks = (derailTicks[ship.id] ?: 0) + 1
+        if (ticks < DERAIL_TICKS) {
+            derailTicks[ship.id] = ticks
+            return false
+        }
+        derailTicks.remove(ship.id)
+        release(ship, stopShip = false)
+        tell(
+            level, follower.playerId,
+            "More than ${range.toInt()}m off '${follower.path.name}' -- no longer following it.",
+            PathMessages.Kind.WARN, PathMessages.Topic.ROUTES_REPLAY
+        )
+        return true
+    }
+
+    /**
      * Hand the ship back to the pilot when they hold a turn or an elevation input, and report having done so.
      *
      * The same hold gesture the hotkeys use, for the same reason: a brief input is how you nudge a following ship
@@ -308,6 +354,10 @@ object ShipPaths {
      * driving or stopping while bound to a line is ordinary use rather than a takeover -- but a replay DOES
      * own the throttle, and there the same input is a pilot taking it back.
      *
+     * Playback only, since 12-07. Follow Route never hands the wheel back on a held key: the pilot steers off it
+     * freely while the key is down, pure pursuit pulls the ship back when it is let go, and only drifting more
+     * than the engage range off the line ends it ([checkDerailed]).
+     *
      * Returns true if the ship was released, in which case the caller must not steer it this tick.
      */
     private fun checkManualTakeover(
@@ -316,6 +366,7 @@ object ShipPaths {
         control: EurekaShipControl,
         follower: PathFollower
     ): Boolean {
+        if (!follower.mode.isReplay) return false
         val hold = EurekaConfig.SERVER.pathManualCancelHold
         if (hold <= 0.0) return false
 
@@ -324,7 +375,10 @@ object ShipPaths {
         val turning = abs(control.turnHold)
         val climbing = abs(control.vertHold)
         val driving = if (follower.mode.isReplay) abs(control.fwdHold) else 0.0
-        val held = max(max(turning, climbing), driving)
+        // (N03)(halt) The arrows and H take the wheel back too, after the same hold: then she sways, or halts.
+        val swaying = abs(control.swayHold)
+        val halting = control.haltHold
+        val held = max(max(max(turning, climbing), driving), max(swaying, halting))
         if (held <= 0.0) return false
 
         if (held >= hold) {
@@ -343,6 +397,8 @@ object ShipPaths {
             val what = when (held) {
                 driving -> "driving"
                 turning -> "turning"
+                halting -> "halting"
+                swaying -> "swaying"
                 else -> "climbing"
             }
             tell(
@@ -503,6 +559,7 @@ object ShipPaths {
         // never following must not lose its throttle just because something asked whether it was.
         if (follower != null) ship.getAttachment(EurekaShipControl::class.java)?.pathRelease(stopShip)
         blockedTicks.remove(ship.id)
+        derailTicks.remove(ship.id)
         PathBinding.clear(ship)
         return follower
     }
@@ -524,6 +581,7 @@ object ShipPaths {
         recorders.clear()
         followers.clear()
         blockedTicks.clear()
+        derailTicks.clear()
         KeelAnchor.clear()
     }
 
@@ -531,14 +589,14 @@ object ShipPaths {
 
     // region player actions
 
-    /** SHIFT+R, tapped. Begin recording the ship the player is aboard. */
+    /** Record Route on the Routes wheel, or CTRL+SHIFT+R. Begin recording the ship the player is aboard. */
     fun startRecording(level: ServerLevel, player: ServerPlayer) {
         val ship = resolveShip(level, player) ?: return fail(player, "Stand on a ship to record a route.")
 
         if (recorders.containsKey(ship.id)) return fail(player, "This ship is already recording a route.")
         // A paused ship counts: it still owns the wheel and still holds a binding.
         if (followers.containsKey(ship.id)) {
-            return fail(player, "This ship is on a route -- hold SHIFT+P to release it first.")
+            return fail(player, "This ship is on a route -- Stop Route on the SHIFT+R wheel to release it first.")
         }
         if (ShipFollows.isFollowing(ship.id)) {
             return fail(player, "This ship is following another -- break that off first.")
@@ -554,12 +612,12 @@ object ShipPaths {
         ok(
             player,
             "Recording. Fly the route and come back here to close the loop " +
-                "(hold SHIFT+R to discard).",
+                "(Cancel Route on the SHIFT+R wheel, or CTRL+SHIFT+R, to discard).",
             PathMessages.Topic.ROUTES_RECORDING
         )
     }
 
-    /** SHIFT+R held for two seconds. Throw away the in-progress recording. */
+    /** Cancel Route on the Routes wheel, or CTRL+SHIFT+R while recording. Throw away the recording in progress. */
     fun cancelRecording(level: ServerLevel, player: ServerPlayer) {
         val ship = resolveShip(level, player) ?: return fail(player, "Stand on a ship to cancel its recording.")
         val recorder = recorders.remove(ship.id) ?: return fail(player, "This ship isn't recording a route.")
@@ -567,18 +625,18 @@ object ShipPaths {
     }
 
     /**
-     * SHIFT+P or CTRL+SHIFT+P, tapped. One key for start, pause, resume and switching between the two modes.
+     * Follow Route or Playback Route, picked on the Routes wheel: one pick for start, pause, resume and switching.
      *
      * Which of those is meant is decided HERE rather than on the client, because the client knows only which
      * route a ship is bound to -- not whether it is paused, and not which mode it is in. A toggle that guessed
-     * wrong would put a ship under way when the player meant to hold it. Releasing the route outright is the
-     * 2-second hold on the same key, which arrives as [stop].
+     * wrong would put a ship under way when the player meant to hold it. Releasing the route outright is Stop
+     * Route, which arrives as [stop].
      *
      * [requested] is what the modifier picked. On a ship that is already bound it means "be in this mode",
      * which is a different question from pause/resume -- so a press that names the mode the ship is NOT in
      * switches it, and a press that names the mode it IS in is the pause toggle.
      */
-    fun playOrPause(level: ServerLevel, player: ServerPlayer, requested: PathMode) {
+    fun playOrPause(level: ServerLevel, player: ServerPlayer, requested: PathMode, preferred: Long = 0L) {
         val cfg = EurekaConfig.SERVER
         val ship = resolveShip(level, player) ?: return fail(player, "Stand on a ship to fly a route.")
 
@@ -603,7 +661,16 @@ object ShipPaths {
         val store = PathStore.get(level)
         if (store.isEmpty) return fail(player, "No routes recorded in this dimension yet.")
 
-        val (path, distance) = store.nearest(keel, cfg.pathEngageRange) ?: run {
+        // The route picked in the Routes List, while it exists; otherwise the nearest, as it always was.
+        val chosen = if (preferred != 0L) store.byId(preferred) else null
+        val (path, distance) = chosen?.let { route ->
+            val gap = distanceTo(route, keel)
+            if (gap > cfg.pathEngageRange) {
+                val range = cfg.pathEngageRange.toInt()
+                return fail(player, "'${route.name}' is ${gap.toInt()}m away -- move within ${range}m.")
+            }
+            route to gap
+        } ?: store.nearest(keel, cfg.pathEngageRange) ?: run {
             val nearest = store.nearestAny(keel)
             return fail(
                 player,
@@ -619,7 +686,7 @@ object ShipPaths {
             return fail(
                 player,
                 "'${path.name}' was recorded without timing -- record it again to replay it, " +
-                    "or SHIFT+P to fly the line."
+                    "or Follow Route to fly the line."
             )
         }
 
@@ -627,10 +694,10 @@ object ShipPaths {
             return fail(player, "This ship needs a helm before it can follow a route.")
         }
 
-        // The gap between the ship and the line right now. In GEOMETRY mode it becomes a fixed displacement
-        // applied to the whole route; in REPLAY it is eased away to nothing over the first few seconds, since
-        // a replay's whole point is to fly the line the recording actually flew. Measured from the keel, the
-        // same point the route was recorded from.
+        // The gap between the ship and the line right now. Neither mode holds it: REPLAY eases it away over the
+        // first few seconds, since a replay's whole point is to fly the line the recording flew, and Follow Route
+        // flies the line itself since 12-07, pure pursuit pulling the ship onto it (PathFollower.tickGeometry).
+        // Measured from the keel, the same point the route was recorded from.
         val startArc = path.nearestArcLength(keel, -1.0)
         val onPath = path.sampleAt(startArc, Vector3d())
         val offset = Vector3d(keel).sub(onPath)
@@ -645,7 +712,7 @@ object ShipPaths {
         val approach = when {
             distance < ON_LINE_TOLERANCE -> ""
             requested.isReplay -> ", easing ${distance.toInt()}m onto the line"
-            else -> ", holding a ${distance.toInt()}m offset from the line"
+            else -> ", steering ${distance.toInt()}m onto the line"
         }
         ok(player, "Following '${path.name}' (${requested.label})$approach.", PathMessages.Topic.ROUTES_REPLAY)
 
@@ -659,7 +726,7 @@ object ShipPaths {
         ) {
             tell(
                 level, player.uuid,
-                "Bound and stopped -- steer with the throttle, set a cruise speed, or CTRL+SHIFT+P to " +
+                "Bound and stopped -- steer with the throttle, set a cruise speed, or pick Playback Route to " +
                     "replay the recording.",
                 PathMessages.Kind.WARN, PathMessages.Topic.ROUTES_REPLAY
             )
@@ -697,7 +764,7 @@ object ShipPaths {
         PathBinding.get(ship)?.mode = requested.ordinal
 
         val note = when {
-            follower.paused -> " -- still paused, SHIFT+P to carry on"
+            follower.paused -> " -- still paused, pick it again on the wheel to carry on"
             wasHolding && !requested.isReplay -> " -- the ship is yours to drive from here"
             else -> ""
         }
@@ -744,7 +811,62 @@ object ShipPaths {
         ok(player, "Following '${follower.path.name}' again.", PathMessages.Topic.ROUTES_REPLAY)
     }
 
-    /** SHIFT+P held for two seconds. Stop following, forget the binding, and bring the ship to rest. */
+    /** CTRL+SHIFT+R: start recording the ship the player is aboard, or throw away the recording it is making. */
+    fun toggleRecording(level: ServerLevel, player: ServerPlayer) {
+        val ship = resolveShip(level, player) ?: return fail(player, "Stand on a ship to record a route.")
+        if (recorders.containsKey(ship.id)) cancelRecording(level, player) else startRecording(level, player)
+    }
+
+    /** What the Routes wheel shows: the route it would act on, and the state of the ship the player is aboard. */
+    class WheelView(val aboard: Boolean, val recording: Boolean, val mode: PathMode?, val route: ShipPath?)
+
+    /**
+     * The wheel's view for [player]. The route is the one their ship is already flying, else the one picked in the
+     * Routes List ([preferred]) while it exists, else the nearest within the engage range -- so the wheel names
+     * the route its Playback and Follow would take, the way the Follow wheel names the ship it would follow.
+     */
+    fun wheelView(level: ServerLevel, player: ServerPlayer, preferred: Long): WheelView {
+        val ship = resolveShip(level, player) ?: return WheelView(false, false, null, null)
+        val follower = followers[ship.id]
+        val store = PathStore.get(level)
+        val route = follower?.path
+            ?: (if (preferred != 0L) store.byId(preferred) else null)
+            ?: KeelAnchor.world(level, ship, Vector3d())
+                ?.let { store.nearest(it, EurekaConfig.SERVER.pathEngageRange)?.first }
+        return WheelView(true, recorders.containsKey(ship.id), follower?.mode, route)
+    }
+
+    /** The Routes List's rename. Anyone may, as the command allows. */
+    fun renameRoute(level: ServerLevel, player: ServerPlayer, id: Long, name: String) {
+        val clean = name.trim().take(MAX_ROUTE_NAME)
+        if (clean.isEmpty()) return fail(player, "A route needs a name.")
+        val store = PathStore.get(level)
+        val path = store.byId(id) ?: return fail(player, "That route no longer exists.")
+        if (clean == path.name) return
+        store.rename(id, clean)
+        ok(player, "Renamed '${path.name}' to '$clean'.", PathMessages.Topic.ROUTES_RECORDING)
+    }
+
+    /** The Routes List's delete. Ships flying it are released first, exactly as the command does. */
+    fun deleteRoute(level: ServerLevel, player: ServerPlayer, id: Long) {
+        val store = PathStore.get(level)
+        val path = store.byId(id) ?: return fail(player, "That route no longer exists.")
+        val world = level.shipObjectWorld
+        var stopped = 0
+        for (follower in followersIn(level)) {
+            if (follower.path.id != id) continue
+            world.loadedShips.getById(follower.shipId)?.let { if (stopShip(it)) stopped++ }
+        }
+        store.remove(id)
+        val note = if (stopped > 0) " ($stopped ship(s) stopped)" else ""
+        ok(player, "Deleted route '${path.name}'$note.", PathMessages.Topic.ROUTES_RECORDING)
+    }
+
+    /** How far [path] passes from [keel]: the gap to its nearest point. */
+    private fun distanceTo(path: ShipPath, keel: Vector3d): Double =
+        path.sampleAt(path.nearestArcLength(keel, -1.0), Vector3d()).distance(keel)
+
+    /** Stop Route on the Routes wheel. Stop following, forget the binding, and bring the ship to rest. */
     fun stop(level: ServerLevel, player: ServerPlayer) {
         val ship = resolveShip(level, player) ?: return fail(player, "Stand on a ship to stop it.")
         val follower = release(ship, stopShip = true) ?: return fail(player, "This ship isn't following a route.")
@@ -827,6 +949,12 @@ object ShipPaths {
 
     /** How far off the line still counts as "on it" for the engage message. */
     private const val ON_LINE_TOLERANCE = 3.0
+
+    /** A second off the line, past the engage range, before Follow Route lets go ([checkDerailed]). */
+    private const val DERAIL_TICKS = 20
+
+    /** Longest route name the Routes List's rename will store. */
+    const val MAX_ROUTE_NAME = 48
 
     /** Fraction of the cancel hold at which the "keep holding" prompt appears. */
     private const val PROMPT_AT = 0.25

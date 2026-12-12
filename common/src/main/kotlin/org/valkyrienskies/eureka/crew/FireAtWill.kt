@@ -53,7 +53,10 @@ object FireAtWill {
         for (ship in level.shipObjectWorld.loadedShips) {
             if (ship.chunkClaimDimension != level.dimensionId) continue
             val control = ship.getAttachment(EurekaShipControl::class.java) ?: continue
-            if (!control.fireAtWill) continue
+            if (!control.fireAtWill) {
+                said.remove(ship.id)
+                continue
+            }
             serve(level, ship, control, now, stations)
         }
     }
@@ -91,7 +94,10 @@ object FireAtWill {
         if (now >= control.fireAtWillNextScanAt) {
             control.fireAtWillNextScanAt = now + SCAN_INTERVAL
             control.fireAtWillTarget = pickTarget(level, ship)
+            announceTarget(level, ship, control.fireAtWillTarget)
         }
+        // The captain is holding G: keep the target, hold the shot.
+        if (now < control.holdFireUntil) return
         if (control.fireAtWillTarget == 0L) return
         if (now < control.fireAtWillNextShotAt) return
 
@@ -108,6 +114,7 @@ object FireAtWill {
         val guns: List<CannonBlockEntity> =
             if (labeled.isEmpty()) ShipGuns.aboard(level, ship) else labeled.map { it.gun }
 
+        var cannotBear = false
         for (gun in guns) {
             if (!gun.readyBy(now)) continue
             val berth = stations.value[gun.blockPos.asLong()] ?: continue
@@ -123,6 +130,19 @@ object FireAtWill {
             if (refusal == null) {
                 control.fireAtWillNextShotAt = now + cfg.fireAtWillStaggerTicks.toLong().coerceAtLeast(1L)
                 return
+            }
+            if (refusal.string == AutoGunnery.CANNOT_BEAR) cannotBear = true
+        }
+        // A manned, loaded gun was ready and none could lay on her: the hull is pointing the wrong way. Said now
+        // and then, not every retry, so the captain hears it while they are still turning.
+        if (cannotBear) {
+            val note = said.getOrPut(ship.id) { Said() }
+            if (now - note.cannotBearAt >= CANNOT_BEAR_REPEAT_TICKS) {
+                note.cannotBearAt = now
+                ShipCrew.tell(
+                    level, ship, "No gun bears on '${ShipCrew.name(target)}' -- bring her broadside round.",
+                    PathMessages.Kind.WARN, PathMessages.Topic.GUNNERY_FIRE_AT_WILL
+                )
             }
         }
         // Nothing could bear this tick. The hull is still turning, or the guns are dry -- either way the
@@ -161,6 +181,38 @@ object FireAtWill {
         }
         return best
     }
+
+    /**
+     * Tell everyone aboard when the target changes (D19): a raider taken under fire, or none left in range. Said on
+     * a change only, so the twice-a-second scan doesn't repeat it, and once at the order's first scan, which is
+     * the line a captain needs when nothing is in range and the guns otherwise sit there saying nothing.
+     */
+    private fun announceTarget(level: ServerLevel, ship: LoadedServerShip, target: Long) {
+        val note = said.getOrPut(ship.id) { Said() }
+        if (note.target == target) return
+        note.target = target
+        val raider = if (target == 0L) null else level.shipObjectWorld.loadedShips.getById(target)
+        if (raider == null) {
+            val range = EurekaConfig.SERVER.fireAtWillEngageRange.toInt()
+            ShipCrew.tell(
+                level, ship, "No raider within $range blocks -- the guns wait.",
+                PathMessages.Kind.GOOD, PathMessages.Topic.GUNNERY_FIRE_AT_WILL
+            )
+        } else {
+            ShipCrew.tell(
+                level, ship, "Engaging '${ShipCrew.name(raider)}'.",
+                PathMessages.Kind.WARN, PathMessages.Topic.GUNNERY_FIRE_AT_WILL
+            )
+        }
+    }
+
+    /** What everyone aboard was last told about one ship's Fire at Will. Dropped when the order lapses. */
+    private class Said(var target: Long = -1L, var cannotBearAt: Long = Long.MIN_VALUE / 2)
+
+    private val said = HashMap<Long, Said>()
+
+    /** "No gun bears" at most this often per ship: every five seconds while the hull is still coming round. */
+    private const val CANNOT_BEAR_REPEAT_TICKS = 100L
 
     /** Twice a second, like the pirates' own scan: targets change at ship speed, not tick speed. */
     private const val SCAN_INTERVAL = 10L

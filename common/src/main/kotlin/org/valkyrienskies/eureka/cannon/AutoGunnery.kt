@@ -165,6 +165,9 @@ object AutoGunnery {
      * same arc -- reads the measure off the breech. The AI setting the measure it solved with is the same
      * gesture as a player choosing it at the breech, just made per shot.
      */
+    /** The refusal [fireAt] gives when no charge and elevation can put the ball on target from this gun. */
+    const val CANNOT_BEAR = "cannot bear"
+
     fun fireAt(
         level: ServerLevel,
         gun: CannonBlockEntity,
@@ -181,7 +184,7 @@ object AutoGunnery {
         }
         val aimPoint = if (jitterBlocks > 0.0) jitter(level, target, jitterBlocks) else target
         val lay = lay(level, gun, aimPoint, bearingToleranceDegrees, only)
-            ?: return Component.literal("cannot bear")
+            ?: return Component.literal(CANNOT_BEAR)
         gun.powderCharge = lay.charge
         return CannonFire.fireAimed(
             level, gun.blockPos, lay.solution.pitchDegrees, lay.solution.speed, consume,

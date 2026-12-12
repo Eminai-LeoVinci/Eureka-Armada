@@ -3,6 +3,7 @@
   "values": [
     "#minecraft:beds",
     "#minecraft:shulker_boxes",
+    "#minecraft:wooden_shelves",
     "minecraft:chest",
     "minecraft:trapped_chest",
     "minecraft:ender_chest",
@@ -48,6 +49,10 @@
     },
     {
       "id": "vs_eureka:engine",
+      "required": false
+    },
+    {
+      "id": "vs_eureka:shipwrights_bench",
       "required": false
     }
   ]

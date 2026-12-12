@@ -64,10 +64,22 @@ object ShipwrightNetworkingFabric {
     fun registerServer() {
         // Right-click a shipwright. Claimed outright so it never reaches vanilla's trade screen -- the
         // profession sells nothing, and an unclaimed click makes the villager shake its head.
-        UseEntityCallback.EVENT.register { player, level, hand, entity, _ ->
-            if (level.isClientSide) return@register InteractionResult.PASS
+        UseEntityCallback.EVENT.register { player, level, hand, entity, hitResult ->
             val villager = entity as? Villager ?: return@register InteractionResult.PASS
             if (!ShipwrightTalk.isShipwright(villager)) return@register InteractionResult.PASS
+
+            // Claimed on this side too, so the click stops here. The server answers every shipwright click
+            // (ShipwrightTalk.interact), and a click claimed here is still sent there. Left to vanilla, a
+            // shipwright who is asleep answers PASS on this side and the click went on without them: the
+            // blueprint in hand opened its own page reader over the filing, and the other hand clicked again.
+            if (level.isClientSide) return@register InteractionResult.SUCCESS
+
+            // One click, two calls: vanilla sends INTERACT_AT and then INTERACT for a villager, and Fabric fires
+            // this callback for both on the server, the second with no hit position. Only the positioned call
+            // acts -- answering both filed the page and then, finding the hand it had just emptied, opened the
+            // shelf on top of the confirmation. The repeat is still claimed, with SUCCESS rather than PASS, or
+            // vanilla's own answer to it (the trade screen, the head-shake) would run in its place.
+            if (hitResult == null) return@register InteractionResult.SUCCESS
 
             val serverLevel = level as? ServerLevel ?: return@register InteractionResult.PASS
             val serverPlayer = player as? ServerPlayer ?: return@register InteractionResult.PASS

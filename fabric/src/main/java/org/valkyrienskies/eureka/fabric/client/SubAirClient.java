@@ -64,9 +64,21 @@ public final class SubAirClient {
      * for a frame, and the shaderpack flashing its underwater look (and its several-second water transitions).
      */
     public static boolean cameraInSubAir(final ClientLevel level, final Vec3 pos) {
-        final Block subAir = EurekaBlocks.INSTANCE.getSUB_AIR().get();
+        return cameraDryAir(level, pos) == EurekaBlocks.INSTANCE.getSUB_AIR().get();
+    }
+
+    /**
+     * The dry air this world position is in -- a submarine's sub air or a boat's hull air -- or null when it is
+     * in neither. Judged in each ship's RENDER pose, for the reason given on {@link #cameraInSubAir}. The cell
+     * of a fitting that stands in dry air (a ladder, a slab, a door, the wheel) counts as that dry air, by
+     * {@link SubAir#dryKindAt}: an eye can be in such a cell and is no more in the sea there than a step
+     * earlier. Sub air wins over hull air, in one ship and across ships.
+     */
+    public static Block cameraDryAir(final ClientLevel level, final Vec3 pos) {
         final Vector3d local = new Vector3d();
         final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        final Block subAir = EurekaBlocks.INSTANCE.getSUB_AIR().get();
+        Block hullAir = null;
         for (final LoadedShip ship : org.valkyrienskies.mod.common.VSGameUtilsKt.getShipObjectWorld(level).getLoadedShips()) {
             final ShipTransform xform;
             if (ship instanceof final ClientShip cs) {
@@ -81,11 +93,15 @@ public final class SubAirClient {
             }
             xform.getWorldToShip().transformPosition(pos.x, pos.y, pos.z, local);
             cursor.set((int) Math.floor(local.x), (int) Math.floor(local.y), (int) Math.floor(local.z));
-            if (level.getBlockState(cursor).getBlock() == subAir) {
-                return true;
+            final Block kind = SubAir.dryKindAt(level, cursor);
+            if (kind == subAir) {
+                return kind;
+            }
+            if (kind != null) {
+                hullAir = kind;
             }
         }
-        return false;
+        return hullAir;
     }
 
     /**
@@ -101,6 +117,7 @@ public final class SubAirClient {
         }
         final StringBuilder out = new StringBuilder();
         final net.minecraft.world.level.block.Block subAir = org.valkyrienskies.eureka.EurekaBlocks.INSTANCE.getSUB_AIR().get();
+        final net.minecraft.world.level.block.Block hullAir = org.valkyrienskies.eureka.EurekaBlocks.INSTANCE.getHULL_AIR().get();
         final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         for (final org.valkyrienskies.core.api.ships.LoadedShip ship
             : org.valkyrienskies.mod.common.VSGameUtilsKt.getShipObjectWorld(level).getLoadedShips()) {
@@ -109,6 +126,7 @@ public final class SubAirClient {
                 continue;
             }
             int sub = 0;
+            int hull = 0;
             int water = 0;
             int air = 0;
             int other = 0;
@@ -119,6 +137,8 @@ public final class SubAirClient {
                         final net.minecraft.world.level.block.state.BlockState state = level.getBlockState(cursor);
                         if (state.getBlock() == subAir) {
                             sub++;
+                        } else if (state.getBlock() == hullAir) {
+                            hull++;
                         } else if (!state.getFluidState().isEmpty()) {
                             water++;
                         } else if (state.isAir()) {
@@ -130,7 +150,7 @@ public final class SubAirClient {
                 }
             }
             out.append("ship ").append(ship.getId()).append(" [").append(ship.getSlug()).append("]: subAir=")
-                .append(sub).append(" WATER=").append(water).append(" air=").append(air)
+                .append(sub).append(" hullAir=").append(hull).append(" WATER=").append(water).append(" air=").append(air)
                 .append(" blocks=").append(other).append("; ");
         }
         final Vec3 pos = mc.gameRenderer == null ? null

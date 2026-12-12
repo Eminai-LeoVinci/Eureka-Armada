@@ -9,16 +9,19 @@ import net.minecraft.tags.FluidTags
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.AABB
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaBlocks
+import org.valkyrienskies.eureka.block.SubAirBlock
 import org.valkyrienskies.mod.common.getShipsIntersecting
 import org.valkyrienskies.mod.common.isBlockInShipyard
 
 /**
- * The submarine "dry interior": everything that decides whether a world position is shielded from the ocean by a
- * [org.valkyrienskies.eureka.block.SubAirBlock], plus the fill/clear passes that put those blocks into a ship.
+ * The "dry interior" of a submarine or a boat: everything that decides whether a world position is shielded from
+ * the ocean by a [org.valkyrienskies.eureka.block.SubAirBlock] or a
+ * [org.valkyrienskies.eureka.block.HullAirBlock], plus the fill/clear passes that put those blocks into a ship.
  *
  * ## The coordinate problem this solves
  * A ship's blocks live in the SHIPYARD, but a player standing on that ship is at a WORLD position -- and when the
@@ -44,28 +47,124 @@ object SubAir {
      */
     private const val MAX_FILL_CELLS = 8_000_000L
 
-    /** True when [x],[y],[z] (WORLD coordinates) sits inside some ship's sub air. */
+    /**
+     * Is [block] one of the two dry airs: a submarine's sub air or a boat's hull air? Both keep the world's
+     * water off whatever stands in them and out of sight. Only sub air makes a pressure hull ([hasAny]).
+     */
+    @JvmStatic
+    fun isDryAir(block: Block): Boolean =
+        block === EurekaBlocks.SUB_AIR.get() || block === EurekaBlocks.HULL_AIR.get()
+
+    /**
+     * Is [state] dry air that is doing its job? Sub air or hull air that has not been switched off: a hull going
+     * down without a wheel keeps her dry air blocks but lets the sea in ([setFlooded]).
+     */
+    @JvmStatic
+    fun isDry(state: BlockState): Boolean = isDryAir(state.block) && !state.getValue(SubAirBlock.FLOODED)
+
+    /** Most cells one fixture walk may visit: the reach along a closed-in ladder well. */
+    private const val FIXTURE_WALK_CELLS = 32
+
+    /**
+     * A block that stands in its cell without filling it: not air, no fluid in it, collision shape not the whole
+     * cube.
+     */
+    private fun isFixture(level: Level, pos: BlockPos, state: BlockState): Boolean =
+        !state.isAir && state.fluidState.isEmpty && !state.isCollisionShapeFullBlock(level, pos)
+
+    /**
+     * The dry air a shipyard cell counts as: its own, or for a fixture the dry air it stands in. Null = none.
+     *
+     * Any block is a wall to the fill, so the cell of a ladder, a slab, a door or the wheel holds no dry air, yet
+     * an eye or a foot can be inside it. Such a cell counts as the dry air it touches across a face. The walk
+     * goes on through fixture cells: one step from the asked cell whatever stands around it (a hatch over a
+     * ladder), and further only through fixtures that are closed in, with no open cell that is not dry beside
+     * them (a ladder well with walls all round). Sub air wins over hull air.
+     *
+     * Plain air, dry air that is switched off, a cell with fluid in it and a full cube never count, as the cell
+     * asked about or as the neighbour that makes it dry. A cell in a chunk that is not loaded is never read.
+     */
+    @JvmStatic
+    fun dryKindAt(level: Level, pos: BlockPos): Block? {
+        if (!level.hasChunkAt(pos)) return null
+        val own = level.getBlockState(pos)
+        if (isDry(own)) return own.block
+        if (!isFixture(level, pos, own)) return null
+
+        val subAir = EurekaBlocks.SUB_AIR.get()
+        val start = pos.immutable()
+        val seen = HashSet<BlockPos>().apply { add(start) }
+        val queue = ArrayDeque<BlockPos>().apply { addLast(start) }
+        val cursor = BlockPos.MutableBlockPos()
+        while (queue.isNotEmpty()) {
+            val cell = queue.removeFirst()
+            var hull: Block? = null
+            var closedIn = true
+            val onward = ArrayList<BlockPos>(6)
+            for (face in FACES) {
+                cursor.set(cell.x + face[0], cell.y + face[1], cell.z + face[2])
+                if (!level.hasChunkAt(cursor)) { closedIn = false; continue }
+                val state = level.getBlockState(cursor)
+                if (isDry(state)) {
+                    if (state.block === subAir) return subAir
+                    hull = state.block
+                } else if (isFixture(level, cursor, state)) {
+                    onward.add(cursor.immutable())
+                } else if (state.isAir || !state.fluidState.isEmpty) {
+                    closedIn = false                                // open and not dry
+                }                                                   // else a full block: a wall
+            }
+            if (hull != null) return hull
+            if (cell == start || closedIn) {
+                for (next in onward) {
+                    if (seen.size >= FIXTURE_WALK_CELLS) break
+                    if (seen.add(next)) queue.addLast(next)
+                }
+            }
+        }
+        return null
+    }
+
+    /** True when [x],[y],[z] (WORLD coordinates) sits inside some ship's sub air or hull air. */
     fun isShielded(level: Level, x: Double, y: Double, z: Double): Boolean {
         // Already in ship space (an entity teleported into the shipyard); read straight through.
         if (level.isBlockInShipyard(x, y, z)) {
-            return isSubAir(level, BlockPos.containing(x, y, z))
+            return isDryAirAt(level, BlockPos.containing(x, y, z))
         }
         val probe = AABB(x - PROBE, y - PROBE, z - PROBE, x + PROBE, y + PROBE, z + PROBE)
         for (ship in level.getShipsIntersecting(probe)) {
             val inShip = ship.worldToShip.transformPosition(Vector3d(x, y, z), Vector3d())
-            if (isSubAir(level, BlockPos.containing(inShip.x, inShip.y, inShip.z))) return true
+            if (isDryAirAt(level, BlockPos.containing(inShip.x, inShip.y, inShip.z))) return true
+        }
+        return false
+    }
+
+    /**
+     * As [isShielded], with the wider meaning of [dryKindAt]: the cell of a fitting that stands in dry air
+     * counts as well as the dry air itself.
+     */
+    @JvmStatic
+    fun isShieldedWide(level: Level, x: Double, y: Double, z: Double): Boolean {
+        // Already in ship space (an entity teleported into the shipyard); read straight through.
+        if (level.isBlockInShipyard(x, y, z)) {
+            return dryKindAt(level, BlockPos.containing(x, y, z)) != null
+        }
+        val probe = AABB(x - PROBE, y - PROBE, z - PROBE, x + PROBE, y + PROBE, z + PROBE)
+        for (ship in level.getShipsIntersecting(probe)) {
+            val inShip = ship.worldToShip.transformPosition(Vector3d(x, y, z), Vector3d())
+            if (dryKindAt(level, BlockPos.containing(inShip.x, inShip.y, inShip.z)) != null) return true
         }
         return false
     }
 
     /**
      * Read a shipyard position without ever loading a chunk. A ship whose chunks are loaded always answers; an
-     * unloaded one reads as "not sub air", which is the safe direction -- it just means no shielding, never a
+     * unloaded one reads as "not dry air", which is the safe direction -- it just means no shielding, never a
      * chunk generated under a moving hull.
      */
-    private fun isSubAir(level: Level, pos: BlockPos): Boolean {
+    private fun isDryAirAt(level: Level, pos: BlockPos): Boolean {
         if (!level.hasChunkAt(pos)) return false
-        return level.getBlockState(pos).block === EurekaBlocks.SUB_AIR.get()
+        return isDry(level.getBlockState(pos))
     }
 
     /**
@@ -100,18 +199,95 @@ object SubAir {
     enum class FillMode { ENCLOSED, ALL, WATERLINE }
 
     /**
-     * The fill every assembly runs, with its verdict logged. Returns whether the hull has any dry interior at
-     * all -- a "pressure hull" -- which is what lets it dive.
+     * The fill every assembly runs ([fillHull]), with its verdict logged. Returns whether the hull is a
+     * "pressure hull" -- has sub air -- which, with her helm's Submarine box (S15 box), is what lets her dive.
+     * A boat's hull air never counts: it keeps her hold dry and that is all.
      */
-    fun fillAtAssembly(level: ServerLevel, ship: LoadedServerShip): Boolean {
-        val result = fill(level, ship, FillMode.WATERLINE)
+    fun fillAtAssembly(level: ServerLevel, ship: LoadedServerShip, submarine: Boolean, cap: Int?): Boolean {
+        val result = fillHull(level, ship, submarine, cap)
         val error = result.error
         if (error != null) {
-            LOGGER.warn("Sub air fill skipped for {}: {}", ship.slug, error)
+            LOGGER.warn("Dry air fill skipped for {}: {}", ship.slug, error)
             return false
         }
-        LOGGER.info("Filled {} sub air blocks in {} (waterline; {} already there)", result.changed, ship.slug, result.present)
-        return result.dry
+        LOGGER.info(
+            "Filled {} {} blocks in {} ({} already there)",
+            result.changed, if (submarine) "sub air" else "hull air", ship.slug, result.present
+        )
+        return submarine && result.dry
+    }
+
+    /**
+     * Fill [ship]'s dry interior the way an assembly does, from the shape of her hull alone ([HullScan]).
+     *
+     * A [submarine] gets sub air in every sealed room and nothing else: an open well on a submarine floods when
+     * she dives. Any other hull gets hull air in every sealed room, whole, and in the open-topped space behind
+     * her walls up to the layer [cap] (a shipyard Y, the layer her lowest wheel stands on): the hold under a
+     * hatch, the bilge below a gunwale. Nothing open-topped above that layer is claimed, which keeps a deck
+     * between bulwarks plain air; with no [cap] only the sealed rooms are.
+     *
+     * Any block is a wall, as for [fill]. Where she floats plays no part, so a boat that settles deeper later is
+     * still dry up to her walls. A cell holding the other dry air is rewritten; dry air the walk does not claim
+     * is left as it is.
+     */
+    fun fillHull(level: ServerLevel, ship: LoadedServerShip, submarine: Boolean, cap: Int?): FillResult {
+        val aabb = ship.shipAABB ?: return FillResult(0, 0, "That ship has no blocks.")
+        val minX = aabb.minX() - 1
+        val minY = aabb.minY() - 1
+        val minZ = aabb.minZ() - 1
+        val spanX = aabb.maxX() - minX + 2
+        val spanY = aabb.maxY() - minY + 2
+        val spanZ = aabb.maxZ() - minZ + 2
+
+        val cells = spanX.toLong() * spanY.toLong() * spanZ.toLong()
+        if (cells > MAX_FILL_CELLS) {
+            return FillResult(0, 0, "That ship is too big to fill ($cells cells, limit $MAX_FILL_CELLS).")
+        }
+
+        fun index(x: Int, y: Int, z: Int) =
+            ((x - minX) * spanY + (y - minY)) * spanZ + (z - minZ)
+
+        // The one-cell shell around her block box is left open: that is where the sea comes from.
+        val cursor = BlockPos.MutableBlockPos()
+        val open = BooleanArray(cells.toInt()) { true }
+        for (x in aabb.minX()..aabb.maxX()) {
+            for (y in aabb.minY()..aabb.maxY()) {
+                for (z in aabb.minZ()..aabb.maxZ()) {
+                    cursor.set(x, y, z)
+                    // Never generated = empty shipyard = air.
+                    if (level.hasChunkAt(cursor) && !level.getBlockState(cursor).isAir) open[index(x, y, z)] = false
+                }
+            }
+        }
+        val kind = HullScan.sweep(spanX, spanY, spanZ, open)
+
+        val target = if (submarine) EurekaBlocks.SUB_AIR.get() else EurekaBlocks.HULL_AIR.get()
+        val dryAir = target.defaultBlockState()
+        var changed = 0
+        var present = 0
+        for (x in aabb.minX()..aabb.maxX()) {
+            for (y in aabb.minY()..aabb.maxY()) {
+                for (z in aabb.minZ()..aabb.maxZ()) {
+                    val claimed = when (kind[index(x, y, z)]) {
+                        HullScan.SEALED -> true
+                        HullScan.WELL -> !submarine && cap != null && y <= cap
+                        else -> false
+                    }
+                    if (!claimed) continue
+                    cursor.set(x, y, z)
+                    if (!level.hasChunkAt(cursor)) continue
+                    val state = level.getBlockState(cursor)
+                    if (state.block === target) {
+                        present++
+                        continue
+                    }
+                    if (!state.isAir) continue
+                    // Counted only when the write took: a section with no solid block in it refuses air of any kind.
+                    if (level.setBlock(cursor.immutable(), dryAir, Block.UPDATE_CLIENTS)) changed++
+                }
+            }
+        }
+        return FillResult(changed, present, null)
     }
 
     /**
@@ -248,8 +424,7 @@ object SubAir {
                         continue
                     }
                     if (!state.isAir) continue
-                    level.setBlock(cursor.immutable(), subAir, Block.UPDATE_CLIENTS)
-                    changed++
+                    if (level.setBlock(cursor.immutable(), subAir, Block.UPDATE_CLIENTS)) changed++
                 }
             }
         }
@@ -291,7 +466,10 @@ object SubAir {
         return best
     }
 
-    /** Put [ship]'s sub air back to plain air. Used by "unmark as sub" and before disassembly. */
+    /**
+     * Put [ship]'s sub air and hull air back to plain air. Used by the command, and before anything that takes
+     * the hull away (disassembly, scuttling, bottling, salvage), since neither is a block VS2 moves or removes.
+     */
     fun clear(level: ServerLevel, ship: LoadedServerShip): FillResult {
         val aabb = ship.shipAABB ?: return FillResult(0, 0, "That ship has no blocks.")
         val air = Blocks.AIR.defaultBlockState()
@@ -302,13 +480,36 @@ object SubAir {
                 for (z in aabb.minZ()..aabb.maxZ()) {
                     cursor.set(x, y, z)
                     if (!level.hasChunkAt(cursor)) continue
-                    if (level.getBlockState(cursor).block !== EurekaBlocks.SUB_AIR.get()) continue
-                    level.setBlock(cursor.immutable(), air, Block.UPDATE_CLIENTS)
-                    changed++
+                    if (!isDryAir(level.getBlockState(cursor).block)) continue
+                    if (level.setBlock(cursor.immutable(), air, Block.UPDATE_CLIENTS)) changed++
                 }
             }
         }
         return FillResult(changed, 0, null)
+    }
+
+    /**
+     * Let the sea into [ship]'s dry air, or shut it out again. Every sub air and hull air block stays where it is
+     * and only changes state, so a hull that gets a wheel back before she is lost is dry exactly where she was.
+     * Returns how many blocks changed.
+     */
+    fun setFlooded(level: ServerLevel, ship: LoadedServerShip, flooded: Boolean): Int {
+        val aabb = ship.shipAABB ?: return 0
+        val cursor = BlockPos.MutableBlockPos()
+        var changed = 0
+        for (x in aabb.minX()..aabb.maxX()) {
+            for (y in aabb.minY()..aabb.maxY()) {
+                for (z in aabb.minZ()..aabb.maxZ()) {
+                    cursor.set(x, y, z)
+                    if (!level.hasChunkAt(cursor)) continue
+                    val state = level.getBlockState(cursor)
+                    if (!isDryAir(state.block) || state.getValue(SubAirBlock.FLOODED) == flooded) continue
+                    val switched = state.setValue(SubAirBlock.FLOODED, flooded)
+                    if (level.setBlock(cursor.immutable(), switched, Block.UPDATE_CLIENTS)) changed++
+                }
+            }
+        }
+        return changed
     }
 
     private val FACES = arrayOf(

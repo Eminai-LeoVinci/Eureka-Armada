@@ -48,6 +48,12 @@ object EurekaBlocks {
         SubAirBlock(blockProps().replaceable().noCollision().noLootTable().air())
     }
 
+    // A boat's dry hull space: sub air's twin for hulls that do not dive (HullAirBlock). Placed by the assembler
+    // only, and it has no item at all.
+    val HULL_AIR = BLOCKS.register("hull_air") {
+        HullAirBlock(blockProps().replaceable().noCollision().noLootTable().air())
+    }
+
     // region Ship Helms
     val OAK_SHIP_HELM = BLOCKS.register("oak_ship_helm") {
         ShipHelmBlock(
@@ -248,8 +254,9 @@ object EurekaBlocks {
     // aka all blocks
     fun registerItems(items: DeferredRegister<Item>) {
         BLOCKS.forEach {
-            // The wheel and barrel blocks are render-only virtual blocks; they must not have items.
-            if (it.name == "ship_helm_wheel" || it.name == "cannon_barrel") return@forEach
+            // The wheel and barrel blocks are render-only virtual blocks; they must not have items. Hull air is
+            // only ever placed by the assembler, so it has none either.
+            if (it.name == "ship_helm_wheel" || it.name == "cannon_barrel" || it.name == "hull_air") return@forEach
             // useBlockDescriptionPrefix: 1.21.11 stopped giving BlockItems the block's translation key for
             // free -- Item.Properties now carries the choice, and it defaults to the item prefix. Every name
             // in this mod is written as block.vs_eureka.*, so without this every item asks for a key no lang

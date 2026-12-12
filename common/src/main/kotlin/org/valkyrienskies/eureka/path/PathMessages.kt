@@ -117,6 +117,10 @@ object PathMessages {
         BOTTLE_RELEASE({ EurekaConfig.MESSAGES.bottleRelease }),
 
         BLUEPRINT_DRAFTING({ EurekaConfig.MESSAGES.blueprintDrafting }),
+
+        // (halt) The client's own Halting / Halted line, never sent (PathHud.halt). Last, so the topics that go over
+        // the wire by their ordinal keep theirs.
+        HELM_HALT({ EurekaConfig.MESSAGES.helmHalt }),
         ;
 
         /** Whether THIS player wants this message. Client-side only -- see the class KDoc. */
