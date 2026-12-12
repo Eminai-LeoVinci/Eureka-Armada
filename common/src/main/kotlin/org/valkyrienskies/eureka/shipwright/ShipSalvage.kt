@@ -13,6 +13,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.phys.AABB
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.eureka.armada.SubAir
 import org.valkyrienskies.eureka.crew.CrewMuster
 import org.valkyrienskies.eureka.crew.CrewStations
 import org.valkyrienskies.eureka.path.PathMessages
@@ -111,6 +112,8 @@ object ShipSalvage {
                     val state = level.getBlockState(cursor)
                     if (state.isAir) continue
 
+                    // Credited off the anchor alone: the other parts of a bench or a cannon price at nothing.
+                    // Each used to credit a whole one, which paid six benches and two guns back per one aboard.
                     BillOfMaterials.itemFor(state)?.let { add(survey.hull, it, 1) }
 
                     val container = level.getBlockEntity(cursor) as? Container ?: continue
@@ -189,6 +192,9 @@ object ShipSalvage {
             )
         }
 
+        // Her dry air goes first, as it does before a disassembly: it is air to VS2, and the wipe below would
+        // otherwise leave some of it behind in her old shipyard space.
+        (ship as? LoadedServerShip)?.let { SubAir.clear(level, it) }
         VSShipAssembler.deleteShip(level, ship, true, false)
 
         // Let go of anyone the ship was carrying the instant it stops existing, or VS2 keeps towing them for

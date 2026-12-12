@@ -801,6 +801,84 @@ object ShipCrews {
 
     // endregion
 
+    // region the SHIFT+C wheel (radial/RadialMenus)
+
+    fun villagerInSight(level: ServerLevel, player: ServerPlayer): Villager? = lookedAtVillager(level, player)
+
+    /**
+     * The captain's own crewman under the crosshair within [reach] blocks, for Call (D15). Reaches past the 6-block
+     * signing-on range so a hand across the deck can be called by looking at him; looks through anybody who is not
+     * the captain's crew, stops at the first block, and gives a moving deck a little slack on the hitbox.
+     */
+    fun crewInSight(level: ServerLevel, player: ServerPlayer, reach: Double): Villager? {
+        val eye = player.eyePosition
+        val far = eye.add(player.getViewVector(1.0f).scale(reach))
+        val blocked = player.pick(reach, 1.0f, false)
+        val limit = if (blocked.type != HitResult.Type.MISS) blocked.location else far
+        val hit = ProjectileUtil.getEntityHitResult(
+            level, player, eye, limit, AABB(eye, limit).inflate(1.0),
+            { it is Villager && it.isAlive && isCaptainsCrew(level, it, player.uuid) }, 0.3f
+        ) ?: return null
+        return hit.entity as? Villager
+    }
+    fun helmInSight(level: ServerLevel, player: ServerPlayer): ShipHelmBlockEntity? = lookedAtHelm(level, player)
+    fun shipUnderOf(level: ServerLevel, entity: Entity): LoadedServerShip? = shipUnder(level, entity)
+    fun openArticlesAt(level: ServerLevel, player: ServerPlayer, helm: ShipHelmBlockEntity) =
+        showArticles(level, player, helm)
+    fun recruitOrPayOff(level: ServerLevel, player: ServerPlayer, villager: Villager) =
+        toggleRecruit(level, player, villager)
+    fun hireAll(level: ServerLevel, player: ServerPlayer) = hireEveryoneAboard(level, player)
+    fun markCrew(level: ServerLevel, player: ServerPlayer) = markCrewOnDeck(level, player)
+
+    fun isSignedOn(level: ServerLevel, villager: Villager): Boolean =
+        CrewLedger.get(level.server).crewOf(villager.uuid) != null
+
+    fun isCaptainsCrew(level: ServerLevel, villager: Villager, captain: UUID): Boolean {
+        val ledger = CrewLedger.get(level.server)
+        return ledger.crewOf(villager.uuid)?.let { ledger.crew(it) }?.captain == captain
+    }
+
+    /** The captain's own crew aboard the ship under them. */
+    fun crewAboard(level: ServerLevel, player: ServerPlayer): List<Villager> {
+        val ship = shipUnder(level, player) ?: return emptyList()
+        val station = CrewStations.stationOf(level, ship) ?: return emptyList()
+        return crewOf(level, ship, station, player.uuid)
+    }
+
+    /**
+     * Dismiss crew: the captain's crew on this deck go back on the articles, to be summoned again at the wheel.
+     * [returnCrew] for the whole deck at once, minus the book's reach check -- the captain is standing aboard,
+     * which is the question that check asks.
+     */
+    fun dismissAboard(level: ServerLevel, player: ServerPlayer) {
+        val ship = shipUnder(level, player)
+        if (ship == null) {
+            PathMessages.send(player, "Stand aboard to dismiss your crew.", PathMessages.Kind.ERROR)
+            return
+        }
+        val station = CrewStations.stationOf(level, ship)
+        val crewId = station?.boundCrew(player.uuid)
+        val crew = crewId?.let { CrewLedger.get(level.server).crew(it) }
+        if (station == null || crewId == null || crew == null) {
+            PathMessages.send(player, "You have no crew signed on aboard ${ShipCrew.name(ship)}.", PathMessages.Kind.WARN)
+            return
+        }
+        val posts = CrewMuster.postsOf(level, ship, station.blockPos)
+        val report = CrewMuster.standDownShip(
+            level, ship.id, ship.worldAABB, listOf(crewId), posts, sweepHull = false
+        )
+        if (report.stood == 0) {
+            PathMessages.send(player, "${crew.name} are not on this deck.", PathMessages.Kind.WARN)
+            return
+        }
+        PathMessages.send(
+            player, "${crew.name} are dismissed -- ${report.stood} off the deck. Summon them again at the wheel.",
+            PathMessages.Kind.GOOD
+        )
+    }
+
+    // endregion
+
     // region lookups
 
     /**

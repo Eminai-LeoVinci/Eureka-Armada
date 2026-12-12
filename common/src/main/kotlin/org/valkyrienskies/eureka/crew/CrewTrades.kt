@@ -103,25 +103,33 @@ object CrewTrades {
     }
 
     private fun offerOf(entry: EurekaLootConfig.TradeEntry, rng: RandomSource): MerchantOffer {
-        val emeralds = entry.emeralds.coerceAtLeast(1)
+        val emeralds = priceOf(entry, rng)
+        val currency = itemOf(entry.currency) ?: Items.EMERALD
         val count = entry.count.coerceAtLeast(1)
         val uses = entry.maxUses.coerceAtLeast(1)
         val xp = entry.xp.coerceAtLeast(0)
 
         return when (entry.type) {
             "buy" -> MerchantOffer(
-                ItemCost(itemOf(entry.item)!!, count), ItemStack(Items.EMERALD, emeralds),
+                ItemCost(itemOf(entry.item)!!, count), ItemStack(currency, emeralds),
                 uses, xp, PRICE_MULTIPLIER
             )
             "balloon" -> MerchantOffer(
-                ItemCost(Items.EMERALD, emeralds), ItemStack(rollBalloon(rng)),
+                ItemCost(currency, emeralds), ItemStack(rollBalloon(rng)),
                 uses, xp, PRICE_MULTIPLIER
             )
             else -> MerchantOffer(
-                ItemCost(Items.EMERALD, emeralds), ItemStack(itemOf(entry.item)!!, count),
+                ItemCost(currency, emeralds), ItemStack(itemOf(entry.item)!!, count),
                 uses, xp, PRICE_MULTIPLIER
             )
         }
+    }
+
+    /** The entry's price: fixed, or rolled between emeralds and emeraldsMax when a range is set. */
+    private fun priceOf(entry: EurekaLootConfig.TradeEntry, rng: RandomSource): Int {
+        val low = entry.emeralds.coerceAtLeast(1)
+        val high = entry.emeraldsMax
+        return if (high > low) low + rng.nextInt(high - low + 1) else low
     }
 
     /** The one line that differs between the trees: 1.21.11 spells it Identifier, and 1.20.1 has no parse(). */

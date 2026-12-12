@@ -76,7 +76,7 @@ class ShipPath(
      * never recorded.
      *
      * Null is the ordinary state for anything saved before timing was recorded, and the one thing
-     * CTRL+SHIFT+P checks before it will engage.
+     * Playback Route checks before it will engage.
      */
     val motion: MotionTrack?
 

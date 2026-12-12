@@ -36,6 +36,7 @@ import net.minecraft.world.level.pathfinder.PathComputationType
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.shapes.CollisionContext
 import net.minecraft.world.phys.shapes.VoxelShape
+import org.valkyrienskies.eureka.pirate.PirateFittings
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.mod.common.executeIf
@@ -155,6 +156,29 @@ class CannonBlock : BaseEntityBlock(
             super.onRemove(state, level, pos, newState, isMoving)
             return
         }
+        // The magazine goes with the gun however the breech is taken (S28): mined, blown up, shot away, or cleared
+        // by dismantleSiblings a tick after a player mined the barrel (front) half. 1.21.11 spills it from
+        // BlockEntity.preRemoveSideEffects, which 1.21.1 and 1.20.1 do not have; here it is onRemove, where a
+        // vanilla chest spills too, and it has to come before super, which takes the block entity away.
+        //
+        // Gated on the block entity still being here, which is what keeps a MOVE from spilling. Every relocation
+        // (VS2's assembler, and its relocateBlock under Eureka's unfill and a wreck's burial) takes the block
+        // entity out before the block, so a gun on a hull being moved finds nothing here. Every path that deletes
+        // a hull whose contents went somewhere else (a bottle, the shipwright's salvage, a raider removed where
+        // she is wedged, a wreck's shattered guns) empties the magazine before the block goes. A player breaking
+        // the breech has had it from playerWillDestroy already, which leaves nothing here to spill twice.
+        //
+        // A raider's rules, as there and on 1.21.11: nothing while her wheel stands, and only her ration after.
+        if (level is ServerLevel) {
+            (level.getBlockEntity(pos) as? CannonBlockEntity)?.let { gun ->
+                if (gun.pirate && PirateHelm.dropsSuppressedAt(level, pos)) {
+                    gun.clearContent()
+                } else {
+                    PirateFittings.ration(gun, level.random)
+                    Containers.dropContents(level, pos, gun)
+                }
+            }
+        }
         super.onRemove(state, level, pos, newState, isMoving)
         if (level !is ServerLevel) return
 
@@ -209,6 +233,11 @@ class CannonBlock : BaseEntityBlock(
                 // `(flags & UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS) == 0`; UPDATE_SUPPRESS_DROPS (32) is never
                 // consulted. So a suppressed removal still emptied the magazine onto the floor.
                 //
+                // On 1.21.1 and 1.20.1 the spill is this block's own onRemove (S28), which is given no flags at
+                // all: UPDATE_SUPPRESS_DROPS does not stop it there either. So any path that removes a gun whose
+                // contents were saved elsewhere must empty or remove its block entity first, as VS2's
+                // assemblers and relocateBlock and every Eureka deletion already do.
+                //
                 // It bit cannons and nothing else because a cannon is the only two-block CONTAINER here. VS2's
                 // assembler clears and removes each block entity before it takes the block, so a chest is
                 // already empty by the time vanilla could spill it -- but a gun dismantles ITSELF from whichever
@@ -218,9 +247,9 @@ class CannonBlock : BaseEntityBlock(
                 //
                 // Skipping the side effects is right only for bulk work. A player breaking the FRONT half
                 // depends on exactly this spill to get the magazine back, since playerWillDestroy only drops
-                // from the breech. `isMoving` separates the two: it is
-                // `(flags & UPDATE_MOVE_BY_PISTON) != 0`, which every VS2 relocation sets and no player break
-                // does -- so a gun broken by hand or blown up still gives its rounds back.
+                // from the breech. On 1.21.11 `isMoving` separates the two. Here there is no skip flag and none is
+                // needed: this runs a tick late, when a gun that MOVED has left nothing here to clear, so a breech
+                // cleared here is a gun really broken, and its onRemove spills the magazine, once (S28).
                 var flags = Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE or Block.UPDATE_SUPPRESS_DROPS
                 level.setBlock(other, Blocks.AIR.defaultBlockState(), flags)
             }
@@ -374,7 +403,7 @@ class CannonBlock : BaseEntityBlock(
         // powder and shot in it: walk aboard, right-click down the battery, and a hull meant to cost a
         // fight hands over her whole locker for nothing -- while her gunners are still firing it. It is
         // the same rule already on her planking, asked at the same SHIP level, and it lifts in the same
-        // instant: a conquered gun opens normally and everything in it is the prize it was meant to be.
+        // instant: a conquered gun opens normally, cut first to her ration (PirateFittings.ration).
         //
         // Both empty-hand gestures rather than only the screen. They are one right-click on one block, and
         // the crouch half cranks the barrel -- a player who cannot open an enemy's magazines but can lay
@@ -393,6 +422,8 @@ class CannonBlock : BaseEntityBlock(
         }
 
         val magazine = level.getBlockEntity(rear) as? CannonBlockEntity ?: return InteractionResult.PASS
+        // A taken raider's magazine opens on her ration, cut here if conquest has not reached her yet.
+        PirateFittings.ration(magazine, level.random)
         player.openMenu(magazine)
         return InteractionResult.CONSUME
     }
@@ -435,16 +466,17 @@ class CannonBlock : BaseEntityBlock(
     }
 
     /**
-     * Spill the powder and shot when the gun is broken -- but a raider's magazine pays a fixed price.
+     * Spill the powder and shot when the gun is broken -- but a raider's magazine pays out only her ration.
      *
      * An ordinary gun spills what is in her, like any other container. A pirate's does not, and the reason
      * is that her magazine is not stock: raider gunnery fires from a bottomless one, and a template author
      * may well have left every breech loaded to the brim. Paying that out would make a captured ship the
      * cheapest ammunition factory in the game.
      *
-     * So a taken gun yields a token of what she was firing -- four powder and two shot of her own variant --
-     * whatever her NBT says, whether that is one ball or a full stack. Deliberately NOT configurable: it is
-     * a rule about what a prize is worth, not a difficulty knob.
+     * So a taken gun is cut to a ration first -- 4-8 powder and 1-4 shot of her own variant, once, at her
+     * conquest or the first time she pays out after it ([PirateFittings.ration]) -- and then gives back
+     * whatever is left, like any other container. A captain who restocks a gun they took gets their own
+     * powder back, because the ration is cut once and never again.
      *
      * While her wheel still stands she gives nothing at all, and the magazine is emptied rather than
      * dropped, which is also what makes the spill on the gun's OTHER half give nothing -- both halves read
@@ -455,23 +487,11 @@ class CannonBlock : BaseEntityBlock(
     override fun playerWillDestroy(level: Level, pos: BlockPos, state: BlockState, player: Player): BlockState {
         if (!level.isClientSide && state.getValue(CANNON_PART) == CannonPart.REAR) {
             (level.getBlockEntity(pos) as? CannonBlockEntity)?.let { gun ->
-                when {
-                    !gun.pirate -> Containers.dropContents(level, pos, gun)
-                    PirateHelm.dropsSuppressedAt(level, pos) -> gun.clearContent()
-                    else -> {
-                        val shot = gun.shot.copy()
-                        gun.clearContent()
-                        Containers.dropItemStack(
-                            level, pos.x + 0.5, pos.y + 0.5, pos.z + 0.5,
-                            ItemStack(Items.GUNPOWDER, PRIZE_POWDER)
-                        )
-                        if (!shot.isEmpty) {
-                            Containers.dropItemStack(
-                                level, pos.x + 0.5, pos.y + 0.5, pos.z + 0.5,
-                                shot.copyWithCount(PRIZE_SHOT)
-                            )
-                        }
-                    }
+                if (gun.pirate && PirateHelm.dropsSuppressedAt(level, pos)) {
+                    gun.clearContent()
+                } else {
+                    PirateFittings.ration(gun, level.random)
+                    Containers.dropContents(level, pos, gun)
                 }
             }
         }
@@ -481,10 +501,6 @@ class CannonBlock : BaseEntityBlock(
     override fun codec(): MapCodec<CannonBlock> = CODEC
 
     companion object {
-        /** What a taken raider's gun pays out, whatever her magazine actually holds. Not configurable. */
-        private const val PRIZE_POWDER = 4
-        private const val PRIZE_SHOT = 2
-
         val CODEC: MapCodec<CannonBlock> = simpleCodec { CannonBlock() }
 
         // Authored facing NORTH and rotated by DirectionalShape, matching how the blockstate rotates the

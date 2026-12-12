@@ -1,5 +1,6 @@
 package org.valkyrienskies.eureka.template
 
+import net.minecraft.core.BlockPos
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.state.BlockState
@@ -7,6 +8,10 @@ import net.minecraft.world.level.block.state.properties.BedPart
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate
+import org.valkyrienskies.eureka.EurekaProperties.BENCH_PART
+import org.valkyrienskies.eureka.EurekaProperties.CANNON_PART
+import org.valkyrienskies.eureka.block.BenchPart
+import org.valkyrienskies.eureka.block.CannonPart
 
 /**
  * What a ship costs, counted in the items a player would actually have to carry.
@@ -53,7 +58,8 @@ object BillOfMaterials {
      * The item [state] would cost to place, or null if it costs nothing.
      *
      * Null covers three cases that all look different and behave the same: air, a block whose item is air
-     * because it has none, and the second half of a double block whose first half was already charged for.
+     * because it has none, and the second half of a double block whose first half was already charged for --
+     * which takes in every part of a Shipwright's Bench or a cannon except its anchor.
      *
      * Public because everything that prices a block must agree on the answer. It used to be private with a
      * hand-copy in ShipRepair, and two copies of a rule about beds and doors is one copy too many -- the
@@ -76,7 +82,43 @@ object BillOfMaterials {
             return null
         }
 
+        // Armada's own multi-blocks are the same purchase spread wider. A Shipwright's Bench is six blocks and
+        // a cannon two, each placed from ONE item, so only the anchor -- the block that item was clicked onto,
+        // which then laid the rest -- is charged. Charging every part priced one bench as six and every gun
+        // twice over, and salvage paid out the same way, which made dismantling a ship a duplicator.
+        if (state.hasProperty(BENCH_PART) && state.getValue(BENCH_PART) != BenchPart.ANCHOR) {
+            return null
+        }
+        if (state.hasProperty(CANNON_PART) && state.getValue(CANNON_PART) != CannonPart.REAR) {
+            return null
+        }
+
         val item = state.block.asItem()
         return if (item == Items.AIR) null else item
+    }
+
+    /**
+     * Where the anchor of a Shipwright's Bench or a cannon stands, seen from [pos] -- one of its other parts --
+     * or null when [state] is not one of those other parts. The anchor itself answers null.
+     *
+     * The anchor is the part [itemFor] charges, so the rest follow it the way a door's upper half follows its
+     * lower: struck out when it is struck out (`ShipAlterations`), and put back only once it stands
+     * (`ShipRepair`). The offsets come off [BenchPart] and [CannonPart], where each layout is written down, by
+     * the same inverse the blocks use to find their own anchor.
+     */
+    fun anchorOf(pos: BlockPos, state: BlockState): BlockPos? {
+        if (!state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) return null
+        val facing = state.getValue(BlockStateProperties.HORIZONTAL_FACING)
+        if (state.hasProperty(BENCH_PART)) {
+            val part = state.getValue(BENCH_PART)
+            if (part == BenchPart.ANCHOR) return null
+            return pos.relative(facing.clockWise, -part.across).below(part.up)
+        }
+        if (state.hasProperty(CANNON_PART)) {
+            val part = state.getValue(CANNON_PART)
+            if (part == CannonPart.REAR) return null
+            return pos.relative(facing.opposite, part.ordinal)
+        }
+        return null
     }
 }

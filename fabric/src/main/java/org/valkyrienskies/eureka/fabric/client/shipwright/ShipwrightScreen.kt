@@ -504,7 +504,10 @@ class ShipwrightScreen private constructor(private var shelf: ShipwrightMenu.She
     private fun initMaterial(row: ShipwrightMenu.Row) {
         val material = material ?: run { openMaterial = null; return }
         val y = top + PANEL_H - ACTION_ROW
-        val struck = material.needed <= 0
+        val struck = isStruck(row, material)
+        // Leaving a row out with its replacement list open folds the list away: the swap button greys out for a
+        // struck row, so it could not fold the list itself, and while the list is up there is no Back button.
+        if (struck) swapOpen = false
 
         // Exclude. Structure is never optional and says so by being greyed rather than by being absent --
         // a control that vanishes teaches nobody why.
@@ -1078,7 +1081,7 @@ class ShipwrightScreen private constructor(private var shelf: ShipwrightMenu.She
         )
 
         val heading = when {
-            material.needed <= 0 -> EXCLUDED_TEXT.string
+            isStruck(row, material) -> EXCLUDED_TEXT.string
             material.anyOfKind -> "${fmt(material.needed)} needed  -  ${SWAP_ANY_TEXT.string.lowercase()}"
             material.swapped -> "${fmt(material.needed)} needed  -  swapped"
             else -> "${fmt(material.given)} of ${fmt(material.needed)} delivered"
@@ -1124,7 +1127,7 @@ class ShipwrightScreen private constructor(private var shelf: ShipwrightMenu.She
         )
         guiGraphics.fill(left + 4, top + LIST_TOP - 3, left + PANEL_W - 4, top + LIST_TOP - 2, ACCENT)
 
-        val changed = cardRowsAll(row).filter { it.swapped || it.needed <= 0 }
+        val changed = cardRowsAll(row).filter { it.swapped || isStruck(row, it) }
         val struckFrom = cardRowsAll(row).size - row.struck.size
         if (changed.isEmpty()) {
             small(guiGraphics, NO_CHANGES, left + 8, top + LIST_TOP + 6, DIM)
@@ -1215,6 +1218,17 @@ class ShipwrightScreen private constructor(private var shelf: ShipwrightMenu.She
     private fun cardRowsAll(row: ShipwrightMenu.Row): List<ShipwrightMenu.Material> =
         cardRows(row) + sorted(row.struck)
 
+    /**
+     * Whether [material]'s item has been left out of [row]'s build.
+     *
+     * Asked of the struck list and never of the count: a struck row is sent with the count the plans originally
+     * asked for, not zero, so "needs nothing" never described one -- which is how the Leave Out box sat unticked
+     * on a row that had been left out, and a second click quietly put it back. By item, not by row, because the
+     * item is what the box toggles.
+     */
+    private fun isStruck(row: ShipwrightMenu.Row, material: ShipwrightMenu.Material): Boolean =
+        row.struck.any { it.item == material.item }
+
     private fun drawMaterial(
         guiGraphics: GuiGraphics,
         material: ShipwrightMenu.Material,
@@ -1230,7 +1244,7 @@ class ShipwrightScreen private constructor(private var shelf: ShipwrightMenu.She
 
         // Orange for a row the captain has re-materialled, dim for one they have struck off -- with a marker
         // in the gutter saying which, because colour on its own is a poor thing to make a rule out of.
-        val struck = excluded || material.needed <= 0
+        val struck = excluded
 
         // "given / needed" rather than a bare remainder: a player deciding what to go and fetch wants to know
         // how far in they already are, not only what is missing. Drawn BEFORE the name, so the name can be

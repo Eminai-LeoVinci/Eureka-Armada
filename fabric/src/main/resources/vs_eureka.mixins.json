@@ -12,6 +12,8 @@
     "MixinCrewProjectileBoost",
     "MixinCrewStrollAnywhere",
     "MixinEntitySubAir",
+    "MixinLevelSubAirKeep",
+    "MixinWaterFluidSubAir",
     "MixinGunnerSeatPersists",
     "MixinPoiCompetitorScan",
     "MixinRandomSpreadAccess",
@@ -28,15 +30,24 @@
     "MixinYieldJobSite",
     "MixinRecipeManager",
     "MixinPotionBrewingShipBottle",
-    "MixinPotionContentsMarine"
+    "MixinPotionContentsMarine",
+    "MixinPlayerCrouchOnShips",
+    "MixinWaveBuoyancySubmarine"
   ],
   "client": [
     "client.MixinRaycastUtils",
     "client.MixinCameraSubAir",
+    "client.MixinFogRendererSubAir",
+    "client.MixinVoxyBlitSubFog",
+    "client.MixinLevelRendererSubAirParticles",
+    "client.MixinLevelRendererPocket",
+    "client.MixinRenderSectionManagerPocket",
     "client.MixinCannonShotSectionCull",
     "client.MixinContainerScreenHoldLabel",
     "client.MixinEntityRendererCrewNameTag",
-    "client.MixinMobRendererCrewNameTag"
+    "client.MixinMobRendererCrewNameTag",
+    "client.MixinKeyboardInputHelmShift",
+    "client.MixinLocalPlayerShiftAccess"
   ],
   "injectors": {
     "defaultRequire": 1

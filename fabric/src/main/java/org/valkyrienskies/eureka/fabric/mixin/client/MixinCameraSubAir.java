@@ -2,7 +2,8 @@ package org.valkyrienskies.eureka.fabric.mixin.client;
 
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
-import net.minecraft.world.level.Level;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
@@ -10,8 +11,10 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-import org.valkyrienskies.eureka.armada.SubAir;
+import org.valkyrienskies.eureka.EurekaBlocks;
+import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.fabric.client.CameraPositionDuck;
+import org.valkyrienskies.eureka.fabric.client.SubAirClient;
 
 /**
  * Stops the underwater look from following the camera into a submarine -- under shaders as well as vanilla.
@@ -46,11 +49,20 @@ public abstract class MixinCameraSubAir implements CameraPositionDuck {
 
     @Inject(method = "getFluidInCamera", at = @At("RETURN"), cancellable = true)
     private void vs_eureka$noFluidInSubAir(final CallbackInfoReturnable<FogType> cir) {
+        // While FogRenderer.setupFog runs with the pocket fog steered, the answer is WATER for everyone who asks
+        // from inside it, not only for vanilla's own call (see MixinFogRendererSubAir). Lava and powder snow stand.
+        if (SubAirClient.fogSetupSteered()) {
+            final FogType seen = cir.getReturnValue();
+            if (seen == FogType.NONE || seen == FogType.WATER) {
+                cir.setReturnValue(FogType.WATER);
+                return;
+            }
+        }
         // Injected at RETURN so this sees the final answer, including the ship-space fluid VS2's own mixin adds.
         if (cir.getReturnValue() == FogType.NONE) {
             return;
         }
-        final Level level = Minecraft.getInstance().level;
+        final ClientLevel level = Minecraft.getInstance().level;
         if (level == null) {
             return;
         }
@@ -58,8 +70,26 @@ public abstract class MixinCameraSubAir implements CameraPositionDuck {
         if (pos == null) {
             return;
         }
-        if (SubAir.INSTANCE.isShielded(level, pos.x, pos.y, pos.z)) {
-            cir.setReturnValue(FogType.NONE);
+        // Judged in the RENDER pose of each hull (the one it is drawn in), not the ticked physics pose: the
+        // latter trails by up to a tick of movement, and a moving sub read its own camera as outside for a frame
+        // -- one frame is all a shaderpack needs to start its several-second "entered the water" transition.
+        final Block dryAir = SubAirClient.cameraDryAir(level, pos);
+        if (dryAir == null) {
+            return;
         }
+        // A boat's hull air is a hold, often open to the sky: it reads as air whatever is drawing the frame.
+        if (dryAir != EurekaBlocks.INSTANCE.getSUB_AIR().get()) {
+            cir.setReturnValue(FogType.NONE);
+            return;
+        }
+        // Under a shaderpack it is the pack, not vanilla, that draws the water look, and it takes its cue from
+        // this one call. The interior reads as air unless asked otherwise (the legacy toggle): then the pack is
+        // left believing the eye is in water, and the sea past the windows renders as sea at the price of its
+        // tint reaching the interior. Vanilla's overlay and oxygen meter read the entity, not the camera, so
+        // they stay off either way; vanilla's fog gets its own answer from MixinFogRendererSubAir.
+        if (SubAirClient.shaderPackInUse() && EurekaConfig.CLIENT.getSubmarineShaderLegacyUnderwater()) {
+            return;
+        }
+        cir.setReturnValue(FogType.NONE);
     }
 }
