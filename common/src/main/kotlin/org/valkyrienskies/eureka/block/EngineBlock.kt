@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import net.minecraft.util.RandomSource
+import net.minecraft.world.Containers
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.entity.item.ItemEntity
@@ -125,6 +126,8 @@ class EngineBlock : BaseEntityBlock(
 
         val blockEntity = level.getBlockEntity(pos) as EngineBlockEntity
 
+        // A taken raider's bunker opens on her ration, cut here if conquest has not reached her yet.
+        PirateFittings.ration(blockEntity, level.random)
         player.openMenu(blockEntity)
 
         return InteractionResult.CONSUME
@@ -158,6 +161,21 @@ class EngineBlock : BaseEntityBlock(
     }
 
     override fun onRemove(state: BlockState, level: Level, pos: BlockPos, newState: BlockState, isMoving: Boolean) {
+        // The bunker goes with the engine however she is taken (S28): mined, blown up, shot away. 1.21.11 spills
+        // it from BlockEntity.preRemoveSideEffects; here it is onRemove, before super takes the block entity away.
+        // Same rules and same gate as CannonBlock.onRemove, which has the account: a hull being moved has lost the
+        // block entity before the block, one deleted after its contents were saved is emptied first, and a
+        // player's break has emptied the bunker in playerWillDestroy. A raider pays only as she does there.
+        if (!level.isClientSide && newState.block != this) {
+            (level.getBlockEntity(pos) as? EngineBlockEntity)?.let { engine ->
+                if (engine.pirate && PirateHelm.dropsSuppressedAt(level, pos)) {
+                    engine.clearContent()
+                } else {
+                    PirateFittings.ration(engine, level.random)
+                    Containers.dropContents(level, pos, engine)
+                }
+            }
+        }
         super.onRemove(state, level, pos, newState, isMoving)
 
         if (level.isClientSide) return
@@ -244,15 +262,16 @@ class EngineBlock : BaseEntityBlock(
     }
 
     /**
-     * Spill the bunker when the engine is broken -- but a raider's pays a fixed price.
+     * Spill the bunker when the engine is broken -- but a raider's pays out only her ration.
      *
      * The exact shape of the cannon's magazine rule, for the same reason. An ordinary engine gives back
      * whatever is in her, like any other container. A pirate's cannot: a hull is authored with her engines
      * filled so she will sail forever, and paying a full stack of coal blocks out of each of five would
      * make one conquered sloop worth more fuel than any player would ever mine.
      *
-     * So a taken engine yields a token -- two coal, whatever her slot says. While her wheel still stands
-     * she gives nothing at all, and the bunker is emptied rather than dropped, which is what keeps the
+     * So a taken engine is cut to a ration first -- 2-8 coal, once, at her conquest or the first time she pays
+     * out after it ([PirateFittings.ration]) -- and then gives back whatever is left. While her wheel still
+     * stands she gives nothing at all, and the bunker is emptied rather than dropped, which is what keeps the
      * whole-hull drop rule from having a hole in it here.
      */
     override fun playerWillDestroy(level: Level, pos: BlockPos, state: BlockState, player: Player) {
@@ -264,13 +283,14 @@ class EngineBlock : BaseEntityBlock(
                 level.addFreshEntity(ItemEntity(level, pos.x.toDouble(), pos.y.toDouble(), pos.z.toDouble(), stack))
             }
 
-            when {
-                !blockEntity.pirate -> spill(blockEntity.fuel)
-                PirateHelm.dropsSuppressedAt(level, pos) -> blockEntity.fuel = ItemStack.EMPTY
-                else -> {
-                    blockEntity.fuel = ItemStack.EMPTY
-                    spill(ItemStack(Items.COAL, PirateFittings.PRIZE_COAL))
-                }
+            if (blockEntity.pirate && PirateHelm.dropsSuppressedAt(level, pos)) {
+                blockEntity.fuel = ItemStack.EMPTY
+            } else {
+                PirateFittings.ration(blockEntity, level.random)
+                spill(blockEntity.fuel)
+                // Taken out of the bunker as it goes (S28): the stack now belongs to the item on the ground, and
+                // onRemove, which spills whatever is left on every removal, must not find it there again.
+                blockEntity.fuel = ItemStack.EMPTY
             }
         }
 

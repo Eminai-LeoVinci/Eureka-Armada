@@ -336,6 +336,14 @@ object ShipRepair {
                 // for rather than the one the page was drafted from.
                 val cost = BillOfMaterials.itemFor(info.state)
                 if (cost != null && alteration.isExcluded(cost)) continue
+                // The rest of a bench or a cannon has no price of its own and takes its anchor's verdict --
+                // the same block, so the same item. Left out with it, rather than counted as a part that is
+                // missing and can never be put back.
+                if (BillOfMaterials.anchorOf(info.pos, info.state) != null &&
+                    alteration.isExcluded(info.state.block.asItem())
+                ) {
+                    continue
+                }
                 wanted++
 
                 cursor.set(
@@ -407,9 +415,10 @@ object ShipRepair {
      *
      * Two passes, and the split is load-bearing. Costed blocks go first, in the keel-up order handed in,
      * each one spending its item from the pot or being skipped -- skipped, not stopped at, because the pot
-     * may still hold the makings of blocks further along. Free blocks (door uppers, bed heads -- the halves
-     * whose partner carried the whole price) go second, each only once its partner actually stands, so a
-     * head processed before its foot is never skipped on a full pot and never floated on an empty one.
+     * may still hold the makings of blocks further along. Free blocks (door uppers, bed heads, the rest of a
+     * bench or a cannon -- the parts whose partner carried the whole price) go second, each only once that
+     * partner actually stands, so a head processed before its foot is never skipped on a full pot and never
+     * floated on an empty one.
      *
      * A full pot places everything, which is why this is the ONLY apply: a complete repair is a partial
      * repair that never runs dry.
@@ -471,7 +480,8 @@ object ShipRepair {
      * Whether the block that paid for [state] is actually in the world.
      *
      * A door's upper half stands on its lower; a bed's head lies against its foot, which is one step behind
-     * the way the head faces. Anything else that came through free has no partner to wait for.
+     * the way the head faces; the rest of a bench or a cannon waits for its anchor, the one part the item
+     * was spent on. Anything else that came through free has no partner to wait for.
      */
     private fun partnerStands(level: ServerLevel, pos: BlockPos, state: BlockState): Boolean {
         if (state.hasProperty(DOUBLE_HALF) && state.getValue(DOUBLE_HALF) == UPPER) {
@@ -480,6 +490,9 @@ object ShipRepair {
         if (state.hasProperty(BED_PART) && state.getValue(BED_PART) == HEAD) {
             val facing = state.getValue(BED_FACING)
             return level.getBlockState(pos.relative(facing.opposite)).block == state.block
+        }
+        BillOfMaterials.anchorOf(pos, state)?.let { anchor ->
+            return level.getBlockState(anchor).block == state.block
         }
         return true
     }

@@ -92,7 +92,7 @@ object PathCommand {
         val motion = path.motion
         if (motion == null) {
             src.sendSuccess({
-                Component.literal("  No timing recorded -- SHIFT+P only. Record it again to replay it.")
+                Component.literal("  No timing recorded -- Follow Route only. Record it again to play it back.")
             }, false)
             return 1
         }

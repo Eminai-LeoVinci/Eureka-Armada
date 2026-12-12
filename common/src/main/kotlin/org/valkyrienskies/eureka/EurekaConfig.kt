@@ -30,10 +30,10 @@ object EurekaConfig {
     //  - ASSEMBLY-TIME knobs (maxShipBlocks, blockBlacklist, terrainPocketMaxBlocks, diagonals, the
     //    Auto-Shipwright whitelists). These are consumed by ShipHelmBlockEntity while the ship is being
     //    built, when no ship -- and therefore no category -- exists yet, so they CANNOT be per-category.
-    //  - BUOYANCY AND LIFT (floaterBuoyantFactorPerKg, maxFloaterBuoyantFactor, massPerBalloon,
-    //    balloonLiftMultiplier, maxBalloonsPerEngine, assemblerBalloonAscendRate). These are deliberately
-    //    global even though they could technically be split. A hybrid ship changes category in mid-air the
-    //    moment its keel touches water; if lift changed with it, the ship would sink or leap at the
+    //  - BUOYANCY AND LIFT (floaterBuoyantFactorPerKg, maxFloaterBuoyantFactor, the floater and balloon boosts,
+    //    massPerBalloon, balloonLiftMultiplier, maxBalloonsPerEngine, assemblerBalloonAscendRate). These are
+    //    deliberately global even though they could technically be split. A hybrid ship changes category in
+    //    mid-air the moment its keel touches water; if lift changed with it, the ship would sink or leap at the
     //    waterline. These same numbers are also what sizes a hull at assembly time. Categories change how a
     //    ship HANDLES, never whether it floats.
     //  - Everything shared: path/follow gains, cruise hold times, engine internals, debug toggles.
@@ -65,6 +65,9 @@ object EurekaConfig {
     // the three presets can be read side by side. The fastest and most manoeuvrable of the three.
     @JvmStatic
     fun boatDefaults(s: ShipHandling) {
+        // (N05)(N15) The boat's hard caps (A2): 25 ahead, 20 astern. A misfit afloat has them too (B2).
+        s.topSpeedCap = 25.0
+        s.reverseSpeedCap = 20.0
         s.maxSpeedFromEngines = 50.0
         s.maxReverseSpeedFromEngines = 50.0
         s.turnSpeed = 1.0
@@ -98,6 +101,9 @@ object EurekaConfig {
     @JvmStatic
     fun airshipDefaults(s: ShipHandling) {
         boatDefaults(s)
+        // (N05)(N15) The airship's hard caps (A2): 30 ahead, 20 astern.
+        s.topSpeedCap = 30.0
+        s.reverseSpeedCap = 20.0
         // Power, because an airship carries its weight on engines rather than on water, and the heat floor
         // above means the way to make one move is more power and not more patience. engineHeatGain itself is
         // deliberately left at the base value -- that is the trap the note describes, not a dial.
@@ -126,16 +132,20 @@ object EurekaConfig {
         s.speedMassScale = 2.0
         // Vertical authority: an airship climbs and dives on its own lift rather than on a waterline.
         s.baseImpulseElevationRate = 15.0
-        s.baseImpulseDescendRate = 15.0
+        // (D07) Delivered in full now, so 7.5 keeps the airship's descent where it was (B5): the old controller halved
+        // the 15. Moved for files still on 15 by DefaultsChange 6 (EurekaConfigLoader).
+        s.baseImpulseDescendRate = 7.5
         s.balloonElevationMaxSpeed = 15.0
         // Quicker than a hull, well short of the engine-independent 24/r ceiling. turnAcceleration is the one
         // that decides whether a sustained hold reaches that ceiling; at 10 it got there in about two seconds,
         // which reads as a ship on a swivel.
         s.turnSpeed = 2.0
         s.turnAcceleration = 4.0
-        // Throttle ramp. linearMassScaling is what dominates on a heavy hull -- at 2e-4 a 1.5M kg ship draws
-        // 300 against linearBaseMass's 70 -- so halving it, not raising the base, is what lets an airship
-        // spool up better than a boat of the same mass.
+        // Coast-down. (speed) A held W or S opens the throttle in throttleRampSeconds on any hull, unless the ship
+        // sets her own Ramp time in the helm's Speed Handling pop-up; what linearMassScaling still decides is her
+        // default Release cut-off -- how she carries her way once the key is let go, never longer than
+        // throttleCoastMaxSeconds -- and how hard Stabilize brakes: at 2e-4 a 1.5M kg ship draws 300 against
+        // linearBaseMass's 70, so halving it is what lets an airship settle sooner than a boat of the same mass.
         s.linearMassScaling = 0.0001
         s.linearBaseMass = 70.0
         // A stronger brake for a hull nobody is steering.
@@ -152,6 +162,9 @@ object EurekaConfig {
     @JvmStatic
     fun submarineDefaults(s: ShipHandling) {
         boatDefaults(s)
+        // (N05)(N15) The submarine's hard caps (A2): 15 both ways. Only 1.21.11 selects this category today.
+        s.topSpeedCap = 15.0
+        s.reverseSpeedCap = 15.0
         s.maxSpeedFromEngines = 50.0
         s.maxReverseSpeedFromEngines = 50.0
         s.turnSpeed = 0.4
@@ -280,16 +293,15 @@ object EurekaConfig {
         var messageSeconds = 3.5
 
         @JsonSchema(
-            description = "Seconds SHIFT+R or SHIFT+P must be HELD for the destructive half of the key -- " +
-                "discarding a recording, releasing a ship from its route. Tapping either does the ordinary " +
-                "thing instead (start recording; play, pause or resume). A ring around the crosshair fills as " +
-                "you hold, and the action fires when it closes. Default 2.0."
+            description = "Unused since 0.1.3, when the Routes wheel (SHIFT+R) replaced the keys that were " +
+                "held -- holding SHIFT+R to discard a recording, SHIFT+P to release a route. Kept so a " +
+                "config that still has it loads. Default 2.0."
         )
         var pathHoldSeconds = 2.0
 
         @JsonSchema(
-            description = "Whether the ship hotkeys (record, fly route, show routes, follow, crew) require " +
-                "Sneak to be held. Keep it on for a keyboard -- the Sneak chord is what stops R, P, H, F and " +
+            description = "Whether the ship hotkeys (routes, show routes, follow, crew) require " +
+                "Sneak to be held. Keep it on for a keyboard -- the Sneak chord is what stops R, H, F and " +
                 "C firing ship actions during ordinary play. Turn it OFF for a controller profile: bind the " +
                 "actions to spare buttons in your controller mod and each fires on a plain press, no " +
                 "crouch-chord needed. With it off, pressing the bare KEYBOARD keys fires them too, so this " +
@@ -476,6 +488,13 @@ object EurekaConfig {
             description = "Report cruise control and auto-pilot being engaged and disengaged. Default true."
         )
         var cruiseStatus = true
+
+        // (halt) The halt line (the Fabric client's HelmKeys and PathHud).
+        @JsonSchema(
+            description = "Show the small Halting / Halted line above the hotbar while H is held at a helm. " +
+                "Default true."
+        )
+        var helmHalt = true
         // endregion
 
         // region Shipwright
@@ -598,11 +617,34 @@ object EurekaConfig {
 
         // These are real m/s now. They used to be tripled by baseSpeed on the way into the physics, so the
         // old 24.0/12.0 delivered ~72/~36; the defaults are raised to match, leaving ship speeds unchanged.
-        @JsonSchema(description = "Max speed in m/s of a ship with engines (actual max speed varies with engines and mass.)")
+        @JsonSchema(
+            description = "The engine curve's own ceiling in m/s: the speed her engines approach with mass and " +
+                "engine count (more engines, lighter hull: nearer it). Her hard top speed is topSpeedCap."
+        )
         var maxSpeedFromEngines = 70.0
 
-        @JsonSchema(description = "Max reverse speed in m/s of a ship with engines")
+        @JsonSchema(
+            description = "The engine curve's own ceiling astern in m/s. Her hard top speed astern is reverseSpeedCap."
+        )
         var maxReverseSpeedFromEngines = 36.0
+
+        // (N05)(N15) The hard caps, one table for all three versions (A2, 12-07): new keys, so they reach existing
+        // files on their own. Per category in boatDefaults / airshipDefaults / submarineDefaults; this base value is
+        // a misfit's on land and the fallback.
+        @JsonSchema(
+            description = "Hard top speed ahead in m/s: however many engines she carries, a ship goes no faster -- a " +
+                "powerful one reaches it part-way through the throttle -- and the helm's Top Speed and a typed " +
+                "cruise speed stop at it. Per category: airship 30, boat 25, submarine 15. In server it is the " +
+                "cap of a hull with no floaters and no balloons out of the water (30); afloat such a hull counts as " +
+                "a boat. A hybrid eases from one cap to the other as she crosses the waterline. Default 30."
+        )
+        var topSpeedCap = 30.0
+
+        @JsonSchema(
+            description = "Hard top speed astern in m/s, never above topSpeedCap. Per category: airship 20, boat 20, " +
+                "submarine 15. Default 20."
+        )
+        var reverseSpeedCap = 20.0
 
         @JsonSchema(description = "The speed at which the ship stabilizes")
         var stabilizationSpeed = 10.0
@@ -622,13 +664,32 @@ object EurekaConfig {
 
         // Sensitivity of the up/down impulse buttons.
         // TODO maybe should be moved to VS2 client-side config?
-        @JsonSchema(description = "Vertical sensitivity when ascending")
+        // (D07)(N08) Delivered in full now: the controller used to halve all three. A value tuned by hand before that
+        // now gives twice what it gave (only the untouched airship descent is moved, DefaultsChange 6), so each
+        // description says so: halve it to keep the old feel.
+        @JsonSchema(
+            description = "Climb rate in m/s with Space held, before the balloons' bonus (balloonElevationMaxSpeed). " +
+                "She climbs at the rate she is asked for, never faster than 10 m/s or her top speed with the " +
+                "engines running now, and only as fast as her spare balloon lift can carry her. Since 0.1.3 " +
+                "(12-08) it is delivered in full, where she used to make half of it: halve a value set by hand " +
+                "before then to keep its old feel."
+        )
         var baseImpulseElevationRate = 5.0
 
-        @JsonSchema(description = "Vertical sensitivity when descending")
+        @JsonSchema(
+            description = "Descent rate in m/s with V held, eased in so her balloons never let go at once, and " +
+                "never faster than 10. Airships 7.5. Since 0.1.3 (12-08) it is delivered in full, where she used " +
+                "to make half of it: halve a value set by hand before then to keep its old feel (an airship's " +
+                "untouched 15 is moved to 7.5 for you)."
+        )
         var baseImpulseDescendRate = 10.0
 
-        @JsonSchema(description = "The max elevation speed boost gained by having extra extra balloons")
+        @JsonSchema(
+            description = "The most her balloons add to the climb rate asked for, in m/s, nearly all of it with " +
+                "any balloons aboard. The climb still stops at 10 m/s or her top speed. Since 0.1.3 (12-08) it is " +
+                "delivered in full, where she used to make half of it: halve a value set by hand before then to " +
+                "keep its old feel."
+        )
         var balloonElevationMaxSpeed = 5.5
 
         // Higher numbers make the ship accelerate to max speed faster
@@ -702,7 +763,13 @@ object EurekaConfig {
         @JsonSchema(description = "Less stabilization at higher speed.")
         var unscaledInstability = 0.1
 
-        @JsonSchema(description = "How fast a ship will stop and accelerate.")
+        // (speed) The coast it sets is now a ship's default Release cut-off, capped at throttleCoastMaxSeconds.
+        @JsonSchema(
+            description = "How slowly a ship coasts down once the throttle is let go, and how gently Stabilize " +
+                "brakes (higher = slower). The coast sets a ship's default Release cut-off in the helm's Speed " +
+                "Handling pop-up: within throttleCoastMaxSeconds she coasts as this has her, a heavier ship stops " +
+                "within the cap instead. Stabilize still reads it in full."
+        )
         var linearMassScaling = 0.0002
 
         // Must be positive. higher value will case slower acceleration and deceleration.
@@ -712,6 +779,42 @@ object EurekaConfig {
         //when value is same as linearMaxMass, actual value will be 1/3. actual value will be close to linearMaxMass when 5 times over
         @JsonSchema(description = "Max smoothing value, will smooth out before reaching max value.")
         var linearMaxMass = 10000.0
+
+        @JsonSchema(
+            description = "Throttle ramp: roughly how many seconds a held W or S takes to open the throttle, " +
+                "whatever the ship's mass -- two thirds of the way in this time, nearly all of it in three times " +
+                "as long -- and S held against her way to swing it from full ahead through nothing. A light ship " +
+                "whose own ramp is quicker keeps it. It sets her default Ramp time and Brake time in the helm's " +
+                "Speed Handling pop-up; a ship that sets her own is timed by those instead. 0 = at once. " +
+                "Default 1.5."
+        )
+        var throttleRampSeconds = 1.5
+
+        // (speed) The Speed Handling defaults that are not worked out from her mass and engines, and the cap on the one
+        // that is: her default Release cut-off (EurekaShipControl.resolveSpeedLaw).
+        @JsonSchema(
+            description = "Hold time: how long (seconds) W or S is held before a ship speeds up past her base " +
+                "speed. A tap shorter than this only nudges her. A ship can set her own in the helm's Speed " +
+                "Handling pop-up. 0 = no crawl stage. Default 0.0."
+        )
+        var throttleHoldSeconds = 0.0
+
+        @JsonSchema(
+            description = "The longest a ship takes by default to coast to a stop from her top speed once W and S " +
+                "are let go with no cruise holding her speed, in seconds. Her default Release cut-off (the helm's " +
+                "Speed Handling pop-up) is how long her mass-based coast (linearMassScaling) took to bleed to 5% " +
+                "of her top speed, capped at this: a light ship, whose coast is quicker, keeps hers, and a heavy " +
+                "one stops within it. A ship can set her own in the pop-up. 0 = no cap. Default 20.0."
+        )
+        var throttleCoastMaxSeconds = 20.0
+
+        @JsonSchema(
+            description = "Astern delay: once S, held against her way, has braked a ship to a stop, how long " +
+                "(seconds) she waits before going astern, and W the same going astern. S pressed from a standstill " +
+                "backs at once. A ship can set her own in the helm's Speed Handling pop-up. 0 = she backs at once. " +
+                "Default 0.0."
+        )
+        var throttleAsternDelay = 0.0
 
         @JsonSchema(description = "Max unscaled speed in m/s without engines.")
         var linearCasualSpeed = 3.0
@@ -765,11 +868,41 @@ object EurekaConfig {
         @JsonSchema(description = "Fuel burn time multiplier")
         var engineFuelMultiplier = 2f
 
+        // 50k / 1.0 again since 12-08 (125k / 2.0 from 0.1.3 until then): a big hull's extra lift now comes from the
+        // floater boost below, which leaves a raft as she always was. A file still on 125k / 2.0 moves back on load
+        // (EurekaConfigLoader change 5); any later change to these two goes into changedDefaults as well.
         @JsonSchema(description = "The amount extra that each floater will make the ship float, per kg mass")
         var floaterBuoyantFactorPerKg = 50_000.0
 
-        @JsonSchema(description = "The maximum amount extra each floater will multiply the buoyant force by, irrespective of mass")
+        @JsonSchema(
+            description = "Caps what one fifteenth of a floater adds to the buoyant factor, whatever the ship's " +
+                "mass, floater boost included. An unpowered floater is 15 fifteenths, so it adds at most 15x this " +
+                "(15 at the default); the cap only binds on hulls under floaterBuoyantFactorPerKg / (15 x this) kg, " +
+                "about 3.3 t at the defaults."
+        )
         var maxFloaterBuoyantFactor = 1.0
+
+        // The floater boost (12-08 request), shaped like the engine boost: past a count, each one is worth more.
+        // BuoyancyMath.floaterFactor is the one formula the physics, the hold, /vs get-ship-weight and the
+        // Auto-Shipwright all use. New settings, so no changedDefaults entry: a file without them reads the defaults.
+        @JsonSchema(
+            description = "Floater boost: how many floaters make one step. Every this many floaters aboard add " +
+                "floaterBoostPerStep to what ALL of her floaters lift, so a big ship needs fewer floaters for her " +
+                "weight, while a raft with fewer than this floats exactly as without the boost. Counted in " +
+                "full-strength floaters, to the nearest whole one: one dimmed by redstone counts for the share it " +
+                "still lifts, so a light trim does not cost a step, and one switched fully off counts for nothing. " +
+                "Ships welded into an armada count their floaters together. 0 turns the boost off. Default 10."
+        )
+        var floatersPerBoostStep = 10
+
+        @JsonSchema(
+            description = "Floater boost: the extra lift each step gives, as a share of what her floaters lift " +
+                "(0.05 = 5%). At the defaults 20 floaters lift 10% more than 20 plain floaters, 100 lift 50% more " +
+                "and 200 lift twice as much. The Auto-Shipwright fits the fewest floaters that reach her waterline " +
+                "with the boost counted in, and /vs get-ship-weight and the helm's fit readout count it too. 0 " +
+                "turns the boost off. Default 0.05."
+        )
+        var floaterBoostPerStep = 0.05
 
         // Do i need to explain? the mass 1 baloon gets to float
         @JsonSchema(description = "Amount of mass in kg a balloon can lift")
@@ -782,6 +915,25 @@ object EurekaConfig {
                 "separate system: see floaterBuoyantFactorPerKg / maxFloaterBuoyantFactor."
         )
         var balloonLiftMultiplier = 1.0
+
+        // The balloon boost (12-08 request): the floater boost's shape, off by default, so balloons lift exactly as
+        // they always have and the Auto-Shipwright's balloon counts stay where they were.
+        @JsonSchema(
+            description = "Balloon boost: how many balloons make one step. Every this many balloons aboard add " +
+                "balloonBoostPerStep to what ALL of her balloons lift. Ships welded into an armada count their " +
+                "balloons together. 0 turns the boost off. Default 10."
+        )
+        var balloonsPerBoostStep = 10
+
+        @JsonSchema(
+            description = "Balloon boost: the extra lift each step gives, as a share of what her balloons lift " +
+                "(0.05 = 5%). Default 0: no boost, every balloon lifts massPerBalloon x balloonLiftMultiplier, " +
+                "whatever their number. Raise it to make balloons worth more in quantity on your server; with " +
+                "0.05, 100 balloons lift 50% more. The Auto-Shipwright and /vs get-ship-weight count it in. Where " +
+                "maxBalloonsPerEngine limits balloons, the boost counts every balloon aboard and the engine limit " +
+                "then scales the lift."
+        )
+        var balloonBoostPerStep = 0.0
 
         @JsonSchema(
             description = "How submerged the ship must be (fraction 0..1) to count as being on the water, which " +
@@ -821,19 +973,19 @@ object EurekaConfig {
         )
         var enableTurnCruise = true
 
+        // (Q/E sway) The description names Drop and Inventory, which sway her at a helm too.
         @JsonSchema(
             description = "Default headway in m/s under which a boat can sway -- slide sideways without " +
-                "turning. Below it Space sways her right and V left instead of climbing or diving, and the Sway " +
-                "row on the helm's Boats & Ships tab can be used, so a hybrid has to get under way past it " +
-                "before she can take off. Each ship can set her own in the helm's Sway Handling pop-up. " +
+                "turning -- on the Sway left and Sway right keys (the arrow keys by default) or on Drop and " +
+                "Inventory (Q and E by default), or from the Sway row on the helm's Boats & Ships tab. Space and " +
+                "V climb and dive at any speed. Each ship can set her own in the helm's Sway Handling pop-up. " +
                 "Default 0.5."
         )
         var swayGateSpeed = 0.5
 
         @JsonSchema(
             description = "Default top sway speed in m/s: how fast a boat slides sideways. Each ship can set " +
-                "her own in the helm's Sway Handling pop-up. Never above the boat speed cap (baseSpeed + " +
-                "maxSpeedFromEngines in serverBoat). Default 2.0."
+                "her own in the helm's Sway Handling pop-up. Never above 5. Default 2.0."
         )
         var swayMaxSpeed = 2.0
 
@@ -849,6 +1001,83 @@ object EurekaConfig {
                 "pop-up. Default 80."
         )
         var swaySpeedReduction = 80.0
+
+        // Land mode (D04, A11): a water ship run aground crawls at 1-3 m/s by her weight, with or without engines, and
+        // turns slowly. New settings, so no changedDefaults entry: a file without them reads the defaults.
+        @JsonSchema(
+            description = "Land speed in m/s of a light water ship run aground -- a hull with floaters that her " +
+                "balloons, if any, are not carrying, out of the water for half a second with her keel on the " +
+                "ground: what she crawls at on land, with or without engines, at landMassLight and under. Heavier " +
+                "hulls crawl slower, down to landSpeedHeavy. Hulls with no floaters and no balloons are not water " +
+                "ships and keep landThrustAssist. Ground friction takes a little off (an estimated 0.25 m/s on " +
+                "grass). Default 3.0."
+        )
+        var landSpeedLight = 3.0
+
+        @JsonSchema(
+            description = "Land speed in m/s of a heavy water ship run aground, at landMassHeavy and over. Between " +
+                "landMassLight and landMassHeavy every tenfold in mass costs the same step, so the default takes " +
+                "about 0.85 m/s per tenfold. Ground friction takes a little off (an estimated 0.25 m/s on grass), " +
+                "so the default keeps the heaviest hulls at about 1 m/s. Default 1.3."
+        )
+        var landSpeedHeavy = 1.3
+
+        @JsonSchema(
+            description = "Mass in kg at and under which a water ship run aground crawls at landSpeedLight " +
+                "(a raft). Default 50000."
+        )
+        var landMassLight = 50_000.0
+
+        @JsonSchema(
+            description = "Mass in kg at and over which a water ship run aground crawls at landSpeedHeavy. " +
+                "Default 5000000."
+        )
+        var landMassHeavy = 5_000_000.0
+
+        @JsonSchema(
+            description = "How fast a water ship run aground turns: her ends swing at this share of her land " +
+                "speed, never faster than she turns afloat (her base turn rate, or her own Turn setting where that " +
+                "is lower). Ground friction takes some of it, more on grippier ground. Raising it turns heavier " +
+                "hulls faster, up to that afloat rate, which hulls under about 750 t already turn at by default. " +
+                "0 gives her the turning she has afloat, which ground friction mostly stops. Default 0.5."
+        )
+        var landTurnFactor = 0.5
+
+        // V on the water (N20, A6, A11): holding V lowers a hull afloat toward a depth cap set by her freeboard, and
+        // letting go floats her back up. New settings, so no changedDefaults entry: a file without them reads the
+        // defaults.
+        @JsonSchema(
+            description = "How deep V on the water can lower a hull, as a share of her freeboard: the height above " +
+                "her keel where water would come aboard (the top of her gunwale, a sill or a gunport). Holding V " +
+                "lowers her gently, slower the deeper she goes, until her keel is this share of her freeboard under " +
+                "the water; letting go floats her back up. Never nearer her deck than waterSinkDeckGuard. Any hull " +
+                "afloat and not flying takes it: a boat, a hybrid with her flight off, a ship with Flight Off " +
+                "ticked; a submarine dives on V instead. Until V has keys of its own, V sways under a ship's Sway " +
+                "below speed, so she needs that much headway. 0 turns it off. Default 0.5."
+        )
+        var waterSinkDepthShare = 0.5
+
+        @JsonSchema(
+            description = "Blocks of freeboard V on the water always leaves a hull: her keel never goes deeper " +
+                "than her freeboard less this, so her deck never floods. A raft one block thick goes at most half " +
+                "a block under at the default. Default 0.5."
+        )
+        var waterSinkDeckGuard = 0.5
+
+        @JsonSchema(
+            // (N19/N20 review) The ceiling is EurekaShipControl.SINK_SPEED_MAX.
+            description = "How fast V on the water lowers a hull near the surface, in blocks per second. She " +
+                "slows as she nears her depth cap. At most 0.75, the default: any faster and she overshoots her " +
+                "cap past the deck guard, so a higher value reads as 0.75. Lower it for a gentler sink. Default 0.75."
+        )
+        var waterSinkSpeed = 0.75
+
+        @JsonSchema(
+            description = "When true, V on the water lowers only a hull with a balloon: a hybrid with her flight " +
+                "off, or a ship with Flight Off ticked. Plain boats are not lowered. Default false: every hull " +
+                "afloat and not flying, except a submarine."
+        )
+        var waterSinkNeedsBalloons = false
 
         // Chance that if side will pop, its this chance per side
         @JsonSchema(description = "Chance for popped balloons to pop adjacent balloons, per side")
@@ -951,12 +1180,12 @@ object EurekaConfig {
         // endregion
 
         // region Path recording
-        // Ship paths: a pilot records a loop by flying it (SHIFT+R on deck), the recording closes when the ship
-        // returns to its start, and any ship can then fly it. Heading always comes from the recorded line's own
-        // tangent; SPEED depends on which of the two playback modes is used. SHIFT+P flies the geometry alone and
-        // leaves the throttle to the pilot's cruise setting (the original behaviour); CTRL+SHIFT+P replays the
-        // whole recording, including how fast the ship was going at each point and how long it sat still. See
-        // the `path` package.
+        // Ship paths: a pilot records a loop by flying it (Record Route on the SHIFT+R wheel), the recording
+        // closes when the ship returns to its start, and any ship can then fly it. Heading always comes from the
+        // recorded line's own tangent; SPEED depends on which of the wheel's two modes is used. Follow Route flies
+        // the geometry alone and leaves the throttle to the pilot's cruise setting (the original behaviour);
+        // Playback Route replays the whole recording, including how fast the ship was going at each point and
+        // how long it sat still. See the `path` package.
 
         @JsonSchema(
             description = "Path recording: how far the ship must travel before another point is recorded, in " +
@@ -998,8 +1227,9 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Path recording: also record WHEN the ship reached each point, and how long it sat " +
-                "still, so the route can be replayed exactly as flown (CTRL+SHIFT+P). Costs a little save file " +
-                "per route. Turning this off does not affect SHIFT+P, which never used timing. Default true."
+                "still, so the route can be replayed exactly as flown (Playback Route). Costs a little save " +
+                "file per route. Turning this off does not affect Follow Route, which never used timing. " +
+                "Default true."
         )
         var pathRecordTiming = true
 
@@ -1148,7 +1378,7 @@ object EurekaConfig {
         var pathCornerMinSpeed = 2.0
 
         @JsonSchema(
-            description = "Replay playback (CTRL+SHIFT+P): how fast the recording's own clock runs, so one " +
+            description = "Playback Route: how fast the recording's own clock runs, so one " +
                 "recording can be flown briskly or gently without re-recording. The SHAPE is kept either way -- " +
                 "a careful take-off stays proportionally careful, and recorded stops still last as recorded. " +
                 "1.0 flies it exactly as recorded. Default 1.0."
@@ -1274,7 +1504,8 @@ object EurekaConfig {
         @JsonSchema(
             description = "Ship following: smallest gap of clear water held alongside the leader, in blocks. " +
                 "The gap is measured hull to hull, not centre to centre -- both hulls' own widths are added on " +
-                "top of it -- and it is what two of the smallest possible ships would hold. Default 4.0."
+                "top of it -- and it is what two of the smallest possible ships would hold. The gap kept astern " +
+                "of the leader starts here too (see followTrailGapStep). Default 4.0."
         )
         var followGapBase = 4.0
 
@@ -1356,8 +1587,9 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Ship following: how hard a follower may back up, in m/s, when it has overshot its " +
-                "station. Small on purpose -- normally it just eases off and lets the leader draw ahead. " +
-                "Default 2.0."
+                "station. Small on purpose -- normally it just eases off and lets the leader draw ahead. Also " +
+                "how much slower than the leader a ship goes while dropping back to change sides, where it " +
+                "counts as at least 1.0, so that a change of sides always gets round. Default 2.0."
         )
         var followReverseSpeed = 2.0
 
@@ -1391,9 +1623,11 @@ object EurekaConfig {
         var followAcceleration = 5.0
 
         @JsonSchema(
-            description = "Ship following: leader speed in m/s below which a follower that has caught up stops " +
-                "keeping station and CIRCLES the leader instead. Two ships following each other circle " +
-                "regardless of this. Default 1.5."
+            description = "Ship following: leader speed in m/s below which she counts as stopped, for circling. " +
+                "A ship ordered to Circle trails astern of a leader going faster than this, and starts circling " +
+                "once the leader has stayed below it for followStopSeconds. A pirate's pursuit, which keeps " +
+                "station alongside, starts its laps as soon as it has caught up with a leader below it. Two " +
+                "ships following each other circle regardless of this. Default 2.0."
         )
         var followCircleBelow = 2.0
 
@@ -1428,6 +1662,46 @@ object EurekaConfig {
                 "would flip between port and starboard every tick. Raise it to make sides stickier. Default 0.5."
         )
         var followSideFlipMargin = 0.5
+
+        @JsonSchema(
+            description = "Ship following: blocks of footprint that buy one more block of clear water ASTERN of " +
+                "the leader -- for a ship following Behind, for a Circling order trailing a leader under way, " +
+                "and for the point a ship changing sides crosses behind her. The same rule as the beam gap (from " +
+                "followGapBase, the two ships' footprints averaged, rounded down) in finer steps, because a ship " +
+                "needs more room astern of another than beside her. At the defaults two 5-block rafts trail 6 " +
+                "blocks apart, two 40-block ships 20 and two 70-block galleons 32. 0 = always followGapBase. " +
+                "Default 2.5."
+        )
+        var followTrailGapStep = 2.5
+
+        @JsonSchema(
+            description = "Ship following: the most clear water a follower ever leaves astern of her leader, in " +
+                "blocks, hull to hull. Reached at a footprint of 70 with the default base and step. Default 32.0."
+        )
+        var followTrailGapMax = 32.0
+
+        @JsonSchema(
+            description = "Ship following: blocks a ship swings out past her station as she drops back to change " +
+                "sides. A follower ordered from one beam of the leader to the other -- or anywhere else across " +
+                "the leader's hull -- never cuts across her: she eases off, turns gently away by this much (out " +
+                "past any ship queued astern of her on that side first), drops back astern of the leader and of " +
+                "any ship keeping station there, crosses, and comes up the far side. However large this is, or " +
+                "however short followLookahead, the turn away beside the leader is held to an angle her stern " +
+                "can swing through clear of the hull inside her: a few degrees for a big ship. A ship already " +
+                "astern crosses over at her own depth, once past any ship on the far beam there. 0 = drop " +
+                "straight back along her own line. Default 3.0."
+        )
+        var followSwapVeer = 3.0
+
+        @JsonSchema(
+            description = "Ship following: seconds the leader must stay below followCircleBelow before a ship " +
+                "ordered to Circle her counts her as stopped and starts circling; until then she trails astern. " +
+                "The leader counts as under way again once she has held 0.5 m/s above followCircleBelow for a " +
+                "second, and the follower falls in astern of her until she stops again. The two speeds and the " +
+                "wait keep a leader drifting near the line from flipping her follower back and forth. " +
+                "Default 2.0."
+        )
+        var followStopSeconds = 2.0
         // endregion
 
         // region Crew (Sneak+C -- see the org.valkyrienskies.eureka.crew package)
@@ -2085,7 +2359,8 @@ object EurekaConfig {
         var pirateDamageSinkMaxMetersPerSecond = 2.5
 
         @JsonSchema(
-            description = "Below this integrity a pirate ship goes ungoverned and ragdolls -- which is what " +
+            description = "Below this integrity a pirate ship goes ungoverned: her wheel is struck and she is " +
+                "held for the conquest window (pirateConquestFreezeMinutes), then founders -- which is what " +
                 "conquering one by gunfire means. Default 60: a player's ship must be shot to 45 before " +
                 "she is anyone's, a raider only to 60, so a prize can be taken before she is scrap."
         )
@@ -2239,9 +2514,9 @@ object EurekaConfig {
         @JsonSchema(
             description = "How long after touching down a wreck waits before breaking up, in seconds. The " +
                 "clock starts on first contact and never restarts, so a hull that keeps sliding still comes " +
-                "apart on schedule. She will still wait beyond this for anyone aboard to leave. Default 15.0."
+                "apart on schedule. She will still wait beyond this for anyone aboard to leave. Default 30.0."
         )
-        var wreckGroundTimerSeconds = 15.0
+        var wreckGroundTimerSeconds = 30.0
 
         @JsonSchema(
             description = "How far outside a wreck, in blocks, still counts as being aboard her for the " +
@@ -2258,12 +2533,12 @@ object EurekaConfig {
         var wreckPirateHelmNeedsCrewDead = true
 
         @JsonSchema(
-            description = "Whether the one-minute conquest window happens only when a player is actually " +
-                "aboard as the wheel breaks. On, a prize nobody boarded starts falling at once and is a " +
-                "wreck to be salvaged rather than a hull to be claimed. Off, every conquest hangs for the " +
-                "full window whether or not anyone came. Default true."
+            description = "Whether the conquest window happens only when a player is actually aboard as the " +
+                "wheel breaks. On, a prize nobody boarded starts falling at once and is a wreck to be " +
+                "salvaged rather than a hull to be claimed. Off, every conquest holds for the full window " +
+                "whether or not anyone came. Default false."
         )
-        var wreckPirateHoldNeedsPlayer = true
+        var wreckPirateHoldNeedsPlayer = false
         // endregion
 
         // region Pirate ships
@@ -2370,11 +2645,12 @@ object EurekaConfig {
         var pirateRespawnMinutes = 5.0
 
         @JsonSchema(
-            description = "How long a conquered pirate ship hangs FROZEN in place after its wheel breaks, " +
-                "in minutes. Placing any helm aboard inside this window claims the vessel, guns and all; " +
-                "letting it close cuts her loose to founder, settle on the seabed, and break up. Default 0.25."
+            description = "How long a conquered pirate ship holds after its wheel breaks, in minutes: afloat " +
+                "and upright, settling a little by her size, with a countdown to everyone near her. Placing " +
+                "any helm aboard inside this window claims the vessel, guns and all; letting it close cuts " +
+                "her loose to founder, settle on the seabed, and break up. Default 0.5."
         )
-        var pirateConquestFreezeMinutes = 0.25
+        var pirateConquestFreezeMinutes = 0.5
 
         @JsonSchema(
             description = "How long a conquered site waits before regenerating a fresh pirate ship, in " +
@@ -2455,10 +2731,10 @@ object EurekaConfig {
         @JsonSchema(
             description = "Pirate guns stop consuming powder and shot. The magazines must still be STOCKED " +
                 "-- an empty gun stays silent, and authored hulls still decide which guns can speak -- but " +
-                "nothing is deducted, so a long fight never runs the batteries dry and boarders find the " +
-                "magazines as full as the author left them. Default TRUE: a raider is furniture of the " +
-                "fight, not a magazine to be looted -- her crew never run dry, and her guns give nothing at all when " +
-                "broken, so cannons are won from the holds and nowhere else."
+                "nothing is deducted, so a long fight never runs the batteries dry. Default TRUE: a raider is " +
+                "furniture of the fight, not a magazine to be looted -- her crew never run dry, her guns give " +
+                "nothing while her wheel stands, and once it falls each is cut, once, to a ration of 4-8 " +
+                "powder and 1-4 shot."
         )
         var pirateCannonInfiniteAmmo = true
 
@@ -2469,7 +2745,7 @@ object EurekaConfig {
                 "same curve, so she makes exactly the power an honest engine would. Default TRUE, and for " +
                 "the same reason her magazines are bottomless: a raider who runs out of coal halfway " +
                 "through a chase is not a raider, she is scenery. Her bunkers give nothing when broken " +
-                "while her wheel stands, and two coal per engine once it falls."
+                "while her wheel stands; once it falls each engine is cut, once, to a ration of 2-8 coal."
         )
         var pirateEngineInfiniteFuel = true
 

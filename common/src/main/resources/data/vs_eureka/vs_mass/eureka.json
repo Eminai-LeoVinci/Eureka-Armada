@@ -1,6 +1,34 @@
 [
   {
-    "block": "vs_eureka:ship_helm",
+    "block": "vs_eureka:oak_ship_helm",
+    "mass": 350.0
+  },
+  {
+    "block": "vs_eureka:spruce_ship_helm",
+    "mass": 350.0
+  },
+  {
+    "block": "vs_eureka:birch_ship_helm",
+    "mass": 350.0
+  },
+  {
+    "block": "vs_eureka:jungle_ship_helm",
+    "mass": 350.0
+  },
+  {
+    "block": "vs_eureka:acacia_ship_helm",
+    "mass": 350.0
+  },
+  {
+    "block": "vs_eureka:dark_oak_ship_helm",
+    "mass": 350.0
+  },
+  {
+    "block": "vs_eureka:crimson_ship_helm",
+    "mass": 350.0
+  },
+  {
+    "block": "vs_eureka:warped_ship_helm",
     "mass": 350.0
   },
   {

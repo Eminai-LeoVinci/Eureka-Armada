@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.SnowLayerBlock
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.phys.AABB
 import org.joml.AxisAngle4d
 import org.joml.Matrix4d
@@ -40,6 +41,7 @@ import org.valkyrienskies.mod.common.VS2ChunkAllocator
 import org.valkyrienskies.mod.common.entity.ShipMountingEntity
 import org.valkyrienskies.eureka.entity.DeckSeat
 import org.valkyrienskies.mod.common.executeIf
+import org.valkyrienskies.mod.common.inAssemblyBlacklist
 import org.valkyrienskies.mod.common.isTickingChunk
 import org.valkyrienskies.mod.common.networking.PacketRestartChunkUpdates
 import org.valkyrienskies.mod.common.networking.PacketStopChunkUpdates
@@ -120,6 +122,9 @@ object ShipAssembler {
         }
         // Found BEFORE VS2 moves anything, while each one still hangs on its block.
         val fixtures = fixturesOn(level, blockPositions, BlockPos(minX, minY, minZ), BlockPos(maxX, maxY, maxZ))
+
+        // (N04) The last world edit before VS2 copies her: 2.4.11 takes every block as it stands, water and all.
+        dryHull(level, blockPositions)
 
         // VS2 clears the area through ordinary block updates; see ShipDropGuard for the bed and door
         // duplicates that otherwise fall out of it.
@@ -239,6 +244,33 @@ object ShipAssembler {
             if (level.getBlockState(above).block is SnowLayerBlock) {
                 level.setBlock(above, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS)
             }
+        }
+    }
+
+    /**
+     * (N04) Take the water out of every waterlogged block of the hull, in the world, just before VS2 copies her.
+     *
+     * Official VS2 2.4.11 copies each block as it stands, waterlogging included, so a slab or stair built in the sea
+     * came aboard full of it for good. The 1.21.x VS2 ports dry the copy instead (StructureTemplateMixin.vs$dry) and
+     * leave the sea standing where the block was; 2.4.11 has no such step, so this tree dries the world block, which
+     * 2.4.11 takes away a moment later anyway (barrier, then air): the sea is no worse off for it.
+     *
+     * The same rule as the ports: every waterlogged block VS2 is about to copy, lanterns and coral set wet on purpose
+     * included (B9), and only the flag, so the block, its facing and its block entity come along as built. Blocks VS2
+     * leaves behind (air, its assemble_blacklist) and anything outside [blockPositions] are not touched, and
+     * UPDATE_KNOWN_SHAPE keeps the water and fixtures round her from hearing of it. A wet ship dries on her next
+     * assembly; an op can also run /vs dry on one already afloat.
+     */
+    private fun dryHull(level: ServerLevel, blockPositions: Set<BlockPos>) {
+        for (pos in blockPositions) {
+            val state = level.getBlockState(pos)
+            if (state.isAir || state.inAssemblyBlacklist()) continue
+            if (!state.hasProperty(BlockStateProperties.WATERLOGGED)) continue
+            if (!state.getValue(BlockStateProperties.WATERLOGGED)) continue
+            level.setBlock(
+                pos, state.setValue(BlockStateProperties.WATERLOGGED, false),
+                Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE
+            )
         }
     }
 

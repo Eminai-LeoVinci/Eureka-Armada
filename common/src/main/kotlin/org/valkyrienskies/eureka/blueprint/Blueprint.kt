@@ -214,6 +214,13 @@ object Blueprint {
     }
 
     /**
+     * (N06) Whether [stack] is a drafted page: the template key is written on every drafted page and on nothing
+     * else. The written icon's model property reads this for every blueprint drawn, every frame, so it only looks
+     * for the key; [read] copies and walks the whole page.
+     */
+    fun isWritten(stack: ItemStack): Boolean = stack.tag?.contains(TEMPLATE_KEY) == true
+
+    /**
      * Read [stack] as a drafted page, or null if it is blank.
      *
      * Safe on the client: everything it needs travels in the item's component.

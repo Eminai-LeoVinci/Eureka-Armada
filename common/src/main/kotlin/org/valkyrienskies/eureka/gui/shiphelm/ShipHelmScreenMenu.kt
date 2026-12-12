@@ -16,6 +16,8 @@ import org.valkyrienskies.eureka.ship.ControlProfile
 import org.valkyrienskies.eureka.ship.ShipBearing
 import org.valkyrienskies.eureka.ship.SwayTuning
 import org.valkyrienskies.eureka.ship.SwayTunings
+import org.valkyrienskies.eureka.ship.SpeedTuning
+import org.valkyrienskies.eureka.ship.SpeedTunings
 import kotlin.math.roundToInt
 
 class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEntity: ShipHelmBlockEntity?) :
@@ -105,6 +107,13 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     private var syncedSwayTurnCut = -1
     private var syncedSwaySpeedCut = -1
     private var syncedSwayOwn = 0
+    // (N19) The Flight Off box: ticked, clickable, the vessel has a balloon. See ShipHelmBlockEntity.flightLockFlags.
+    // (N19/N20 review) And ticked but waiting to take hold (FLIGHT_BOX_WAITING).
+    private var syncedFlightBox = 0
+    // (speed) The Speed Handling pop-up: her six times in hundredths of a second (-1 = no ship), and a bit per value
+    // the ship has set for herself. See ShipHelmBlockEntity.speedHundredths.
+    private val syncedSpeed = IntArray(SpeedTuning.FIELDS) { -1 }
+    private var syncedSpeedOwn = 0
 
     /** "2/8" for the header, or null when this wheel is not on a ship and so is not one of anything. */
     val helmNumber: String?
@@ -417,6 +426,25 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
             override fun get(): Int = blockEntity?.swayOwnFlags ?: 0
             override fun set(value: Int) { syncedSwayOwn = value }
         })
+        // (N19) The Flight Off box: ticked, clickable, and whether the vessel has a balloon, all the server's to
+        // decide (ShipHelmBlockEntity.flightLockFlags). Appended, like every slot since the helm number.
+        // (N19/N20 review) And whether it is ticked but waiting to take hold (FLIGHT_BOX_WAITING), in the same slot.
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.flightLockFlags ?: 0
+            override fun set(value: Int) { syncedFlightBox = value }
+        })
+        // (speed) The Speed Handling pop-up's six times and which of them are the ship's own, appended in turn. Each is
+        // clamped to 327.67 s at most (ShipHelmBlockEntity.swaySlot), inside a 16-bit slot.
+        for (slot in 0 until SpeedTuning.FIELDS) {
+            addDataSlot(object : DataSlot() {
+                override fun get(): Int = blockEntity?.speedHundredths(slot) ?: -1
+                override fun set(value: Int) { syncedSpeed[slot] = value }
+            })
+        }
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.speedOwnFlags ?: 0
+            override fun set(value: Int) { syncedSpeedOwn = value }
+        })
     }
 
     // The Turn pop-up's values as synced above, in their display units (see ShipHelmBlockEntity.turnTopTenths).
@@ -432,6 +460,11 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     val swayTurnCutPct: Int get() = blockEntity?.swayTurnCutPct ?: syncedSwayTurnCut
     val swaySpeedCutPct: Int get() = blockEntity?.swaySpeedCutPct ?: syncedSwaySpeedCut
     val swayOwnFlags: Int get() = blockEntity?.swayOwnFlags ?: syncedSwayOwn
+
+    // (speed) The Speed Handling pop-up's values as synced above, in field order (ShipHelmBlockEntity.speedHundredths).
+    val speedHundredths: IntArray
+        get() = IntArray(SpeedTuning.FIELDS) { blockEntity?.speedHundredths(it) ?: syncedSpeed[it] }
+    val speedOwnFlags: Int get() = blockEntity?.speedOwnFlags ?: syncedSpeedOwn
 
     /** Server-authoritative, synced above: the ship is snapping to the grid, and the label should show. */
     val aligning: Boolean get() = blockEntity?.aligning ?: syncedAligning
@@ -464,6 +497,15 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     val isHybridVessel: Boolean get() = blockEntity?.isHybridVessel ?: (syncedProfile and 0x10 != 0)
     /** The whole vessel is under water. Detection only until submarine handling lands. */
     val isSubmerged: Boolean get() = blockEntity?.isSubmerged ?: (syncedProfile and 0x20 != 0)
+    /** (N19) The Flight Off box shows ticked: her lock on a ship, the wheel's copy before assembly. */
+    val flightLockTicked: Boolean get() = flightBox and FLIGHT_BOX_TICKED != 0
+    /** (N19) The Flight Off box can be clicked: to untick whenever it is ticked, to tick only on water or land. */
+    val flightLockUsable: Boolean get() = flightBox and FLIGHT_BOX_USABLE != 0
+    /** (N19) The vessel has a balloon; without one the box is grey, and its tooltip says why. */
+    val flightLockBalloons: Boolean get() = flightBox and FLIGHT_BOX_BALLOONS != 0
+    /** (N19/N20 review) Ticked but not holding yet: she is not afloat or resting, so her flight is still hers. */
+    val flightLockWaiting: Boolean get() = flightBox and FLIGHT_BOX_WAITING != 0
+    private val flightBox: Int get() = blockEntity?.flightLockFlags ?: syncedFlightBox
 
     // Environment readouts, in blocks; -1 = not known.
     val seabedDistance: Int get() = blockEntity?.seabedDistance ?: syncedSeabed
@@ -600,6 +642,12 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         if (id == 11 && server) { blockEntity.setCruiseAxis(2, !blockEntity.cruiseVerticalArmed); return true }
         if (id == BUTTON_SWAY && server) { blockEntity.setCruiseAxis(3, !blockEntity.cruiseSwayArmed); return true }
 
+        // (N19) The Flight Off box: tick and untick are two ids, each the state the player wants and never a flip, so
+        // clicks that cross on the wire do not cancel out. The server rules on both (ShipHelmBlockEntity
+        // .clickFlightLock): unticking always, ticking only on the water or the ground.
+        if (id == BUTTON_FLIGHT_LOCK_ON && server) { blockEntity.clickFlightLock(true); return true }
+        if (id == BUTTON_FLIGHT_LOCK_OFF && server) { blockEntity.clickFlightLock(false); return true }
+
         return super.clickMenuButton(player, id)
     }
 
@@ -621,6 +669,11 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
                 val level = player.level() as? net.minecraft.server.level.ServerLevel ?: return
                 if (!helm.isArmadaChild) SwayTunings.apply(level, helm, kind - VALUE_SWAY, value)
             }
+            // (speed) The Speed Handling pop-up, refused where the Sway pop-up is.
+            in VALUE_SPEED..VALUE_SPEED + SpeedTuning.RESET_ALL -> {
+                val level = player.level() as? net.minecraft.server.level.ServerLevel ?: return
+                if (!helm.isArmadaChild) SpeedTunings.apply(level, helm, kind - VALUE_SPEED, value)
+            }
         }
     }
 
@@ -637,13 +690,30 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         // arms, 18 the sway arm, 15 armada-parent (a child can't lead an armada). The typed cruise values are
         // refused the same way in applyValue. 16 (armada-child) is the one control a child keeps: it's the
         // release. 17 (Replace All) is a per-player preference like 12/13/14, so it isn't locked.
-        private val CHILD_LOCKED_IDS = setOf(0, 1, 3, 4, 8, 9, 10, 11, 15, BUTTON_SWAY)
+        // (N19) 21, the Flight Off box's tick, is locked too: a child flies with her lead. (N19/N20 review) 22, its
+        // untick, is not: a child may always clear her own box, so it cannot take hold when she is let go.
+        private val CHILD_LOCKED_IDS =
+            setOf(0, 1, 3, 4, 8, 9, 10, 11, 15, BUTTON_SWAY, BUTTON_FLIGHT_LOCK_ON)
 
         /** The Crew & Operations book. One of the two ids the old Advanced/Vanilla radio freed up. */
         const val BUTTON_CREW_BOOK = 6
 
         /** The Sway arm, the Boats tab's third cruise row. The other tabs' third row arms the vertical, 11. */
         const val BUTTON_SWAY = 18
+
+        /**
+         * (N19) The Flight Off box: tick it, and untick it, the state wanted rather than a flip. 21 and 22 on every
+         * version, past 1.21.11's Submarine box (19 and 20), so the ids mean the same thing everywhere.
+         */
+        const val BUTTON_FLIGHT_LOCK_ON = 21
+        const val BUTTON_FLIGHT_LOCK_OFF = 22
+
+        /** (N19) The Flight Off box's data slot: ticked, clickable, and the vessel has a balloon. */
+        const val FLIGHT_BOX_TICKED = 1
+        const val FLIGHT_BOX_USABLE = 2
+        const val FLIGHT_BOX_BALLOONS = 4
+        /** (N19/N20 review) Ticked, but waiting to take hold until she is afloat or resting on the ground. */
+        const val FLIGHT_BOX_WAITING = 8
 
         // Indexed by the low nibble of the synced category, so a value from a newer server can't throw.
         private val PROFILES = ControlProfile.values()
@@ -658,6 +728,9 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         const val VALUE_FLOATER_BONUS = 4
         const val VALUE_BALLOON_BONUS = 5
         const val VALUE_SWAY = 6
+
+        /** (speed) Speed Handling from here up: the SpeedTuning field is the kind less this, RESET_ALL too. */
+        const val VALUE_SPEED = 11
 
         /**
          * Client: send one typed number to the helm menu open as the given container id. The menu lives in

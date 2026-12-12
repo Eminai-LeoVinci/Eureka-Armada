@@ -6,12 +6,16 @@ import net.minecraft.core.Direction
 import net.minecraft.core.Vec3i
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.sounds.SoundEvents
+import net.minecraft.sounds.SoundSource
+import net.minecraft.world.entity.npc.Villager
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.blueprint.Blueprint
 import org.valkyrienskies.eureka.bottle.ShipBottle
 import org.valkyrienskies.eureka.path.PathMessages
+import org.valkyrienskies.eureka.template.BillOfMaterials
 import org.valkyrienskies.eureka.template.PlacementCheck
 import org.valkyrienskies.eureka.template.ShipManifest
 import org.valkyrienskies.eureka.template.ShipTemplate
@@ -33,19 +37,20 @@ import org.valkyrienskies.eureka.template.ShipTemplate
 object Shipwright {
 
     /**
-     * File the blueprint in [stack] on the player's shelf, consuming the page.
+     * File the blueprint in [stack] on the player's shelf, consuming the page. [clerk] is the shipwright it
+     * was handed to, and the page is heard turning where they stand.
      *
      * The template is checked to still exist before anything is spent. A page from another world, or one whose
      * generated structure was cleared, describes a ship nobody can build -- and finding that out after the
      * blueprint is gone would be the worst possible moment.
      */
-    fun file(level: ServerLevel, player: ServerPlayer, stack: ItemStack): Boolean {
+    fun file(level: ServerLevel, player: ServerPlayer, stack: ItemStack, clerk: Villager): Boolean {
         val page = Blueprint.read(stack) ?: run {
             PathMessages.send(player, "That blueprint is blank.", PathMessages.Kind.WARN)
             return false
         }
 
-        if (ShipTemplate.find(level, page.template) == null) {
+        val template = ShipTemplate.find(level, page.template) ?: run {
             PathMessages.send(
                 player,
                 "That blueprint describes a ship this world has no record of.",
@@ -54,8 +59,11 @@ object Shipwright {
             return false
         }
 
-        val cost = LinkedHashMap<Item, Int>()
-        for ((item, count) in page.census) cost[item] = (cost[item] ?: 0) + count
+        // Counted afresh off the template rather than copied off the page. The page's list was baked when it
+        // was drawn, under whatever rules the bill kept then -- a page drawn while every part of a bench or a
+        // cannon was charged bills six benches per bench and two guns per gun -- and the template is the ship
+        // itself. So filing is where plans pick up the corrected count, and filing again is how old ones do.
+        val cost = BillOfMaterials.census(template)
         if (cost.isEmpty()) {
             PathMessages.send(player, "There is nothing on that blueprint to build.", PathMessages.Kind.WARN)
             return false
@@ -66,7 +74,8 @@ object Shipwright {
         // and a captain who deliberately said "any slab" would be handed a plan demanding dark oak ones.
         val swaps = LinkedHashMap<Item, Alteration.Swap>()
         for (row in page.census) {
-            if (!row.any) continue
+            // Carried onto the recount by item. A row the recount no longer bills has nothing left to open.
+            if (!row.any || row.item !in cost) continue
             val family = MaterialFamilies.familyOf(row.item) ?: continue
             swaps[row.item] = Alteration.Any(family, row.item)
         }
@@ -93,11 +102,17 @@ object Shipwright {
         // "Battleship Blue" and later cannot find it should not have to work out where it went.
         val told = if (filedAs == page.shipName) "'$filedAs' is on file"
         else "'${page.shipName}' is on file as '$filedAs'"
+        // No topic, so no switch hides it. It is the only word that the page was taken: with the plans
+        // messages turned off, a blueprint simply vanished from the captain's hand and nothing said why.
         PathMessages.send(
             player,
             "$told -- ${library.plans.size} of ${library.slots} sets of plans.",
-            PathMessages.Kind.GOOD, PathMessages.Topic.SHIPWRIGHT_PLANS
+            PathMessages.Kind.GOOD
         )
+
+        // And a page turning in the shipwright's ledger, heard where the shipwright stands -- the way the
+        // heart's chime is.
+        level.playSound(null, clerk.blockPosition(), SoundEvents.BOOK_PAGE_TURN, SoundSource.NEUTRAL, 1.0f, 1.0f)
         return true
     }
 

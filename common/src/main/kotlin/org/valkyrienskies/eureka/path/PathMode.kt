@@ -9,7 +9,7 @@ package org.valkyrienskies.eureka.path
 enum class PathMode {
 
     /**
-     * Fly the line; the pilot owns the speed. SHIFT+P, and the only mode that existed before replay.
+     * Fly the line; the pilot owns the speed. Follow Route on the Routes wheel, and the original mode.
      *
      * Its virtue is that one recorded loop can be flown at any speed without re-recording, which is exactly
      * right for a patrol or a ferry run. Its limit is that cruise control is a CONSTANT, so a route that needs
@@ -19,7 +19,7 @@ enum class PathMode {
 
     /**
      * Fly the whole recording: the drawn line exactly, at the pace it was flown, with every deliberate
-     * pause. CTRL+SHIFT+P.
+     * pause. Playback Route on the Routes wheel.
      *
      * Needs a [MotionTrack], so it cannot be used on a route recorded before timing was captured.
      */

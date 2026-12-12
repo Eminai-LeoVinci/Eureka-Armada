@@ -62,7 +62,7 @@ class PathBinding {
     var laps: Int = 0
 
     /**
-     * Whether the ship is bound to the route but sitting still on it -- SHIFT+P pressed once.
+     * Whether the ship is bound to the route but sitting still on it -- its mode picked again on the wheel.
      *
      * Persisted, and it has to be. A pause is a deliberate "not now", so a ship left paused overnight must not
      * be under way the moment the world comes back. Missing from an older save's JSON simply reads as false,

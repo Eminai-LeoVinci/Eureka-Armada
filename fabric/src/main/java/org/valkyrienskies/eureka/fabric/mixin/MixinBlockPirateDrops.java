@@ -32,7 +32,7 @@ import org.valkyrienskies.eureka.pirate.PirateHelm;
  * "nothing drops" has to be true however the block came apart -- a neighbour update knocking a torch off her
  * wall, a piston, water. The one path deliberately NOT routed through here is the cannon's own magazine
  * spill, which {@code CannonBlock.playerWillDestroy} pours out directly; that has its own rule, because a
- * conquered gun is meant to yield a raider's token four powder and two shot rather than her whole locker.
+ * conquered gun yields her ration (4-8 powder, 1-4 shot, cut once by PirateFittings) rather than her whole locker.
  */
 @Mixin(Block.class)
 public class MixinBlockPirateDrops {

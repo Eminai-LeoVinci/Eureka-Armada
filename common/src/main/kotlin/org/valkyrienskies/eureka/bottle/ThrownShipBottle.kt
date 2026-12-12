@@ -4,6 +4,7 @@ import org.valkyrienskies.eureka.util.nbt.*
 
 import java.util.UUID
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.syncher.EntityDataAccessor
@@ -13,6 +14,7 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
+import net.minecraft.tags.BlockTags
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntityType
@@ -61,8 +63,9 @@ import org.valkyrienskies.mod.common.getLoadedShipManagingPos
  * through anything in the way. A ship is too much to lose to a bad landing.
  *
  * ## Where the ship actually goes
- * Nothing about the flight owns the ship. Capture is [ShipBottle.take] and release is [ShipBottle.releaseOnWater]
- * or [ShipBottle.releaseOnGround] -- the flight is presentation over transactions that already worked.
+ * Nothing about the flight owns the ship. Capture is [ShipBottle.take] and release is [ShipBottle.releaseOnWater],
+ * [ShipBottle.releaseOnIce] or [ShipBottle.releaseOnGround] -- the flight is presentation over transactions that
+ * already worked.
  */
 class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : Entity(type, level), ItemSupplier {
 
@@ -206,11 +209,14 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
             return
         }
 
-        val inFluid = !level.getFluidState(hit.blockPos).isEmpty
-        val let = if (inFluid) {
-            ShipBottle.releaseOnWater(level, captain, carried, hit.blockPos)
-        } else {
-            ShipBottle.releaseOnGround(level, captain, carried, hit.blockPos.relative(hit.direction))
+        // On water or ice she comes out a boat, on anything else as she always has. Ice counts only when the
+        // bottle came down on top of it -- the side of a floe or a berg is a wall like any other.
+        val let = when {
+            !level.getFluidState(hit.blockPos).isEmpty ->
+                ShipBottle.releaseOnWater(level, captain, carried, hit.blockPos)
+            hit.direction == Direction.UP && level.getBlockState(hit.blockPos).`is`(BlockTags.ICE) ->
+                ShipBottle.releaseOnIce(level, captain, carried, hit.blockPos)
+            else -> ShipBottle.releaseOnGround(level, captain, carried, hit.blockPos.relative(hit.direction))
         }
 
         // A refusal has already said why in chat. The ship is still in the bottle and the bottle goes back --
