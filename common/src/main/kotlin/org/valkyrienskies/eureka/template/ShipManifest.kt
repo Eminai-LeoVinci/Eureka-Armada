@@ -61,8 +61,9 @@ object ShipManifest {
          */
         val profile: ControlProfile get() = ControlProfile.classify(balloons, floaters, wet = true)
 
-        /** Estimated top speed (m/s), rated on the settings block for the category above. */
-        val topSpeed: Double get() = EurekaShipControl.estimateTopSpeed(profile.preset, engines, mass)
+        /** Estimated top speed (m/s), rated on the settings block for the category above, (N05)(N15) within its cap. */
+        val topSpeed: Double get() =
+            EurekaShipControl.estimateTopSpeed(profile.preset, engines, mass).coerceAtMost(profile.preset.topSpeedCap)
     }
 
     fun of(template: StructureTemplate): Manifest {

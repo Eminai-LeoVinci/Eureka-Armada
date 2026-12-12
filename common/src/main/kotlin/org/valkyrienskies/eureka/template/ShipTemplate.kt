@@ -593,8 +593,12 @@ object ShipTemplate {
      *
      * Resolves through `StructureTemplateManager.get`, which reads from a datapack *or* from `<world>/generated`,
      * so hulls shipped inside the jar and hulls captured by a player load through the same call.
+     *
+     * [keepLiquids] false (N04) sets her down without the world's water: vanilla's structure placement otherwise pours
+     * the sea she lands in into every slab, stair and fence that can hold it. A block the template saved waterlogged
+     * still places waterlogged; the assembly dries it. Only a bottle's release asks for this.
      */
-    fun place(level: ServerLevel, name: String, at: BlockPos): Outcome {
+    fun place(level: ServerLevel, name: String, at: BlockPos, keepLiquids: Boolean = true): Outcome {
         val id = idFor(name) ?: return Failed("'$name' is not a usable template name.")
         val template = find(level, name) ?: return Failed("No template named '$name'.")
 
@@ -621,7 +625,8 @@ object ShipTemplate {
         }
 
         // Explicit rather than relying on the default: entities are half the point of a captured ship.
-        val settings = StructurePlaceSettings().setIgnoreEntities(false)
+        // (N04) The world's water poured into her blocks or not ([keepLiquids]).
+        val settings = StructurePlaceSettings().setIgnoreEntities(false).setKeepLiquids(keepLiquids)
         if (!template.placeInWorld(level, at, at, settings, level.random, Block.UPDATE_CLIENTS)) {
             return Failed("'$name' could not be placed there.")
         }

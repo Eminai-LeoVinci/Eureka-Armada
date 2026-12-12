@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.valkyrienskies.eureka.crew.CrewLedger;
 import org.valkyrienskies.eureka.crew.GunStations;
+import org.valkyrienskies.eureka.fabric.CrewRegistrationsFabric;
 
 /**
  * A crew member who dies leaves their berth.
@@ -23,8 +24,10 @@ import org.valkyrienskies.eureka.crew.GunStations;
  * of it is dying: mustering, bottling, disassembly and salvage all {@code discard} their villagers on
  * purpose (each of those call sites says "nobody died" in as many words), and every one of them means to
  * keep the berth so the same crew member comes back on the other side. {@code discard} never routes through
- * here, so those paths are untouched. Vanilla's own conversions -- a villager zombified, or cured back --
- * also use {@code convertTo} rather than dying, and are already handled by the ledger's rekey.
+ * here, so those paths are untouched. Vanilla's own conversions -- lightning making a witch, a cure --
+ * never call {@code die} at all and are left to the conversion hook in {@code CrewRegistrationsFabric}.
+ * Zombification is not one of them, whatever it looks like: a zombie's kill converts its victim from INSIDE
+ * {@code die}, so a zombified crew member comes through here first, as the death it is.
  *
  * <p>What DOES route through here is every real death: drowned, shot, blown up with the hull, and
  * {@code /kill}, which is the one that found this. A player clearing out crew with a command should not have
@@ -33,6 +36,12 @@ import org.valkyrienskies.eureka.crew.GunStations;
  * <p>The seat goes first. {@link GunStations#unseat} kills the mount a gunner was riding, which would
  * otherwise be left holding a claim for a villager the ledger no longer knows about; the orphan sweep would
  * eventually take it, but a corpse should not leave a chair behind for a second.
+ *
+ * <p>The captain is told from here too, by the same {@code strikeOff} that pays the berth off, because nowhere
+ * later can. Fabric's AFTER_DEATH and MOB_CONVERSION hooks both fire further into this same {@code die} -- the
+ * conversion on a zombie's kill, the death after it -- and by then the berth is already struck. When this paid
+ * it off by itself they found nobody to report, and no captain was ever told a crew member had died; now they
+ * find nobody and say nothing, and the news goes out exactly once.
  */
 @Mixin(Villager.class)
 public class MixinVillagerCrewDeath {
@@ -54,6 +63,7 @@ public class MixinVillagerCrewDeath {
         if (self.level() instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             GunStations.INSTANCE.unseat(serverLevel, self.getUUID());
         }
-        ledger.payOff(self.getUUID());
+        // Pays the berth off exactly as before, and tells the captain while there is still a crew to name.
+        CrewRegistrationsFabric.strikeOff(self);
     }
 }

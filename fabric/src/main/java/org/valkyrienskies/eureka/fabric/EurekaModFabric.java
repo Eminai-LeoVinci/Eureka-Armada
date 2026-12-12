@@ -172,6 +172,7 @@ public class EurekaModFabric implements ModInitializer {
             // Fire at Will: any ship under the standing order lays her own guns on the nearest raider.
             // Self-silences to a flag check on each loaded hull.
             FireAtWill.INSTANCE.tick(level);
+            org.valkyrienskies.eureka.radial.RadialMenus.tick(level);
             // The fire party: steer every firefighter already running at their flame (every tick, so arrival
             // and a moving deck are never missed), and look for new fires on a once-a-second clock.
             FireBrigade.INSTANCE.tick(level);
@@ -231,6 +232,7 @@ public class EurekaModFabric implements ModInitializer {
             CrewDuties.INSTANCE.reset();
             // Likewise a firefighter mid-run: their claims are entity uuids from the stopped server.
             FireBrigade.INSTANCE.reset();
+            org.valkyrienskies.eureka.radial.RadialMenus.reset();
             // The seat map holds entity references from the stopped server; the ledger rebuilds it next world.
             GunStations.INSTANCE.reset();
             // Same shape of map, rebuilt from entity tags instead of a ledger.
@@ -256,6 +258,13 @@ public class EurekaModFabric implements ModInitializer {
                 new net.minecraft.resources.ResourceLocation("vs_eureka", "marked"),
                 (stack, level, entity, seed) ->
                     org.valkyrienskies.eureka.bottle.ShipBottle.INSTANCE.markedHelm(stack) != null ? 1.0F : 0.0F);
+
+            // (N06) A drafted blueprint shows writing and the quill lifted: its model override reads this.
+            net.minecraft.client.renderer.item.ItemProperties.register(
+                EurekaItems.INSTANCE.getBLUEPRINT().get(),
+                new net.minecraft.resources.ResourceLocation("vs_eureka", "written"),
+                (stack, level, entity, seed) ->
+                    org.valkyrienskies.eureka.blueprint.Blueprint.INSTANCE.isWritten(stack) ? 1.0F : 0.0F);
 
             // The controller is read straight off the hardware; poll it once, before anything reads it this tick.
             ClientTickEvents.START_CLIENT_TICK.register(client -> ShipGamepad.INSTANCE.poll());
@@ -297,6 +306,8 @@ public class EurekaModFabric implements ModInitializer {
             PathKeybinds.INSTANCE.register();
             PathRenderer.INSTANCE.register();
             PathHud.INSTANCE.register();
+            // (N03)(halt) The helm keys: sway on the arrow keys, and H held at a helm to halt.
+            org.valkyrienskies.eureka.fabric.client.HelmKeys.INSTANCE.register();
 
             // Ship influence border: /vs influence-border (blue wireframe), /vs expand-influence and
             // /vs contract-influence (move one face, saved to the config).

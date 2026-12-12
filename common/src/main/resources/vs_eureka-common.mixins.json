@@ -33,7 +33,9 @@
     "MixinPathNavigationGroundYShips",
     "MixinRecipeManager",
     "MixinPotionBrewingShipBottle",
-    "MixinPotionUtilsMarine"
+    "MixinPotionUtilsMarine",
+    "MixinPlayerCrouchOnShips",
+    "MixinVS2CrouchBackOff"
   ],
   "client": [
     "client.PlayerEntityModelMixin",

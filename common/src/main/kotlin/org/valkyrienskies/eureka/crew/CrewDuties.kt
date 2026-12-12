@@ -115,24 +115,36 @@ object CrewDuties {
             return
         }
 
+        val unmanned = guns.size - manned.size
+        val note = if (unmanned > 0) " $unmanned unmanned." else ""
         volleys.add(
             Volley(
                 dimension = level.dimension(),
                 ship = ship.id,
                 guns = ArrayDeque(ready.map { it.blockPos }),
                 by = player.uuid,
-                nextAt = now
+                // A beat after the press, not on it: a second tap of G inside the double-tap window is a cease
+                // fire (GunOrders.ceaseFire), and it cancels this volley before a gun has spoken (D18).
+                nextAt = now + MARK_DELAY_TICKS,
+                announce = "Fire! ${ready.size} of ${guns.size} gun${if (guns.size == 1) "" else "s"}.$note"
             )
         )
+    }
 
-        val unmanned = guns.size - manned.size
-        val note = if (unmanned > 0) " $unmanned unmanned." else ""
-        ShipCrew.tellOthers(level, ship, player, "${ShipCrew.name(ship)} is firing.", PathMessages.Kind.WARN, PathMessages.Topic.GUNNERY_BROADSIDE)
-        PathMessages.send(
-            player,
-            "Fire! ${ready.size} of ${guns.size} gun${if (guns.size == 1) "" else "s"}.$note",
-            PathMessages.Kind.GOOD, PathMessages.Topic.GUNNERY_BROADSIDE
-        )
+    /**
+     * Drop every volley queued or still rolling on [ship]: the guns not yet fired stay silent. Cease Fire's half of
+     * D18, so a broadside stops with the order instead of finishing its roll. Returns how many guns were stood down.
+     */
+    fun cancelVolleys(level: ServerLevel, ship: Long): Int {
+        var silenced = 0
+        val iterator = volleys.iterator()
+        while (iterator.hasNext()) {
+            val volley = iterator.next()
+            if (volley.ship != ship || volley.dimension != level.dimension()) continue
+            silenced += volley.guns.size
+            iterator.remove()
+        }
+        return silenced
     }
 
     /**
@@ -156,7 +168,10 @@ object CrewDuties {
         val guns: ArrayDeque<BlockPos>,
         /** Resolved to a player at each shot, so a captain who logs out mid-volley leaves the guns firing. */
         val by: UUID,
-        var nextAt: Long
+        var nextAt: Long,
+        /** The captain's "Fire!" line, said when the first gun speaks rather than when the order is given. */
+        val announce: String,
+        var announced: Boolean = false
     )
 
     private val volleys = ArrayList<Volley>()
@@ -175,6 +190,11 @@ object CrewDuties {
             if (gun == null) {
                 iterator.remove()
                 continue
+            }
+
+            if (!volley.announced) {
+                volley.announced = true
+                announceVolley(level, volley)
             }
 
             // The refusal is dropped on purpose. A gun that has been shot off its mounting, or emptied by
@@ -218,4 +238,23 @@ object CrewDuties {
      */
     private fun staggerTicks(): Long =
         EurekaConfig.SERVER.crewBroadsideStaggerTicks.toLong().coerceAtLeast(1L)
+
+    /** The volley's first gun is about to speak: the captain gets the count, everyone else aboard the news. */
+    private fun announceVolley(level: ServerLevel, volley: Volley) {
+        val ship = level.shipObjectWorld.loadedShips.getById(volley.ship) ?: return
+        val captain = level.server.playerList.getPlayer(volley.by)
+        val news = "${ShipCrew.name(ship)} is firing."
+        if (captain == null) {
+            ShipCrew.tell(level, ship, news, PathMessages.Kind.WARN, PathMessages.Topic.GUNNERY_BROADSIDE)
+            return
+        }
+        ShipCrew.tellOthers(level, ship, captain, news, PathMessages.Kind.WARN, PathMessages.Topic.GUNNERY_BROADSIDE)
+        PathMessages.send(captain, volley.announce, PathMessages.Kind.GOOD, PathMessages.Topic.GUNNERY_BROADSIDE)
+    }
+
+    /**
+     * Ticks between pressing G under On Mark and the first gun firing: just over the client's double-tap window
+     * (PathKeybinds, 7 ticks), so a double tap is always a cease fire and never a volley followed by one (D18).
+     */
+    private const val MARK_DELAY_TICKS = 8L
 }

@@ -79,11 +79,23 @@ object ShipFoundering {
             val wrecked = updateWreck(level, ship, control)
 
             if (control.helms >= 1 && !wrecked) {
-                if (watches.remove(ship.id) != null) control.founderInWater = false
+                // Her water flag is cleared by her own physics on its first healthy tick, which cannot race a hold
+                // still running there (a raider below her line keeps her wheel for the second it takes to strike it).
+                watches.remove(ship.id)
                 graces.remove(ship.id)
                 continue
             }
-            if (ArmadaShipControl.get(ship)?.isChild == true) continue
+            // Never probed, an armada child never carries the water flag: a saved one had her ramp drain her and
+            // press her down for good (12-08 review). Nor the drain it left, which her physics never undoes once the
+            // flag is down, so a child already pressed down stayed so; nor a hold, which cancelled her whole weight
+            // under her lead's float for as long as she stayed bound. A prize's hold is the pirate manager's to drop;
+            // her physics ignores it while she is bound, where it can tell (both 12-08 review).
+            if (ArmadaShipControl.get(ship)?.isChild == true) {
+                control.founderInWater = false
+                control.founderRamp = 0.0
+                if (!PirateStore.get(level).frozenShips.containsKey(ship.id)) control.founderHold = false
+                continue
+            }
             if (ship.isStatic) {
                 watches.remove(ship.id)
                 continue
@@ -103,7 +115,10 @@ object ShipFoundering {
             val cfg = EurekaConfig.SERVER
             // Not for a wreck. The grace answers a wheel being taken from a sound ship; a hull shot to
             // pieces has already had her window, and it was the whole fight that got her here.
-            if (!wrecked && cfg.helmlessGraceEnabled) {
+            // Nor for a hull whose grace has run out: that is saved, so a restart cannot grant her a fresh one and
+            // refloat her from wherever she had got to, the seabed included (N27 critic), nor hang her in the air
+            // again. Not read off her ramp: a restart in the second before this pass first held her could start it.
+            if (!wrecked && cfg.helmlessGraceEnabled && !control.graceSpent) {
                 val now = level.gameTime
                 val deadline = graces.getOrPut(ship.id) {
                     if (cfg.helmlessGraceSeconds <= 0.0) Long.MAX_VALUE
@@ -115,6 +130,7 @@ object ShipFoundering {
                     watches.remove(ship.id)
                     continue
                 }
+                control.graceSpent = true
             }
             control.founderHold = false
 
@@ -394,6 +410,18 @@ object ShipFoundering {
             if (!level.isLoaded(at)) continue
             if (level.getFluidState(at).`is`(FluidTags.WATER)) return true
         }
+        // Her keel layer too, across her footprint (N27 critic): a buoyant hull draws about a block, so in shallow
+        // water the centre-line probes above read air and seabed, and a held prize read as airborne -- she hovered
+        // through her hold and never foundered after it.
+        val box = ship.worldAABB
+        val keelY = box.minY() + 0.2
+        for ((fx, fz) in KEEL_PROBES) {
+            val at = BlockPos.containing(
+                box.minX() + (box.maxX() - box.minX()) * fx, keelY, box.minZ() + (box.maxZ() - box.minZ()) * fz
+            )
+            if (!level.isLoaded(at)) continue
+            if (level.getFluidState(at).`is`(FluidTags.WATER)) return true
+        }
         return false
     }
 
@@ -410,4 +438,7 @@ object ShipFoundering {
 
     /** A hull moving less than this per second is resting on something. */
     private const val SETTLE_EPSILON = 0.15
+
+    /** Where [probeWater] samples her keel layer: her footprint's middle and four points toward its corners. */
+    private val KEEL_PROBES = listOf(0.5 to 0.5, 0.25 to 0.25, 0.75 to 0.25, 0.25 to 0.75, 0.75 to 0.75)
 }

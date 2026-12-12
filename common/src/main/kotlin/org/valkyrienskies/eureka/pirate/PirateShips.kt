@@ -251,13 +251,15 @@ object PirateShips {
         )
 
         // Every gun and engine aboard becomes a raider's own: bottomless while her crew serve her, and
-        // worth a token to a salvager ever after. Stamped at the same hook the holds are rolled at, and
+        // worth only a ration to a salvager ever after. Stamped at the same hook the holds are rolled at, and
         // for the same reason --
         // jigsaw worldgen runs no code and regeneration places without jigsaw, but every new hull's wheel
-        // adopts on its first loaded tick. Idempotent, the stamp being a boolean.
+        // adopts on its first loaded tick. The stamp also clears the ration mark, so it keeps to her own
+        // footprint where that is known (regeneration placed her), and a prize or a battery near the anchorage
+        // is never taken for hers. Worldgen gives no footprint, but a hull it places sits in fresh chunks.
         PirateFittings.stampAll(
             level,
-            AABB(
+            takeFootprint(level, pos)?.inflate(1.0) ?: AABB(
                 pos.x - reach, pos.y - rise, pos.z - reach,
                 pos.x + reach, pos.y + rise, pos.z + reach
             )
@@ -334,6 +336,19 @@ object PirateShips {
 
     /** Is this loaded ship one of ours mid-chase? PirateGunnery asks so pirates never shell each other. */
     fun isPirate(shipId: Long): Boolean = shipId in chases
+
+    /**
+     * Whether [level] is set to Peaceful, where raiders keep the peace (12-08 request): a player who chose it came
+     * to explore the sea, not to dodge broadsides. No sleeping raider there is woken, by her zone's countdown or by
+     * anyone landing on her, and nobody is told they have been spotted; an awake one breaks off, holds her guns
+     * and takes up nobody. Read off the level every time it is asked, never kept, so a /difficulty change takes
+     * effect on the next tick with no restart, and raising it again gives every raider back her old ways.
+     *
+     * The game itself despawns her crew in Peaceful, monsters as they are, and the crew watch then turns her wheel
+     * white as it does for any crew wiped out. That is left exactly as it was, and her conquest with it; only the
+     * watch's two lines are trimmed there (see [tickCrew]), so a respawn the game undoes at once does not speak.
+     */
+    fun peaceful(level: ServerLevel): Boolean = level.difficulty == net.minecraft.world.Difficulty.PEACEFUL
 
     /**
      * Would tearing this hull down right now try to put blocks above the world's ceiling?
@@ -474,6 +489,14 @@ object PirateShips {
         for ((berthId, berth) in store.allBerths) {
             if (berth.state != PirateStore.BERTHED) continue
             if (berthId in arming) continue
+            // Peaceful (12-08 request): nobody is spotted, so no countdown starts, and one running as the difficulty
+            // came down is dropped with its warning. Asked ahead of the wheel: a sleeping site is measured from her
+            // papers, often before her wheel has loaded and the game has despawned her crew, which is how a
+            // countdown ran on in Peaceful after her wheel had turned white, and woke her at zero.
+            if (peaceful(level)) {
+                countdowns.remove(berthId)
+                continue
+            }
 
             val report = reports[berthId]?.takeIf { now - it.lastSeen <= STALE_TICKS }
             if (report?.shipId != null) continue // already awake (or conquered-in-place); nothing to arm
@@ -536,6 +559,8 @@ object PirateShips {
      * hard cap alone can refuse, being a performance rail rather than a pacing one.
      */
     private fun tickBoarders(level: ServerLevel, now: Long) {
+        // Never in Peaceful (12-08 request): landing on a sleeping raider, or climbing her rail, leaves her asleep.
+        if (peaceful(level)) return
         val store = PirateStore.get(level)
         for ((berthId, report) in reports) {
             if (now - report.lastSeen > STALE_TICKS) continue
@@ -664,7 +689,9 @@ object PirateShips {
             //
             // `?: continue`, matching what `tickBoarders` and the old report-keyed guard always did.
             val berth = PirateStore.get(level).berth(berthId) ?: continue
-            if (berth.state != PirateStore.BERTHED) {
+            // Dropped in Peaceful too (12-08 request): a countdown the scan has not reached yet ends on the tick the
+            // difficulty came down, so it neither speaks again nor wakes her at zero.
+            if (berth.state != PirateStore.BERTHED || peaceful(level)) {
                 iterator.remove()
                 continue
             }
@@ -945,6 +972,23 @@ object PirateShips {
                 continue
             }
 
+            // Peaceful (12-08 request): she breaks off any chase at once and without a word, holds her guns, and
+            // stops where she is, taking up nobody who sails into her zone. Her linger runs on from the break, and
+            // when it closes she stands down and comes apart where she lies, as any raider whose chase broke does.
+            // Ahead of the struck-colours and fallen-astern lines, so neither is sent; behind the dead-crew hold
+            // above, which is where she mostly is in Peaceful (the game despawns her crew and her wheel goes
+            // white), and which is left as it was. Raised from Peaceful she is herself again on the next tick: a
+            // trespasser in her zone inside the window resumes the chase with no countdown, as for any lingerer.
+            if (peaceful(level)) {
+                ShipFollows.stopShip(pirate)
+                chase.leaderId = null
+                if (now >= chase.lingerUntil) {
+                    control.pathRelease(true)
+                    chase.standingDown = true
+                }
+                continue
+            }
+
             // She has struck her colours: the wheel a captain broke to end the fight. Checked ABOVE the
             // guns on purpose -- a surrender that stopped the chase but left the broadside firing would be
             // the worst of both, and the point of the gesture is that it ends the engagement. The raider
@@ -1029,9 +1073,9 @@ object PirateShips {
     /**
      * The wheel is broken: the site enters its regeneration wait -- a full day on the DAY clock, so a ship
      * conquered at dawn is back next dawn, and `/time set` walks the wait forward for testing -- and an
-     * assembled hull is FROZEN in place for the conquest window. Placing any helm inside the window claims
-     * her (the pirate wheel is gone, so the placement ban has already lifted); letting it close cuts her
-     * loose to founder.
+     * assembled hull is HELD for the conquest window: afloat and upright, settling a little by her size, with a
+     * countdown. Placing any helm inside the window claims her (the pirate wheel is gone, so the placement ban
+     * has already lifted) once her hull is above the integrity line; letting it close cuts her loose to founder.
      */
     private fun conquer(level: ServerLevel, berthId: Long, now: Long) {
         val store = PirateStore.get(level)
@@ -1047,38 +1091,69 @@ object PirateShips {
 
         val shipId = report?.shipId
         if (shipId == null) {
+            // Asleep, never assembled: her hull is world blocks round her wheel, so her fittings are cut there.
+            if (report != null) rationAsleep(level, report, berth)
             return
         }
         chases.remove(shipId)
         val loaded = level.shipObjectWorld.loadedShips.getById(shipId)
-        // The window exists for a BOARDER, and there is no boarder unless somebody is standing on her as
-        // the wheel goes. A prize shot to pieces from a mile off and left alone is not a prize to be
-        // claimed; she is a wreck, and hanging her in the air for a minute so that nobody can come is a
-        // minute of nothing happening. Without the hold, ShipFoundering has her on its very next pass and
-        // she goes down where she is -- which is the whole point of shooting one down.
-        val boarded = loaded != null &&
+        // From here on her guns and engines are a prize, and a prize pays out a ration, not what she was
+        // stocked with (backlog A5). Cut now, while she is loaded; anything that pays out before this sweep
+        // reaches it cuts its own ration first (PirateFittings.ration), so it comes to the same thing.
+        loaded?.shipAABB?.let { box ->
+            PirateFittings.rationAll(
+                level,
+                AABB(
+                    box.minX() - 1.0, box.minY() - 1.0, box.minZ() - 1.0,
+                    box.maxX() + 2.0, box.maxY() + 2.0, box.maxZ() + 2.0
+                )
+            )
+        }
+        // The hold opens for any prize that is loaded (backlog A4, 12-07): whoever broke her wheel, from wherever,
+        // gets the window to come and claim her. wreckPirateHoldNeedsPlayer brings back the old rule, which held
+        // her only for a boarder standing on her as the wheel went; under it a prize nobody boarded is a wreck,
+        // and ShipFoundering has her on its very next pass.
+        val held = loaded != null &&
             (!EurekaConfig.SERVER.wreckPirateHoldNeedsPlayer || ShipCrew.aboard(level, loaded).isNotEmpty())
-        if (boarded) store.frozenShips[shipId] = now + freezeTicks()
+        if (held) store.frozenShips[shipId] = now + freezeTicks()
         store.markDirty()
         loaded?.let {
             ShipFollows.stopShip(it)
-            // The window is a HOLD, not a freeze: she keeps riding the water (or hanging in the air)
-            // exactly as she did before the wheel broke -- the break only starts the clock. The first cut
-            // set isStatic and the user watched a "conquered" ship stand rigid as if disassembled.
+            // The window is a HOLD, not a freeze: she keeps riding the water, settling a little by her size,
+            // or hangs in the air -- the break only starts the clock. The first cut set isStatic and the user
+            // watched a "conquered" ship stand rigid as if disassembled.
             val ctl = it.getAttachment(EurekaShipControl::class.java)
-            ctl?.founderHold = boarded
-            if (!boarded) {
-                // Her wheel was destroyed and nobody came for her. She is a WRECK from this moment,
+            ctl?.founderHold = held
+            if (held) {
+                ctl?.founderDip = holdDip(it)
+                // Not when a helm already stands on her (placed in the moments the break took to confirm, and
+                // claimed on this very tick), nor for a window under a second.
+                if ((ctl?.helms ?: 0) < 1 && freezeTicks() >= 20L) {
+                    tellNear(
+                        level, it,
+                        "Her wheel is gone -- she founders in ${freezeTicks() / 20L}s. " +
+                            "Place a helm aboard to claim her.",
+                        PathMessages.Topic.PIRATES_CONQUEST, conquestReach()
+                    )
+                }
+            }
+            if (!held) {
+                // Under the boarder-only setting: her wheel was destroyed and nobody came for her. She is a WRECK
+                // from this moment,
                 // whatever her integrity reads -- and it may well read 95%, because what killed her was
                 // losing the wheel, not losing planks. ShipWreck's other entrance is damage; this is the
                 // one that matters for a prize taken exactly as intended.
                 ctl?.wrecked = true
+                ctl?.founderNoHold = true
+                // Her grace goes with the hold she never got: with wreckBurialEnabled off, ShipFoundering clears the
+                // wreck latch on its next pass, and held her a player's grace more (12-08 review).
+                ctl?.graceSpent = true
             }
         }
-        if (boarded) {
-            logger.debug("wheel broken on ship {}; conquest window open", shipId)
-        } else {
-            logger.debug("wheel broken on ship {} with nobody aboard; she goes down where she is", shipId)
+        when {
+            held -> logger.debug("wheel broken on ship {}; conquest window open", shipId)
+            loaded == null -> logger.debug("wheel broken on ship {}, not loaded; no hold opened", shipId)
+            else -> logger.debug("wheel broken on ship {} with nobody aboard; she goes down where she is", shipId)
         }
     }
 
@@ -1089,6 +1164,7 @@ object PirateShips {
      */
     private fun tickFrozen(level: ServerLevel, now: Long) {
         val store = PirateStore.get(level)
+        // Not clearing mendWarned here: it is shared by every dimension, and this runs for each of them.
         if (store.frozenShips.isEmpty()) return
         val world = level.shipObjectWorld
         val iterator = store.frozenShips.entries.iterator()
@@ -1099,21 +1175,38 @@ object PirateShips {
             val control = loaded?.getAttachment(EurekaShipControl::class.java)
 
             // Claimed: a helm placed aboard makes helms >= 1, and the ship answers to its new captain.
-            // The main control body clears the hold itself on its first healthy tick.
+            // The main control body clears the hold itself on its first healthy tick. Not below the integrity
+            // line, where she is ungoverned whatever stands on her deck: claimed there she would sink under her
+            // new captain, so the hold runs on, and mended above the line before it closes she is claimed then.
             if (control != null && control.helms >= 1) {
-                iterator.remove()
-                store.markDirty()
-                tellNear(
-                    level, loaded, "The vessel answers to a new wheel -- she is yours.",
-                    PathMessages.Topic.PIRATES_CONQUEST
-                )
-                logger.debug("ship {} claimed", shipId)
-                continue
+                if (!ShipIntegrity.freefall(control)) {
+                    iterator.remove()
+                    mendWarned.remove(shipId)
+                    store.markDirty()
+                    tellNear(
+                        level, loaded, "The vessel answers to a new wheel -- she is yours.",
+                        PathMessages.Topic.PIRATES_CONQUEST
+                    )
+                    logger.debug("ship {} claimed", shipId)
+                    continue
+                }
+                if (mendWarned.add(shipId)) {
+                    tellNear(
+                        level, loaded,
+                        "Your wheel is aboard, but she is too broken to answer it -- " +
+                            "mend her hull before the hold runs out.",
+                        PathMessages.Topic.PIRATES_CONQUEST, conquestReach()
+                    )
+                }
             }
 
             if (now < entry.value) {
                 // Keep the hold asserted while the window runs -- belt over the persisted flag.
                 control?.founderHold = true
+                if (loaded != null) {
+                    control?.founderDip = holdDip(loaded)
+                    countDown(level, loaded, entry.value - now)
+                }
                 continue
             }
 
@@ -1124,16 +1217,21 @@ object PirateShips {
             if (control == null) {
                 if (world.allShips.getById(shipId) == null) {
                     iterator.remove() // the ship no longer exists; nothing left to cut loose
+                    mendWarned.remove(shipId)
                     store.markDirty()
                 }
                 continue
             }
             iterator.remove()
+            mendWarned.remove(shipId)
             store.markDirty()
             control.founderHold = false
             // Unclaimed is the same verdict conquer reaches when nobody was aboard at all, just arrived at
             // slowly: her wheel is gone, nobody came, and a sound-looking hull is going down regardless.
             control.wrecked = true
+            // Her grace with it: with wreckBurialEnabled off, ShipFoundering clears that latch on its next pass, and
+            // granted her a player's grace on top, holding her up on her conquest mark again (12-08 review).
+            control.graceSpent = true
             logger.debug("ship {} unclaimed; cut loose to go down as a wreck", shipId)
         }
     }
@@ -1191,6 +1289,16 @@ object PirateShips {
             return "the site is obstructed (wreck debris?); it will retry"
         }
         if (ShipTemplate.place(level, name, corner) !is ShipTemplate.Placed) return "placement failed"
+        footprints.removeIf { level.gameTime - it.placedAt > FOOTPRINT_TICKS }
+        footprints.add(
+            Footprint(
+                level.dimensionId, level.gameTime,
+                AABB(
+                    corner.x.toDouble(), corner.y.toDouble(), corner.z.toDouble(),
+                    (corner.x + size.x).toDouble(), (corner.y + size.y).toDouble(), (corner.z + size.z).toDouble()
+                )
+            )
+        )
 
         // The new wheel adopts itself into a NEW berth on its first tick; this site's record retires. The
         // new key is the new wheel's position, so a site can wander by up to half a hull per regeneration
@@ -1200,9 +1308,53 @@ object PirateShips {
         return null
     }
 
+    /**
+     * Ration a raider conquered while asleep (backlog A5): her guns and engines are world blocks round her wheel, in
+     * the box a boarder is counted in. Only a raider's fittings not yet rationed are cut, so a prize parked alongside
+     * keeps her stock; another raider asleep nearby is passed over, as hers are still in her crew's hands.
+     */
+    private fun rationAsleep(level: ServerLevel, report: Report, berth: PirateStore.Berth) {
+        val half = (max(berth.sizeX, berth.sizeZ) + 2).toDouble()
+        val rise = (berth.sizeY + 2).toDouble()
+        val at = report.helmPos
+        val box = AABB(at.x - half, at.y - rise, at.z - half, at.x + half + 1.0, at.y + rise + 1.0, at.z + half + 1.0)
+        PirateFittings.rationAll(level, box) { !nearDormantPirateHull(level, it) }
+    }
+
     private fun freezeTicks(): Long = (EurekaConfig.SERVER.pirateConquestFreezeMinutes * 1200.0).toLong()
 
     private fun regenTicks(): Long = (EurekaConfig.SERVER.pirateRegenDays * 24000.0).toLong()
+
+    /**
+     * How far a held prize settles by her size (backlog B16): half a block for a 3x3 raft and a quarter more for
+     * every 5 blocks of size, so the shipped small, medium and large hulls settle 1.25, 2 and 3 (the most). Size
+     * is the mean of her three extents (her length alone put the medium hull at 3), and shipAABB's max is
+     * exclusive -- vs-core adds the 1 -- so max - min is already her block count.
+     */
+    private fun holdDip(ship: LoadedServerShip): Double {
+        val box = ship.shipAABB ?: return 0.5
+        val height = box.maxY() - box.minY()
+        val size = (box.maxX() - box.minX() + height + box.maxZ() - box.minZ()) / 3
+        // Never more than half her height, so a low hull settles rather than goes under.
+        return (0.5 + 0.25 * ((size - 3).coerceAtLeast(0) / 5)).coerceAtMost(3.0).coerceAtMost(height / 2.0)
+    }
+
+    /**
+     * A held prize's countdown, told to everyone in gun range of her: at 20 and 10 seconds left, then each of the
+     * last 5. Not on the tick the hold opens, which has its own line. Never in Peaceful (12-08 request: no
+     * countdowns there): the opening line already says how long she holds and how to claim her, and the window and
+     * the claim run exactly as they always have.
+     */
+    private fun countDown(level: ServerLevel, ship: LoadedServerShip, ticksLeft: Long) {
+        if (ticksLeft % 20L != 0L || ticksLeft >= freezeTicks() || peaceful(level)) return
+        val seconds = (ticksLeft / 20L).toInt()
+        if (seconds !in COUNTDOWN_AT) return
+        tellNear(level, ship, "She founders in ${seconds}s.", PathMessages.Topic.PIRATES_CONQUEST, conquestReach())
+    }
+
+    /** How far a held prize's lines carry: as far as guns reach, so a crew that shot her down from range hears it. */
+    private fun conquestReach(): Double =
+        max(EARSHOT, max(EurekaConfig.SERVER.pirateCannonEngageRange, EurekaConfig.SERVER.fireAtWillEngageRange))
 
     // endregion
 
@@ -1301,10 +1453,22 @@ object PirateShips {
                 berth.crewRespawnAt = now + respawnTicks()
                 store.markDirty()
                 setMark(level, helm, HelmMark.TAKEN)
-                tellAround(
-                    level, centre, "The pirate crew is dead -- their wheel can be taken.",
-                    PathMessages.Topic.PIRATES_CONQUEST
-                )
+                // Once per berth per server session in Peaceful (12-08 request). There the game takes every crew
+                // the respawn below brings back, so without this the line came again every pirateRespawnMinutes
+                // for as long as anyone stayed near her, every other pass with the setting at 0. The first time a
+                // player hears it still tells them her wheel can be taken; the flip, the clock and the claim run the
+                // same either way. Any other difficulty says it every time, as before, and never reads the set.
+                // Only a line that reached someone counts as said (12-08 review): the watch judges her from
+                // CREW_JUDGE_RANGE but the line carries EARSHOT, and the game takes her crew as her chunks load, so
+                // sailing in, her first flip came with nobody in earshot, used the line up, and every later flip
+                // that session was silent. Now the next flip with a player in earshot says it.
+                if (!peaceful(level) || berthId !in peacefulCrewTold) {
+                    val heard = tellAround(
+                        level, centre, "The pirate crew is dead -- their wheel can be taken.",
+                        PathMessages.Topic.PIRATES_CONQUEST
+                    )
+                    if (heard > 0 && peaceful(level)) peacefulCrewTold.add(berthId)
+                }
                 logger.debug("berth {} crew wiped; wheel TAKEN", BlockPos.of(berthId))
                 continue
             }
@@ -1326,7 +1490,15 @@ object PirateShips {
             berth.crewRespawnAt = -1L
             store.markDirty()
             setMark(level, helm, HelmMark.PIRATE)
-            tellAround(level, centre, "A fresh pirate crew has taken the deck!", PathMessages.Topic.PIRATES_CONQUEST)
+            // Never in Peaceful (12-08 request): the game takes this crew again on their first tick, so the line
+            // would only announce a fight that never comes. The respawn itself and the wheel turning black are
+            // unchanged, as the owner asked.
+            if (!peaceful(level)) {
+                tellAround(
+                    level, centre, "A fresh pirate crew has taken the deck!",
+                    PathMessages.Topic.PIRATES_CONQUEST
+                )
+            }
         }
     }
 
@@ -1388,12 +1560,18 @@ object PirateShips {
         return true
     }
 
+    /**
+     * Sends [message] to every living, non-spectating player within EARSHOT of [centre], and returns how many it went
+     * to (12-08 review): the crew watch's once-a-session Peaceful line counts as said only when someone was in
+     * earshot. A player whose switch for [topic] hides it on their screen still counts, as they were within reach.
+     */
     private fun tellAround(
         level: ServerLevel,
         centre: Vector3d,
         message: String,
         topic: PathMessages.Topic
-    ) {
+    ): Int {
+        var told = 0
         for (player in level.players()) {
             if (!player.isAlive || player.isSpectator) continue
             val dx = player.x - centre.x
@@ -1401,8 +1579,10 @@ object PirateShips {
             val dz = player.z - centre.z
             if (dx * dx + dy * dy + dz * dz <= EARSHOT * EARSHOT) {
                 PathMessages.send(player, message, PathMessages.Kind.WARN, topic)
+                told++
             }
         }
+        return told
     }
 
     private fun respawnTicks(): Long = (EurekaConfig.SERVER.pirateRespawnMinutes * 1200.0).toLong()
@@ -1441,6 +1621,9 @@ object PirateShips {
         CrewStations.helmsAboard(level, ship)?.isNotEmpty() ?: true
 
     private fun bind(level: ServerLevel, pirate: LoadedServerShip, target: LoadedServerShip, chase: PirateChase) {
+        // Never in Peaceful (12-08 request), so never the in-pursuit line either: whatever woke her, a wake ordered
+        // in the moments before the difficulty came down included, she takes up nobody.
+        if (peaceful(level)) return
         // Never open a pursuit on a hull that has already struck. The same question the chase asks each
         // tick, asked once at the door, so a surrendered ship sitting in a zone is not picked up again the
         // instant she is put down.
@@ -1468,7 +1651,8 @@ object PirateShips {
         level: ServerLevel,
         ship: LoadedServerShip,
         message: String,
-        topic: PathMessages.Topic
+        topic: PathMessages.Topic,
+        reach: Double = EARSHOT
     ) {
         val box = ship.worldAABB
         val cx = (box.minX() + box.maxX()) * 0.5
@@ -1479,7 +1663,7 @@ object PirateShips {
             val dx = player.x - cx
             val dy = player.y - cy
             val dz = player.z - cz
-            val near = dx * dx + dy * dy + dz * dz <= EARSHOT * EARSHOT
+            val near = dx * dx + dy * dy + dz * dz <= reach * reach
             if (near || withinInfluence(player, box)) {
                 PathMessages.send(player, message, PathMessages.Kind.WARN, topic)
             }
@@ -1776,13 +1960,34 @@ object PirateShips {
 
     // endregion
 
+    /** Where regeneration placed a hull, kept until her wheel adopts ([takeFootprint]). Runtime-only. */
+    private class Footprint(val dimension: String, val placedAt: Long, val box: AABB)
+
+    private val footprints = ArrayList<Footprint>()
+
+    /** A footprint kept longer than this is dropped: her wheel never loaded to adopt (five minutes). */
+    private const val FOOTPRINT_TICKS = 6000L
+
+    /** The footprint of the hull regeneration placed round [pos], taken: only her own adoption asks for it. */
+    private fun takeFootprint(level: ServerLevel, pos: BlockPos): AABB? {
+        val dimension = level.dimensionId
+        val found = footprints.firstOrNull {
+            it.dimension == dimension && it.box.contains(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
+        } ?: return null
+        footprints.remove(found)
+        return found.box
+    }
+
     /** Forget every runtime record. SERVER_STOPPED teardown -- the singleton outlives the world otherwise. */
     fun reset() {
         reports.clear()
+        footprints.clear()
         countdowns.clear()
         arming.clear()
         chases.clear()
+        mendWarned.clear()
         vanished.clear()
+        peacefulCrewTold.clear()
         lastAssemblyAt = -1L
         tickCount = 0
     }
@@ -1825,6 +2030,20 @@ object PirateShips {
 
     /** How long a vanished wheel has to report back before the vanishing counts as a break. */
     private const val VANISH_GRACE_TICKS = 10L
+
+    /** Seconds left at which a held prize's countdown speaks ([countDown]). */
+    private val COUNTDOWN_AT = setOf(20, 10, 5, 4, 3, 2, 1)
+
+    /** Held prizes already told their new wheel cannot answer until she is mended, so it is said once. */
+    private val mendWarned = HashSet<Long>()
+
+    /**
+     * Berths whose crew watch has already said "The pirate crew is dead" in Peaceful (12-08 request), so there it
+     * is said once per berth per server session ([tickCrew]). Said means it reached a player: a flip with nobody in
+     * earshot leaves the berth out (12-08 review). Runtime only: never saved, and emptied by [reset]
+     * when the server stops, so the next session says it once more.
+     */
+    private val peacefulCrewTold = HashSet<Long>()
 
     /** How fast a stood-down pirate sinks toward a height she can be taken apart at, in m/s. */
     private const val DISASSEMBLE_DESCENT_MPS = 6.0

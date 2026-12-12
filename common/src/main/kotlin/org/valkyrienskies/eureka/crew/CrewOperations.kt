@@ -133,6 +133,8 @@ object CrewOperations {
             return
         }
         control.fireAtWill = on
+        control.onMark = false
+        control.fireOrderBy = if (on) player.uuid else null
         control.fireAtWillTarget = 0L
         if (on) {
             ShipCrew.tellOthers(
@@ -162,10 +164,12 @@ object CrewOperations {
      * - [AssignMode.RELEASE] empties the scope and posts nobody.
      *
      * New hands come from the first unlocked berths on the articles that are not holding a gun ANYWHERE
-     * and are not waiting on a remembered one -- an idle firefighter may be drafted (a duty is an order,
-     * not a shackle), but a gunner on another deck is never poached off it by an order about this one, and
-     * a stood-down gunner whose label is about to walk him back to his own gun is left for the reconcile
-     * that is already carrying him there.
+     * and are not waiting on a remembered one. Reassign may draft an idle firefighter (a duty is an order,
+     * not a shackle); Keep Assigned never does -- it leaves the fire watch alone and draws only on Crewmen
+     * and idle gunners. Nobody is held back for the stores either way: a captain who wants a Crewman kept
+     * restocking locks him to it, which is what the lock is for. A gunner on another deck is never poached
+     * off it by an order about this one, and a stood-down gunner whose label is about to walk him back to
+     * his own gun is left for the reconcile that is already carrying him there.
      *
      * BOTH deals alternately -- L, R, L, R -- so a half-manned ship still answers on both broadsides; a
      * single side fills bow to stern. Guns held by another captain's crew are never dealt, and LOCKED
@@ -253,6 +257,8 @@ object CrewOperations {
         val candidates = ArrayDeque(
             ledger.berths(op.crewId).sortedBy { it.slot }
                 .filter { !it.locked && it.station == null && it.stationLabel == null }
+                // Keep Assigned leaves the fire watch where it is (backlog A9); Reassign may draft it.
+                .filter { mode != AssignMode.KEEP || it.duty != CrewDuty.FIREFIGHTER }
         )
 
         var assigned = 0

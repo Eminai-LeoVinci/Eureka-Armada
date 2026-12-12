@@ -8,6 +8,7 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -26,10 +27,11 @@ import kotlin.math.sqrt
  * and it would wind up circling the target instead of following the route.
  *
  * ## The two modes are two different machines
- * Everything above describes [PathMode.GEOMETRY] -- SHIFT+P, the original feature. The follower steers, the
- * pilot's cruise setting owns the throttle, and the ship flies a translated copy of the line.
+ * Everything above describes [PathMode.GEOMETRY] -- Follow Route, the original feature. The follower steers,
+ * the pilot's cruise setting owns the throttle, and the ship flies the line itself (12-07; it used to fly a
+ * copy translated to wherever it engaged).
  *
- * [PathMode.REPLAY] -- CTRL+SHIFT+P -- does none of that. It runs a CLOCK over the route's own
+ * [PathMode.REPLAY] -- Playback Route -- does none of that. It runs a CLOCK over the route's own
  * [MotionTrack] and hands the hull a pose to be at, through [EurekaShipControl.PathServo]. No pursuit, no
  * lookahead, no throttle, and no offset: the ship flies the drawn line itself, at the pace it was recorded.
  *
@@ -57,16 +59,10 @@ import kotlin.math.sqrt
  * which is what it is for.
  *
  * ## The offset
- * In [PathMode.GEOMETRY], whatever gap there was between the ship and the line when playback began is
- * REMEMBERED and added to every point the follower aims at. The ship therefore flies a translated copy of the
- * loop -- same shape, same headings, displaced. Park on the line and it flies the line; park 30 blocks up and
- * to starboard and it flies the same route 30 blocks up and to starboard, which is what makes the feature
- * usable for aircraft sharing one recorded circuit at different altitudes.
- *
- * Holding the offset in WORLD space, rather than in a frame that rotates with the route, is deliberate. A
- * rotating "outer lane" offset inverts into a cusp wherever the offset exceeds the local turn radius -- and at
- * the default 32-block engage range, any corner tighter than that would do it. A translation has no such
- * failure mode at any offset.
+ * Neither mode holds one any more. [PathMode.GEOMETRY] used to remember the gap between the ship and the line
+ * at engage and fly a translated copy of the loop, for aircraft sharing one circuit at different heights. Since
+ * 12-07 Follow Route flies the line itself, the user's design: pure pursuit pulls a ship that engaged off the
+ * line onto it, a pilot may steer off it, and more than the engage range off ends the follow (ShipPaths).
  *
  * [PathMode.REPLAY] keeps no offset at all. It DECAYS the engage gap to nothing over `pathReplayJoinSeconds`,
  * so the ship eases onto the line and thereafter flies the wireframe itself. A replay of a recording that
@@ -109,7 +105,7 @@ class PathFollower(
         private set
 
     /**
-     * Bound to the route but not being steered along it -- SHIFT+P pressed once. Owned by [ShipPaths].
+     * Bound to the route but not being steered along it -- its mode picked again on the wheel. Owned by [ShipPaths].
      *
      * Held here rather than by taking the follower out of the map, because everything that makes a pause a
      * pause rather than a stop lives in this object: [arc], [laps] and the offset. A paused ship is still
@@ -205,6 +201,11 @@ class PathFollower(
     private val vertical = Vector3d()
     private val forward = Vector3d()
 
+    // (N16) A replay's pace after an anchor: 0 at anchor, back to 1 over her Ramp time once it lifts (tickReplay).
+    private var anchorPace = 1.0
+    // (B14) Scratch for the tangent capPace reads.
+    private val capTangent = Vector3d()
+
     init {
         val motion = path.motion
         if (motion != null) {
@@ -237,7 +238,7 @@ class PathFollower(
     }
 
     /**
-     * Pure pursuit with the pilot's throttle -- SHIFT+P, and the original feature. Unchanged.
+     * Pure pursuit with the pilot's throttle: Follow Route on the Routes wheel, along the line itself.
      */
     private fun tickGeometry(keel: Vector3dc, control: EurekaShipControl, speed: Double): Boolean {
         val cfg = EurekaConfig.SERVER
@@ -245,6 +246,9 @@ class PathFollower(
         // outranks everything this method commands. Clearing it here rather than only on the mode switch also
         // covers a replay that lost its timeline (a route edited out from under it, say).
         control.pathServo = null
+        // Follow Route flies the line itself (12-07): no displacement held from where it was engaged, which also
+        // brings a binding saved with one by an older build back onto the line. Pure pursuit does the converging.
+        offset.set(0.0, 0.0, 0.0)
 
         // Progress is measured on the UNOFFSET line, so a ship flying a parallel course still advances by the
         // route's own arc length rather than by its displaced copy's.
@@ -252,12 +256,6 @@ class PathFollower(
         val previous = arc
         arc = path.nearestArcLength(virtual, previous)
         if (previous >= 0.0 && arc < previous - path.length * 0.5) laps++
-
-        if (cfg.pathOffsetDecay > 0.0) {
-            // Optional convergence onto the true line. Off by default -- a predictable parallel course is
-            // usually what is wanted, and silent drift toward the line would be surprising.
-            offset.mul((1.0 - cfg.pathOffsetDecay * TICK_SECONDS).coerceIn(0.0, 1.0))
-        }
 
         val lookahead = (cfg.pathLookaheadSeconds * speed)
             .coerceIn(cfg.pathLookaheadMin, cfg.pathLookaheadMax)
@@ -310,7 +308,22 @@ class PathFollower(
         motion: MotionTrack
     ): Boolean {
         val cfg = EurekaConfig.SERVER
-        advanceClock(cfg, motion)
+        // (N16) At anchor the replay waits where it is, its clock and any pause stopped, rather than running on and
+        // dragging her after it the moment the anchor lifts; the servo it left is stilled, and the anchor outranks it
+        // anyway (physTick). Then its pace eases back in over her Ramp time (anchorPace).
+        if (control.atAnchor) {
+            anchorPace = 0.0
+            control.pathServo?.let { s ->
+                control.pathServo = EurekaShipControl.PathServo(s.keelTarget, Vector3d(), s.forward, s.keelLocal)
+            }
+            return true
+        }
+        if (anchorPace < 1.0) {
+            anchorPace = min(1.0, anchorPace + TICK_SECONDS / max(control.speedLawNow().ramp, TICK_SECONDS))
+        }
+        // (B14) And held to her caps (capPace), read once, so the clock and the servo's pace below share one scale.
+        val pace = anchorPace * capPace(control, motion, cfg)
+        advanceClock(cfg, motion, pace)
 
         arc = motion.arcAtTime(clock)
         path.sampleAt(arc, station)
@@ -346,7 +359,8 @@ class PathFollower(
 
         // The pace along the line, scaled by the clock rate for the same reason the clock is: asking for a
         // route at half speed has to slow the ship as well as the schedule.
-        val along = if (dwelling) 0.0 else motion.rateAtTime(clock) * replayRate(cfg)
+        // (N16)(B14) Slowed as the clock is (pace): after an anchor, and where the recording outruns her caps.
+        val along = if (dwelling) 0.0 else motion.rateAtTime(clock) * replayRate(cfg) * pace
         path.tangentAt(arc, vertical)
 
         // The bow follows the route's own direction of travel, flattened -- see the class note. A stretch too
@@ -373,7 +387,7 @@ class PathFollower(
      * The clock never runs backwards and the pause index never decreases, so a pause is served once and once
      * only -- which is the whole of the fix for a stop that used to fire three or four times.
      */
-    private fun advanceClock(cfg: EurekaConfig.Server, motion: MotionTrack) {
+    private fun advanceClock(cfg: EurekaConfig.Server, motion: MotionTrack, pace: Double) {
         if (dwelling) {
             dwellRemaining -= TICK_SECONDS
             if (dwellRemaining > 0.0) return
@@ -384,7 +398,8 @@ class PathFollower(
             return
         }
 
-        var next = clock + TICK_SECONDS * replayRate(cfg)
+        // (N16)(B14) At the pace tickReplay allows: 1 is the recording's own.
+        var next = clock + TICK_SECONDS * replayRate(cfg) * pace
 
         if (nextDwell < motion.dwellCount) {
             val at = motion.dwellTime(nextDwell)
@@ -408,6 +423,29 @@ class PathFollower(
 
     private fun replayRate(cfg: EurekaConfig.Server): Double =
         cfg.pathReplaySpeedScale.coerceIn(MIN_REPLAY_RATE, MAX_REPLAY_RATE)
+
+    /**
+     * (B14) How much of the recorded pace a replay may keep here: all of it, unless flying it would take her past her
+     * caps -- her speed cap ahead (capAhead) across the ground, her climb cap (climbCapMps) up, DESCENT_CEILING down --
+     * when the whole replay slows together, its clock with it, so she keeps the line and only the timing gives. A
+     * recording flown faster than her caps replays slower than it was flown (the backlog's B14 default). Never under
+     * MIN_CAP_PACE, so a hull that can climb nothing still creeps on rather than hanging on a climb for good. Read
+     * once a tick, before the clock steps (tickReplay); at a timed stop the recording's own rate there is read, so the
+     * tick a stop ends on is capped as the next.
+     */
+    private fun capPace(control: EurekaShipControl, motion: MotionTrack, cfg: EurekaConfig.Server): Double {
+        val along = motion.rateAtTime(clock) * replayRate(cfg)
+        if (along <= 1.0e-6) return 1.0
+        path.tangentAt(motion.arcAtTime(clock), capTangent)
+        val flat = sqrt(capTangent.x * capTangent.x + capTangent.z * capTangent.z) * along
+        val up = capTangent.y * along
+        var k = 1.0
+        val ahead = control.capAhead
+        if (!ahead.isNaN() && flat > ahead) k = min(k, ahead / flat)
+        if (up > control.climbCapMps) k = min(k, control.climbCapMps / up)
+        if (-up > EurekaShipControl.DESCENT_CEILING) k = min(k, EurekaShipControl.DESCENT_CEILING / -up)
+        return k.coerceIn(MIN_CAP_PACE, 1.0)
+    }
 
     /** The first pause reached after clock reading [t], or the count when there is none left this lap. */
     private fun firstDwellAfter(motion: MotionTrack, t: Double): Int {
@@ -582,6 +620,9 @@ class PathFollower(
          * noise, and swinging the bow to follow it would spin a lifting ship on the spot.
          */
         private const val MIN_FLAT_TANGENT = 0.01
+
+        /** (B14) The slowest a replay's caps slow it (capPace), so it never stops on a climb it cannot make. */
+        private const val MIN_CAP_PACE = 0.05
 
         /** Bounds on the replay clock rate, so a config typo cannot stop time or run a route backwards. */
         private const val MIN_REPLAY_RATE = 0.05

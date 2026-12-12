@@ -111,6 +111,8 @@ object ShipSalvage {
                     val state = level.getBlockState(cursor)
                     if (state.isAir) continue
 
+                    // Credited off the anchor alone: the other parts of a bench or a cannon price at nothing.
+                    // Each used to credit a whole one, which paid six benches and two guns back per one aboard.
                     BillOfMaterials.itemFor(state)?.let { add(survey.hull, it, 1) }
 
                     val container = level.getBlockEntity(cursor) as? Container ?: continue

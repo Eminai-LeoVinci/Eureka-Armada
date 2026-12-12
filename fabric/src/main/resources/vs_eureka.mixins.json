@@ -43,7 +43,9 @@
     "client.MixinCameraSubAir",
     "client.MixinContainerScreenHoldLabel",
     "client.MixinEntityRendererCrewNameTag",
-    "client.MixinMobRendererCrewNameTag"
+    "client.MixinMobRendererCrewNameTag",
+    "client.MixinKeyboardInputHelmShift",
+    "client.MixinLocalPlayerShiftAccess"
   ],
   "injectors": {
     "defaultRequire": 1

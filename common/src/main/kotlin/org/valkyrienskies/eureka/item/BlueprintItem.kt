@@ -24,6 +24,10 @@ import java.util.function.Consumer
  * Right-clicking a drafted page opens it. That happens entirely on the client: everything the page shows
  * travels in the item's own component, so there is no server to wait for and a blueprint in a chest across
  * the world reads exactly as fast as one in your hand.
+ *
+ * (N06) The icon tells the two apart: a blank page keeps the quill over a clean sheet (textures/item/blueprint.png),
+ * a drafted one has writing on the sheet and the quill lifted (blueprint_written.png). models/item/blueprint.json
+ * overrides on vs_eureka:written, which the Fabric client entrypoint registers off [Blueprint.isWritten].
  */
 class BlueprintItem(properties: Properties) : Item(properties) {
 
