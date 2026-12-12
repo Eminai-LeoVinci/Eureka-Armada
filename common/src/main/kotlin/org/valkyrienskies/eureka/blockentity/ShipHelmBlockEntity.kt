@@ -2200,7 +2200,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         // Anchored on the crew station when there is one and on THIS wheel when there is not -- the same
         // fallback the crew's name takes, and for the same reason: a ship whose recorded station has gone
         // stale must still remember where its people were standing, or the fallback is a heap on the helm.
-        val (plannedShipToWorld, plannedCarry) = ShipAssembler.unfillPlan(ship, this.blockPos)
+        val (plannedShipToWorld, plannedCarry) = ShipAssembler.unfillPlan(ship, this.blockPos, level as ServerLevel)
         val crewPosts = CrewMuster.postsInLattice(
             level as ServerLevel, ship, plannedShipToWorld, plannedCarry, crewStation?.blockPos ?: this.blockPos
         )

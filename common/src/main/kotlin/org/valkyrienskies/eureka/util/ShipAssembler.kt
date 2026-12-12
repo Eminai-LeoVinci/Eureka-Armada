@@ -228,8 +228,8 @@ object ShipAssembler {
      * is about to be laid into: any other frame misses the snap, and a snap that actually turns shifts a
      * reconstruction by a whole block. [anchor] must be one of the ship's own blocks (the helm).
      */
-    fun unfillPlan(ship: ServerShip, anchor: BlockPos): Pair<Matrix4d, Vector3d> =
-        unfillPlan(ship, anchor, 0, 0.0, 0)
+    fun unfillPlan(ship: ServerShip, anchor: BlockPos, level: ServerLevel? = null): Pair<Matrix4d, Vector3d> =
+        unfillPlan(ship, anchor, 0, 0.0, 0, level)
 
     /**
      * As above, but able to lay a WRECK down: [rollDegrees] tips her onto her side about her own keel line,
@@ -244,10 +244,11 @@ object ShipAssembler {
         anchor: BlockPos,
         rollDegrees: Int,
         burialFraction: Double,
-        maxSink: Int
+        maxSink: Int,
+        level: ServerLevel? = null
     ): Pair<Matrix4d, Vector3d> {
         val upright = layMatrix(ship, 0)
-        val laid = if (rollDegrees == 0 && burialFraction <= 0.0) {
+        var laid = if (rollDegrees == 0 && burialFraction <= 0.0) {
             upright
         } else {
             val rolled = layMatrix(ship, rollDegrees)
@@ -267,10 +268,58 @@ object ShipAssembler {
             val drop = lowestCorner(ship, upright) - rolledLow - sink
             Matrix4d().translation(0.0, drop, 0.0).mul(rolled)
         }
-        val gridOffset = laid
-            .transformPosition(Vector3d(anchor.x + 0.5, anchor.y + 0.5, anchor.z + 0.5))
-            .let { Vector3d(floor(it.x) + 0.5 - it.x, floor(it.y) + 0.5 - it.y, floor(it.z) + 0.5 - it.z) }
+        var gridOffset = gridOffsetOf(laid, anchor)
+        // Lift rather than sink into the ground. Every block lands on floor(its world centre), so a ship resting
+        // half a block off the grid -- a top slab keel sitting on the ground is exactly that -- snaps down or up
+        // on a hair of physics, and down puts the keel into the grass under it and deletes it. When snapping down
+        // would land any block in solid ground and lifting her into the cell above lands fewer there, she goes up
+        // instead. Water and plants are not counted: a hull is meant to sit in water. Wrecks are left alone, their
+        // burial is on purpose.
+        if (level != null && rollDegrees == 0 && burialFraction <= 0.0 && gridOffset.y < 0.0) {
+            val down = groundHits(level, ship, laid)
+            if (down > 0) {
+                val lifted = Matrix4d().translation(0.0, gridOffset.y + 1.0, 0.0).mul(laid)
+                if (groundHits(level, ship, lifted) < down) {
+                    laid = lifted
+                    gridOffset = gridOffsetOf(lifted, anchor)
+                }
+            }
+        }
         return laid to gridOffset
+    }
+
+    /** The move that snaps [anchor]'s block, through [laid], onto the block grid. */
+    private fun gridOffsetOf(laid: Matrix4d, anchor: BlockPos): Vector3d = laid
+        .transformPosition(Vector3d(anchor.x + 0.5, anchor.y + 0.5, anchor.z + 0.5))
+        .let { Vector3d(floor(it.x) + 0.5 - it.x, floor(it.y) + 0.5 - it.y, floor(it.z) + 0.5 - it.z) }
+
+    /**
+     * How many of [ship]'s blocks [shipToWorld] would write over solid ground: a world block that is not air, holds
+     * no fluid and cannot be replaced (grass and stone count, water, seagrass and tall grass do not). Uses the same
+     * floor(world centre) target the unfill loop writes to.
+     */
+    private fun groundHits(level: ServerLevel, ship: ServerShip, shipToWorld: Matrix4d): Int {
+        var hits = 0
+        val probe = Vector3d()
+        val target = BlockPos.MutableBlockPos()
+        ship.activeChunksSet.forEach { chunkX, chunkZ ->
+            val chunk = level.getChunk(chunkX, chunkZ)
+            for (sectionIndex in 0 until chunk.sections.size) {
+                val section = chunk.sections[sectionIndex]
+                if (section == null || section.hasOnlyAir()) continue
+                val bottomY = (sectionIndex shl 4) + level.minBuildHeight
+                for (x in 0..15) for (y in 0..15) for (z in 0..15) {
+                    if (section.getBlockState(x, y, z).isAir) continue
+                    shipToWorld.transformPosition(
+                        probe.set((chunkX shl 4) + x + 0.5, bottomY + y + 0.5, (chunkZ shl 4) + z + 0.5)
+                    )
+                    target.set(floor(probe.x).toInt(), floor(probe.y).toInt(), floor(probe.z).toInt())
+                    val world = level.getBlockState(target)
+                    if (!world.isAir && world.fluidState.isEmpty && !world.canBeReplaced()) hits++
+                }
+            }
+        }
+        return hits
     }
 
     /** The ship-to-world matrix with her rotation snapped to 90*, optionally rolled onto her side first. */
@@ -407,7 +456,7 @@ object ShipAssembler {
             .let(ShipAssembler::snapRotation)
             .let(::rotationFromAxisAngle)
 
-        val (shipToWorld, gridOffset) = unfillPlan(ship, shipCenter, rollDegrees, burialFraction, maxSink)
+        val (shipToWorld, gridOffset) = unfillPlan(ship, shipCenter, rollDegrees, burialFraction, maxSink, level)
 
         // Every block below is written to floor(its world centre), and nothing downstream checks that against the
         // world's height range: a hull straddling the build ceiling -- which a high-flying ship reaches easily --
