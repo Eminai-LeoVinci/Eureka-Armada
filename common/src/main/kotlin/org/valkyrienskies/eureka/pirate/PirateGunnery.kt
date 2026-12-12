@@ -52,7 +52,9 @@ object PirateGunnery {
      */
     fun tick(level: ServerLevel, pirate: LoadedServerShip, chase: PirateShips.PirateChase, now: Long) {
         val cfg = EurekaConfig.SERVER
-        if (!cfg.pirateGunneryEnabled) return
+        // Never in Peaceful (12-08 request). The chase already holds her guns there; the guns ask as well, so no
+        // later caller can forget to.
+        if (!cfg.pirateGunneryEnabled || PirateShips.peaceful(level)) return
         val state = chase.gunnery
 
         if (now >= state.nextScanAt) {

@@ -45,12 +45,15 @@ import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.joml.primitives.AABBd
 import org.valkyrienskies.core.api.attachment.getAttachment
+import org.valkyrienskies.core.api.VsBeta
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaBlockEntities
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.armada.ArmadaBindings
 import org.valkyrienskies.eureka.armada.ArmadaSelection
 import org.valkyrienskies.eureka.armada.ArmadaShipControl
+import org.valkyrienskies.eureka.armada.SubAir
+import org.valkyrienskies.eureka.armada.SubSeal
 import org.valkyrienskies.eureka.EurekaMod
 import org.valkyrienskies.eureka.block.AnchorBlock
 import org.valkyrienskies.eureka.block.BalloonBlock
@@ -77,16 +80,20 @@ import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmScreenMenu
 import org.valkyrienskies.eureka.ship.ControlProfile
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import org.valkyrienskies.eureka.ship.SwayTuning
+import org.valkyrienskies.eureka.ship.SpeedTuning
 import org.valkyrienskies.eureka.ship.TurnTuning
+import org.valkyrienskies.eureka.ship.VerticalTuning
 import org.valkyrienskies.eureka.ship.ShipIntegrity
 import org.valkyrienskies.eureka.util.BuoyancyMath
 import org.valkyrienskies.eureka.util.EurekaAssembler
+import org.valkyrienskies.eureka.util.HullFreeboard
 import org.valkyrienskies.eureka.util.ShipAssembler
 import org.valkyrienskies.mod.api.SeatedControllingPlayer
 import org.valkyrienskies.mod.common.ValkyrienSkiesMod
 import org.valkyrienskies.mod.common.executeIf
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
+import org.valkyrienskies.mod.common.vsCore
 import org.valkyrienskies.mod.common.entity.ShipMountingEntity
 import org.valkyrienskies.mod.common.util.EntityShipCollisionUtils
 import org.valkyrienskies.mod.common.util.settings
@@ -142,6 +149,25 @@ private const val TURN_TUNING_KEY = "vs_eureka:turn_tuning"
 // The same for its sway tuning (SwayTuning).
 private const val SWAY_TUNING_KEY = "vs_eureka:sway_tuning"
 
+// (speed) And its speed tuning (SpeedTuning).
+private const val SPEED_TUNING_KEY = "vs_eureka:speed_tuning"
+
+// (N36) And its Climb Handling and Dive Handling (VerticalTuning, one set each).
+private const val CLIMB_TUNING_KEY = "vs_eureka:climb_tuning"
+private const val DIVE_TUNING_KEY = "vs_eureka:dive_tuning"
+
+// (N19) The wheel's copy of her Flight Off box (ShipHelmBlockEntity.flightLockCopy). Written only when ticked, so an
+// ordinary wheel leaves no trace, and a wheel saved before the box reads unticked.
+private const val FLIGHT_LOCK_KEY = "vs_eureka:flight_lock"
+
+// (S15 box) The wheel's Submarine box (ShipHelmBlockEntity.submarineMark). Written only when ticked, so an ordinary
+// wheel leaves no trace, and a wheel saved before the box -- a bottle filled before it, say -- reads unticked.
+private const val SUBMARINE_KEY = "vs_eureka:submarine"
+
+// (S15 box) How long, in ticks, the helm repeats a seal-check refusal instead of searching again: a big hull's
+// search can take a good part of a tick, and Assemble is easy to click over and over (see assemble).
+private const val SEAL_RECHECK_TICKS = 20L
+
 // Which crew this wheel calls, per captain. Namespaced for the same reason as the Keep Name pair: it rides in
 // `custom_data` on the item, and that bag belongs to everybody.
 //
@@ -183,6 +209,10 @@ private const val NAME_APPLY_DELAY_TICKS = 5L
 // How far a vertical probe walks before giving up and reporting "not known". Deep enough to cross an ocean
 // trench or clear a mountain, short enough that a ship over the void costs nothing.
 private const val VERTICAL_PROBE_LIMIT = 128
+
+// (N20) How often, in game ticks, a piloted hull afloat has her freeboard read again (HullFreeboard): a read of her
+// lower layers, so not every sample, but often enough to follow a hull built onto, or shot down, as she sails.
+private const val FREEBOARD_RESCAN_TICKS = 600L
 
 // The shore probe: eight compass rays, sampled every SHORE_STEP blocks out to SHORE_LIMIT. Coarse on
 // purpose -- 4 blocks is finer than the number is ever read to.
@@ -302,7 +332,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     // Both are captured at assembly and persisted on the EurekaShipControl attachment, so a ship assembled
     // before this feature existed reads 0 until it is re-assembled.
     val assembledBlockCount: Int get() = control?.assembledBlocks ?: 0
-    val estimatedTopSpeed: Int get() = ceil(control?.estimateTopSpeed() ?: 0.0).toInt()
+    // (N05)(N15) Held to her hard cap (topSpeedReadout).
+    val estimatedTopSpeed: Int get() = ceil(control?.topSpeedReadout() ?: 0.0).toInt()
     // Live ship mass (kg) for the helm menu's read-only "Ship's Weight" box; 0 when this helm has no ship yet.
     // Same source as /vs get-ship-weight (ship.inertiaData.mass), synced to the client via two DataSlots.
     val shipMass: Int get() = (ship?.inertiaData?.mass ?: 0.0).roundToInt()
@@ -328,12 +359,60 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     val isHybridVessel: Boolean get() = control?.isHybrid ?: false
     // Whether the whole vessel is under water. Detection only for now -- see EurekaShipControl.vesselSubmerged.
     val isSubmerged: Boolean get() = control?.vesselSubmerged ?: false
+    // Whether the vessel dives (S15 box): a hull marked a submarine by her Submarine box, with a dry interior to
+    // breathe in -- what makes the Submarine tab live and the sway note say she can dive. Any other dry hold keeps
+    // her crew dry. Pooled for an armada's lead (EurekaShipControl.vesselDiveCapable): a plain lead dives with a
+    // submarine child. A child's helm reads her own hull, since her lead publishes nothing to her.
+    val hasPressureHull: Boolean
+        get() {
+            val curControl = control ?: return false
+            return if (isArmadaChild) curControl.diveCapable else curControl.vesselDiveCapable
+        }
 
     // Environment readouts for the per-category info boxes, in blocks; -1 = not known, drawn as "--".
     val seabedDistance: Int get() = control?.seabedDistance ?: -1
     val surfaceDistance: Int get() = control?.surfaceDistance ?: -1
     val groundDistance: Int get() = control?.groundDistance ?: -1
     val shoreDistance: Int get() = control?.shoreDistance ?: -1
+
+    /**
+     * (N19) What the helm menu's Flight Off box shows, for its data slot (ShipHelmScreenMenu.FLIGHT_BOX_TICKED,
+     * FLIGHT_BOX_USABLE and FLIGHT_BOX_BALLOONS). On a ship her own lock: clickable to untick whenever it is ticked,
+     * and to tick only with a balloon aboard the vessel and her on the water or the ground (EurekaShipControl
+     * .flightLockReady), so ticking it never drops her. Before assembly the wheel's copy, grey: it is set on a ship,
+     * and the wheel hands it to her next hull. A wheel in the hand has no block entity: grey and empty.
+     * (N19/N20 review) And FLIGHT_BOX_WAITING: ticked but not holding yet (EurekaShipControl.flightLockHeld), as she is
+     * not afloat or resting on the ground, so her flight is still hers.
+     */
+    val flightLockFlags: Int
+        get() {
+            val curControl = control ?: return if (flightLockCopy) ShipHelmScreenMenu.FLIGHT_BOX_TICKED else 0
+            var flags = when {
+                curControl.flightLock -> ShipHelmScreenMenu.FLIGHT_BOX_TICKED or ShipHelmScreenMenu.FLIGHT_BOX_USABLE
+                curControl.flightLockReady -> ShipHelmScreenMenu.FLIGHT_BOX_USABLE
+                else -> 0
+            }
+            if (curControl.flightLockBalloons) flags = flags or ShipHelmScreenMenu.FLIGHT_BOX_BALLOONS
+            // (N19/N20 review) Ticked but not holding yet: she is not afloat or resting, so her flight is still hers.
+            if (curControl.flightLock && !curControl.flightLockHeld && curControl.flightLockBalloons) {
+                flags = flags or ShipHelmScreenMenu.FLIGHT_BOX_WAITING
+            }
+            return flags
+        }
+
+    /**
+     * (N19) The Flight Off box, clicked: [wanted] is the state the player asked for, never a flip (the menu's
+     * BUTTON_FLIGHT_LOCK_ON and BUTTON_FLIGHT_LOCK_OFF). Unticking always goes through; ticking only while the
+     * physics says she may be (see [flightLockFlags]), checked again here since a click can be a tick stale.
+     * (N19/N20 review) An armada child's untick gets here, so she can always clear her own box; her tick never does
+     * (the menu's child lock).
+     */
+    fun clickFlightLock(wanted: Boolean) {
+        val curControl = control ?: return
+        if (wanted && !curControl.flightLockReady) return
+        curControl.flightLock = wanted
+        noteFlightLock(wanted)
+    }
 
     // How far this ASSEMBLED ship's floaters and balloons already sit over what BuoyancyMath recommends for
     // its mass, as a percentage. This is the "now +N%" the Auto-Shipwright rows show, and the whole point of
@@ -414,6 +493,30 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
 
     private fun swaySlot(scaled: Double): Int = scaled.roundToInt().coerceIn(0, Short.MAX_VALUE.toInt())
 
+    // (speed) The helm menu's Speed Handling pop-up, the same way: each of her six times in hundredths of a second, as
+    // her SpeedLaw has them (her own, else her defaults), and a bit for each the ship has set for herself. -1 with no
+    // ship.
+    fun speedHundredths(field: Int): Int = control?.let { swaySlot(it.speedLawNow().get(field) * 100.0) } ?: -1
+    val speedOwnFlags: Int get() = control?.speedTuning?.let { t ->
+        (0 until SpeedTuning.FIELDS).fold(0) { flags, field -> if (t.isSet(field)) flags or (1 shl field) else flags }
+    } ?: 0
+
+    // (N36) The helm menu's Climb Handling and Dive Handling pop-ups, the same way: each of a set's five values in
+    // hundredths of a m/s or a second, as she runs on it (her own, else her default: EurekaShipControl.climbShown and
+    // diveShown), and a bit for each the ship has set for herself. -1 with no ship, or for a value not worked out yet.
+    fun climbHundredths(field: Int): Int = control?.let { verticalSlot(it.climbShown(field)) } ?: -1
+    fun climbOwnFlags(): Int = control?.let { verticalOwnFlags(it.climbTuning) } ?: 0
+    fun diveHundredths(field: Int): Int = control?.let { verticalSlot(it.diveShown(field)) } ?: -1
+    fun diveOwnFlags(): Int = control?.let { verticalOwnFlags(it.diveTuning) } ?: 0
+
+    // A value the physics has not worked out yet (NaN) reads -1, as with no ship: nothing to show yet, so its box
+    // stays blank, and a NaN top rate keeps the pop-up shut until the real one arrives (roundToInt throws on a NaN).
+    private fun verticalSlot(value: Double): Int = if (value.isNaN()) -1 else swaySlot(value * 100.0)
+
+    private fun verticalOwnFlags(t: VerticalTuning): Int = (0 until VerticalTuning.FIELDS).fold(0) { flags, field ->
+        if (t.isSet(field)) flags or (1 shl field) else flags
+    }
+
     /**
      * This wheel's copy of its ship's turn tuning -- see TurnTuning. Kept in step with the ship every tick
      * while the wheel is aboard, and saved with the wheel, which is what lets the tuning outlive the hull: a
@@ -438,6 +541,115 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         swayTuningCopy = tuning
         setChanged()
     }
+
+    /**
+     * (speed) This wheel's copy of its ship's speed tuning (SpeedTuning), kept and carried exactly like
+     * [turnTuningCopy].
+     */
+    var speedTuningCopy: SpeedTuning = SpeedTuning.DEFAULT
+        private set
+
+    fun noteSpeedTuning(tuning: SpeedTuning) {
+        if (tuning == speedTuningCopy) return
+        speedTuningCopy = tuning
+        setChanged()
+    }
+
+    /**
+     * (N36) This wheel's copies of its ship's Climb Handling and Dive Handling (VerticalTuning, her climb and dive
+     * sets), kept and carried exactly like [turnTuningCopy].
+     */
+    var climbTuningCopy: VerticalTuning = VerticalTuning.DEFAULT
+        private set
+    var diveTuningCopy: VerticalTuning = VerticalTuning.DEFAULT
+        private set
+
+    fun noteClimbTuning(tuning: VerticalTuning) {
+        if (tuning == climbTuningCopy) return
+        climbTuningCopy = tuning
+        setChanged()
+    }
+
+    fun noteDiveTuning(tuning: VerticalTuning) {
+        if (tuning == diveTuningCopy) return
+        diveTuningCopy = tuning
+        setChanged()
+    }
+
+    /**
+     * (N19) This wheel's copy of her Flight Off box (EurekaShipControl.flightLock), kept and carried exactly like
+     * [turnTuningCopy]: aboard it follows the ship every tick, and the wheel that assembles her next hull hands it
+     * back, so a disassembly, a bottle or a blueprint keeps it (C8). Saved with the wheel, not carried on the item.
+     */
+    var flightLockCopy = false
+        private set
+
+    fun noteFlightLock(locked: Boolean) {
+        if (locked == flightLockCopy) return
+        flightLockCopy = locked
+        setChanged()
+    }
+
+    /**
+     * (S15 box) This wheel's Submarine box. Before assembly it is the wheel's own setting, ticked and unticked from
+     * the helm menu, and the assembly reads it: ticked, she is built a submarine if her pilot's space passes the
+     * seal check (see [assemble]). Aboard, it follows the ship's own verdict (EurekaShipControl.submarine, true only
+     * when she was built ticked) every tick, like [turnTuningCopy], so a disassembly, a bottle or a blueprint carries
+     * it to the next hull. Saved with the wheel, not carried on the item.
+     */
+    var submarineMark = false
+        private set
+
+    fun noteSubmarineMark(mark: Boolean) {
+        if (mark == submarineMark) return
+        submarineMark = mark
+        setChanged()
+    }
+
+    // (S15 box) The last seal-check refusal this wheel gave, and the game time it gave it: repeated rather than
+    // searched again for SEAL_RECHECK_TICKS (see assemble). Not saved.
+    private var sealRefusal: Component? = null
+    private var sealRefusedAt = 0L
+
+    // (S15 box) Refuse an assembly that failed the seal check: close the helm menu, then send the line to chat. The
+    // menu's opaque panel covers most of chat at the default GUI scale, and the count of openings is what the player
+    // needs to read. The close goes first, as for the crew book (ShipHelmScreenMenu.clickMenuButton), so the screen
+    // is gone when the line arrives.
+    private fun refuseSeal(player: Player, refusal: Component) {
+        (player as? ServerPlayer)?.closeContainer()
+        player.displayClientMessage(refusal, false)
+    }
+
+    /**
+     * (S15 box) What the helm menu's Submarine box shows, for its data slot (ShipHelmScreenMenu.SUB_BOX_TICKED and
+     * SUB_BOX_USABLE). Before assembly the wheel's own setting, free to change. On a ship her own mark, ticked for a
+     * submarine and unticked for a plain boat, and locked either way: it is set before assembly, and changing it
+     * means disassembling her and reassembling her. An armada lead's box shows her own mark, though her formation
+     * dives if any ship of it is a submarine (see [hasPressureHull]). A wheel in the hand has no block entity, so
+     * its box is greyed and empty.
+     */
+    val submarineBoxFlags: Int
+        get() {
+            val curShip = ship
+            if (curShip == null) {
+                val ticked = if (submarineMark) ShipHelmScreenMenu.SUB_BOX_TICKED else 0
+                return ShipHelmScreenMenu.SUB_BOX_USABLE or ticked
+            }
+            val marked = curShip.getAttachment(EurekaShipControl::class.java)?.submarineMarked ?: false
+            return if (marked) ShipHelmScreenMenu.SUB_BOX_TICKED else 0
+        }
+
+    /**
+     * (S15 box) The Submarine box, clicked: [wanted] is the state the player asked for, never a flip, so two clicks
+     * at once, or a click on a box the server has not yet redrawn, land where they were meant to (the menu's
+     * BUTTON_SUBMARINE_ON and BUTTON_SUBMARINE_OFF). Only a wheel not yet assembled takes it. On a ship the box is
+     * locked (see [submarineBoxFlags]), so a click there, which only a modified client could send, is ignored.
+     */
+    fun clickSubmarineBox(wanted: Boolean) {
+        if (ship != null) return
+        noteSubmarineMark(wanted)
+    }
+
     /**
      * The articles kept at this wheel: who is signed on, and who signed them.
      *
@@ -575,6 +787,10 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
      */
     var shipSlug: String? = null
         private set
+
+    // Hulls filled before the pressure-hull flag existed (or by the /armada subair command) carry sub air the
+    // flag knows nothing about. Read it off the blocks once per session, from the tick below.
+    private var pressureHullChecked = false
 
     /**
      * The durable name Ship Bottles know this wheel by, or null until one is marked here.
@@ -785,6 +1001,19 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         bottleBinding?.let { output.putString(BOTTLE_BINDING_KEY, it.toString()) }
         if (!turnTuningCopy.isDefault) output.store(TURN_TUNING_KEY, Codec.DOUBLE.listOf(), turnTuningCopy.toList())
         if (!swayTuningCopy.isDefault) output.store(SWAY_TUNING_KEY, Codec.DOUBLE.listOf(), swayTuningCopy.toList())
+        // (speed) Only when not default, like the two above.
+        if (!speedTuningCopy.isDefault) {
+            output.store(SPEED_TUNING_KEY, Codec.DOUBLE.listOf(), speedTuningCopy.toList())
+        }
+        // (N36) And her Climb and Dive Handling, the same way.
+        if (!climbTuningCopy.isDefault) {
+            output.store(CLIMB_TUNING_KEY, Codec.DOUBLE.listOf(), climbTuningCopy.toList())
+        }
+        if (!diveTuningCopy.isDefault) {
+            output.store(DIVE_TUNING_KEY, Codec.DOUBLE.listOf(), diveTuningCopy.toList())
+        }
+        if (flightLockCopy) output.putBoolean(FLIGHT_LOCK_KEY, true)
+        if (submarineMark) output.putBoolean(SUBMARINE_KEY, true)
         // Written only when there is a binding, so an ordinary wheel leaves no trace -- which is also what
         // keeps unbound helms stacking with each other on the item side.
         if (crewBindings.isNotEmpty()) {
@@ -813,6 +1042,14 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
         turnTuningCopy = TurnTuning.fromList(input.read(TURN_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
         swayTuningCopy = SwayTuning.fromList(input.read(SWAY_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
+        speedTuningCopy =
+            SpeedTuning.fromList(input.read(SPEED_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
+        climbTuningCopy =
+            VerticalTuning.fromList(input.read(CLIMB_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
+        diveTuningCopy =
+            VerticalTuning.fromList(input.read(DIVE_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
+        flightLockCopy = input.getBooleanOr(FLIGHT_LOCK_KEY, false)
+        submarineMark = input.getBooleanOr(SUBMARINE_KEY, false)
         loadCrewBindings(decodeCrewBindings(input.read(CREW_BINDINGS_KEY, Codec.STRING.listOf()).orElse(emptyList())))
         pirateTemplate = input.getStringOpt(PIRATE_TEMPLATE_KEY).orElse(null)?.takeIf { it.isNotEmpty() }
         pirateCrew = input.read(PIRATE_CREW_KEY, CompoundTag.CODEC.listOf()).orElse(emptyList())
@@ -947,6 +1184,47 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         return !any
     }
 
+    // (N19/N20 review) Whether her keel is wet at the centre of her world footprint, the column sampleKeelDepth reads:
+    // the keel cell there is water, not falling, and its water comes up past her keel. The Flight Off box's proof that
+    // she is afloat, where a wet cell anywhere in her AABB's keel row can be a waterfall or a shore beside her, and
+    // falling water (a waterfall through her centre) holds nothing up. Game thread.
+    private fun sampleKeelCentreWet(level: ServerLevel, ship: LoadedServerShip): Boolean {
+        val aabb = ship.worldAABB
+        val pos = BlockPos(
+            floor((aabb.minX() + aabb.maxX()) * 0.5).toInt(),
+            floor(aabb.minY()).toInt(),
+            floor((aabb.minZ() + aabb.maxZ()) * 0.5).toInt()
+        )
+        if (!level.hasChunkAt(pos)) return false
+        val fluid = level.getFluidState(pos)
+        val falling = fluid.hasProperty(BlockStateProperties.FALLING) && fluid.getValue(BlockStateProperties.FALLING)
+        if (falling) return false
+        return fluid.`is`(FluidTags.WATER) && pos.y + fluid.getHeight(level, pos).toDouble() > aabb.minY()
+    }
+
+    // (N20) How deep her keel sits under the water's surface, in blocks, at the centre of her world footprint: from
+    // her keel row up through the water there, to the top of the highest water block (its own height, 8/9 for still
+    // water), less her keel's height. -1 when the keel cell there is not water (a dry spot under her, such as the
+    // bubble an assembly can leave) or its chunk is not loaded. Never below 0. Game thread only.
+    private fun sampleKeelDepth(level: ServerLevel, ship: LoadedServerShip): Double {
+        val aabb = ship.worldAABB
+        val cx = floor((aabb.minX() + aabb.maxX()) * 0.5).toInt()
+        val cz = floor((aabb.minZ() + aabb.maxZ()) * 0.5).toInt()
+        val keelY = floor(aabb.minY()).toInt()
+        val pos = BlockPos.MutableBlockPos()
+        var surface = Double.NaN
+        var d = 0
+        while (d < VERTICAL_PROBE_LIMIT) {
+            pos.set(cx, keelY + d, cz)
+            if (!level.hasChunkAt(pos)) return -1.0
+            val fluid = level.getFluidState(pos)
+            if (!fluid.`is`(FluidTags.WATER)) break
+            surface = pos.y + fluid.getHeight(level, pos).toDouble()
+            d++
+        }
+        return if (surface.isNaN()) -1.0 else (surface - aabb.minY()).coerceAtLeast(0.0)
+    }
+
     // How far down from [fromY] the water goes before something that is not water stops it: the depth of
     // water under the keel. -1 when the keel is not in water at all, or the floor is further than the cap.
     private fun sampleDepthBelow(level: ServerLevel, x: Int, z: Int, fromY: Int): Int {
@@ -1076,6 +1354,12 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         // on every call, and this tick used to do that two or three times.
         val curShip = ship
         val curControl = curShip?.getAttachment(EurekaShipControl::class.java)
+        // A deferred teardown lives on the wheel waiting to carry it out, and the order on her control only as long
+        // as one waits (12-08 review): this wheel renews it each tick it waits, and gives up its retry once the order
+        // has ended without it.
+        if (shouldDisassembleWhenPossible && curControl != null) {
+            if (curControl.disassembling) curControl.disassembleOrderAge = 0 else shouldDisassembleWhenPossible = false
+        }
         if (shouldDisassembleWhenPossible && curControl?.canDisassemble == true) {
             this.disassemble()
         }
@@ -1083,7 +1367,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
 
         // Feed the control real-world water contact at the keel (game thread = safe world access). VS2's
         // liquidOverlap only sees the dimension's flat sea-level plane, so this is what lets a vessel count as
-        // on the water on man-made / elevated water bodies, not just the ocean at sea level.
+        // on the water -- and a pressure hull dive -- on man-made / elevated water bodies, not just the ocean
+        // at sea level.
         val sLevel = level
         if (curControl != null && curShip != null && sLevel is ServerLevel) {
             // One-time bridge for ships that predate the damage system: count the hull as it actually
@@ -1103,14 +1388,43 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // fleet of helms doesn't all sample on the same one. The hysteresis downstream (wet on contact,
             // dry only on a full clear -- see EurekaShipControl) absorbs a verdict up to 0.2s stale.
             //
-            // Unconditional: water contact is what puts a hybrid on the Boats & Ships category, so it is
-            // sampled whatever else is switched on.
+            // Unconditional: water contact is what puts a hybrid on the Boats & Ships category and what lets
+            // a pressure hull dive, so it is sampled whatever else is switched on.
             if (sLevel.gameTime and 3L == (blockPos.hashCode() and 3).toLong()) {
                 val keelY = floor(curShip.worldAABB.minY()).toInt()
                 curControl.keelInWater = sampleWaterAt(sLevel, curShip, keelY, any = true)
                 // Only worth asking once the keel is wet -- a ship out of the water is not under it.
                 curControl.fullySubmerged = curControl.keelInWater &&
                     sampleWaterAt(sLevel, curShip, ceil(curShip.worldAABB.maxY()).toInt() - 1, any = false)
+                // (N20) How deep her keel sits, every sample, and her freeboard every FREEBOARD_RESCAN_TICKS: what V on
+                // the water lowers her by, and how far. Only while the physics wants them (freeboardWanted: piloted on
+                // the water, a hull V lowers, or a hull of such a formation), so an unpiloted fleet and a ship V cannot
+                // lower read neither. Whichever wheel finds the read due first makes it for the ship.
+                // (N38) Her keel depth is read for a submarine too, and for every hull of a submarine's formation
+                // (depthWanted), with her world box's height (hullHeight): how much of each hull is out of the water,
+                // which decides whether she is still a submarine, and how deep her top sits, which the swell fades by
+                // (N37). A submarine dives on V rather than being lowered, so her freeboard is never scanned, and V
+                // never reads her keel depth (EurekaShipControl's sinkWanted leaves a submarine's formation out).
+                // (N19/N20 review) Whether her own keel is wet under her centre, for the Flight Off box
+                // (keelCentreWet): one read, every sample, since the box shows it whether or not anyone is at the helm.
+                curControl.keelCentreWet = curControl.keelInWater && sampleKeelCentreWet(sLevel, curShip)
+                val sinkReads = curControl.keelInWater && curControl.freeboardWanted
+                val depthReads = curControl.keelInWater &&
+                    (curControl.freeboardWanted || curControl.depthWanted || curControl.diveCapable)
+                curControl.keelDepth = if (depthReads) sampleKeelDepth(sLevel, curShip) else -1.0
+                curControl.hullHeight = curShip.worldAABB.maxY() - curShip.worldAABB.minY()
+                curControl.hullTopBelowSea = sLevel.seaLevel - curShip.worldAABB.maxY()
+                val scannedAt = curControl.freeboardScannedAt
+                if (sinkReads && (scannedAt < 0L || sLevel.gameTime - scannedAt >= FREEBOARD_RESCAN_TICKS)) {
+                    curControl.freeboardScannedAt = sLevel.gameTime
+                    curControl.freeboard = HullFreeboard.scan(sLevel, curShip) ?: Double.NaN
+                }
+                if (!pressureHullChecked) {
+                    pressureHullChecked = true
+                    if (!curControl.pressureHull && SubAir.hasAny(sLevel, curShip)) curControl.pressureHull = true
+                }
+                // (S15 box) Whether she is a submarine is no longer read off her blocks here: her Submarine box
+                // decides it at assembly (see assemble), and this wheel carries it (noteSubmarineMark, below).
             }
             // The helm's info-box readouts: a few hundred lookups, so a much slower stagger than the water
             // contact above. Nothing steers by these -- they are numbers on a screen.
@@ -1131,7 +1445,9 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
                 sLevel.gameTime,
                 seat?.forwardImpulse ?: 0.0f,
                 seat?.leftImpulse ?: 0.0f,
-                seat?.upImpulse ?: 0.0f
+                seat?.upImpulse ?: 0.0f,
+                // (N03)(halt) And whether a pilot sits at her helm: the helm keys count only while one does.
+                seat != null
             )
             // Path playback has no seated pilot and so no seat facing to thrust along. Stamping it from here
             // means a ship that has never cruised can still be told to fly a route -- the same forward the
@@ -1140,6 +1456,15 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // This wheel's copy of the ship's turn tuning, so it leaves with the wheel -- see turnTuningCopy.
             noteTurnTuning(curControl.turnTuning)
             noteSwayTuning(curControl.swayTuning)
+            noteSpeedTuning(curControl.speedTuning)
+            // (N36) And her Climb and Dive Handling.
+            noteClimbTuning(curControl.climbTuning)
+            noteDiveTuning(curControl.diveTuning)
+            // (N19) And her Flight Off box, so it leaves with the wheel too (C8).
+            noteFlightLock(curControl.flightLock)
+            // (S15 box) And her Submarine box, so it leaves with the wheel too: only her own explicit verdict, so a
+            // hull saved before the box (null) ticks no wheel, and her next assembly needs a deliberate tick.
+            noteSubmarineMark(curControl.submarine == true)
         }
 
         // Hand back berths that vanilla's job-site code took and never returned. Slow and staggered by
@@ -1165,7 +1490,10 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             if (seats.isEmpty()) {
                 if (--orphanScanCooldown <= 0) {
                     orphanScanCooldown = ORPHAN_SCAN_INTERVAL_TICKS
+                    // Down to a block under the seat cell: spawnSeat lowers a seat onto a low front block by up to
+                    // 0.9375, and one missed here was never adopted, so SHIFT never stood its rider up (12-08 review).
                     val seatBox = AABB(blockPos.relative(blockState.getValue(HORIZONTAL_FACING))).inflate(0.5)
+                        .expandTowards(0.0, -0.5, 0.0)
                     for (player in lvl.players()) {
                         val vehicle = player.vehicle
                         if (vehicle is ShipMountingEntity && vehicle.isAlive &&
@@ -1187,6 +1515,10 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
                     iter.remove()
                 } else if (rider is Player && rider.isShiftKeyDown) {
                     rider.stopRiding()
+                    // As vanilla's own dismount does. On 1.20.1 and 1.21.1 a rider's SHIFT reaches the server only
+                    // while riding, so the release after the press that stood them up never arrived: they stayed
+                    // crouched to it, and their next click on the wheel opened its menu, not the seat (12-08 review).
+                    rider.setShiftKeyDown(false)
                     if (curShip != null && rider is ServerPlayer) {
                         val inWorld = curShip.shipToWorld.transformPosition(
                             Vector3d(seat.x, seat.y, seat.z)
@@ -1244,7 +1576,16 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
      */
     // player is nullable because pirate ships assemble themselves: nobody pressed the button, so nobody
     // gets the too-big message, nobody's auto-shipwright preferences apply, and nobody's crew musters.
-    fun assemble(player: Player?, knownBlocks: Set<BlockPos>? = null, holdEntities: Boolean = true) {
+    // asBoat and liftBy are a Ship Bottle's, let out onto water or ice: she starts as a boat (see
+    // EurekaShipControl.startAsBoat), and once she is a ship she is lifted liftBy blocks, because blocks only go
+    // down on whole blocks and her keel belongs half a block into the sea rather than most of one.
+    fun assemble(
+        player: Player?,
+        knownBlocks: Set<BlockPos>? = null,
+        holdEntities: Boolean = true,
+        asBoat: Boolean = false,
+        liftBy: Double = 0.0
+    ) {
         val level = level as ServerLevel
 
         // Check the block state before assembling to avoid creating an empty ship
@@ -1279,6 +1620,12 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         // built takes it over in applyControl, so a ship disassembled or bottled and built again keeps it.
         val turnTuningAtAssembly = turnTuningCopy
         val swayTuningAtAssembly = swayTuningCopy
+        val speedTuningAtAssembly = speedTuningCopy
+        // (N36) And her Climb and Dive Handling.
+        val climbTuningAtAssembly = climbTuningCopy
+        val diveTuningAtAssembly = diveTuningCopy
+        // (N19) And her Flight Off box, read now for the same reason.
+        val flightLockAtAssembly = flightLockCopy
 
         // The wheel's crew bindings, read here for exactly the same reason: mustering runs in the deferred
         // branch below, by which point this block entity has been blanked by its own relocation.
@@ -1409,6 +1756,40 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             return
         }
 
+        // (S15 box) Whether she is built a submarine: this wheel's Submarine box, read now for the same reason as its
+        // name and tunings above (the relocation blanks this block entity). A raider never is. Nor is a release from
+        // a bottle filled before the box: its wheel has none, so it reads unticked, and she comes out a plain boat
+        // (owner, 12-08: the box is ticked before assembly), to be reassembled ticked if she was a submarine.
+        val submarineAtAssembly = submarineMark && !pirateWheelAboard
+        // The seal check, before anything is changed or charged -- the Auto-Shipwright below swaps blocks and takes
+        // items. Ticked, she is built only if her pilot's space (this wheel's cell, the seat cell in front of it and
+        // the cell above, where you sit to steer) is shut off from the outside by her own blocks (SubSeal); if not,
+        // the menu closes and you are told in chat how many openings there are to close (refuseSeal). Not on
+        // a bottle's release: that hull was decided when she was first built, and a refusal there would strand her
+        // blocks in the world. The Auto-Shipwright only swaps whitelisted full blocks for floaters and balloons,
+        // which are full blocks too, so the seal it checked still holds once it has fitted them.
+        if (submarineAtAssembly && knownBlocks == null && player != null) {
+            // A refusal is repeated, not searched again, for a second after it is given: the search can take a
+            // good part of a tick on a big hull, and Assemble is easy to click again and again (a second player's
+            // menu, say). The refusal closes the menu, and filling a hole and opening it again takes longer than that.
+            val now = level.gameTime
+            val lastRefusal = sealRefusal
+            if (lastRefusal != null && now - sealRefusedAt in 0L until SEAL_RECHECK_TICKS) {
+                refuseSeal(player, lastRefusal)
+                return
+            }
+            val seat = blockPos.relative(blockState.getValue(HORIZONTAL_FACING))
+            val seal = SubSeal.check(level, blockPositions, blockPos, seat)
+            if (!seal.sealed) {
+                val refusal = seal.refusal()
+                sealRefusal = refusal
+                sealRefusedAt = now
+                refuseSeal(player, refusal)
+                return
+            }
+            sealRefusal = null
+        }
+
         // Eureka Auto-Shipwright: if this player has floater/balloon auto-fill on, replace hull blocks with the
         // floaters/balloons the ship needs (gated on inventory) BEFORE the ship is built. A shortfall aborts
         // the whole assembly -- no ship, no world changes -- with a chat message the player can re-read.
@@ -1470,6 +1851,15 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
 
         // Past every refusal, so a rejected assembly never shuts a menu for nothing. From here the wheel is
         // moving into the shipyard and any menu open on it is about to be reading a ghost.
+        // (hull air) The layer her lowest wheel stands on, read off the hull while it is still in the world. A
+        // wheel is nearly always above the deck, so this is as high as open-topped hull space is kept dry
+        // (SubAir.fillHull): the hold and the bilge, never the deck between her bulwarks. A wheel set lower
+        // later takes a reassembly to count.
+        val lowestHelmY = blockPositions
+            .filter { level.getBlockState(it).block is ShipHelmBlock }
+            .minOfOrNull { it.y } ?: this.blockPos.y
+        val hullAirCapInWorld = BlockPos(this.blockPos.x, lowestHelmY - 1, this.blockPos.z)
+
         closeMenusOnThisHelm()
 
         val assembled = ShipAssembler.finishAssembly(level, blockPositions)
@@ -1484,6 +1874,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         // transform instead was how a bottle-released hull recorded its crew station one block off, and every
         // name-keyed thing aboard (roster, dropdowns, gun labels) went quietly dead behind that one flooring.
         val crewStation = assembled.inShipyard(this.blockPos).asLong()
+        // The same layer in the shipyard: the paste is a whole-block shift, so heights carry over exactly.
+        val hullAirCap = assembled.inShipyard(hullAirCapInWorld).y
 
         // A freshly-assembled ship is created as ShipData and only becomes a
         // LoadedServerShip once vs-core builds its ShipObject (usually the next
@@ -1499,6 +1891,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         InfluenceOrientationBridge.seedForward(shipId, forwardAtAssembly)
 
         fun applyControl(loadedShip: LoadedServerShip) {
+            // The lift first, before anything below goes by where she is -- the crew are brought aboard by it.
+            if (liftBy > 0.0) liftHull(level, loadedShip, liftBy)
             // Keep Active on by default for anything Eureka assembles. A ship only physics-ticks while a player
             // is within vanilla simulation distance, so without this a ship left cruising, hovering or holding
             // altitude quietly stops the moment you walk away and is found wherever it stalled. Turn it off per
@@ -1523,6 +1917,36 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             control.crewStationPos = crewStation
             control.turnTuning = turnTuningAtAssembly
             control.swayTuning = swayTuningAtAssembly
+            // (speed) And her Speed Handling, as her wheel carried it from her last hull.
+            control.speedTuning = speedTuningAtAssembly
+            // (N36) And her Climb and Dive Handling, as her wheel carried them from her last hull.
+            control.climbTuning = climbTuningAtAssembly
+            control.diveTuning = diveTuningAtAssembly
+            // (N19) Her Flight Off box, as her wheel carried it from her last hull (C8).
+            control.flightLock = flightLockAtAssembly
+            // (S15 box) A submarine or not, as her wheel's Submarine box said and the seal check let it: written on
+            // every assembly, so only a hull saved before the box reads null, which is no submarine. Diving also
+            // takes the dry interior the fill below finds (diveCapable).
+            control.submarine = submarineAtAssembly
+            if (asBoat) control.startAsBoat()
+
+            // The dry interior. Every hull gets one, read off her own shape (SubAir.fillHull): the air the sea
+            // cannot reach without climbing over her walls. A boat gets hull air, in her sealed rooms and in
+            // the open-topped space behind her walls up to the layer her lowest wheel stands on, so her hold
+            // stays dry however low she rides. A submarine gets sub air in her sealed rooms instead, and
+            // whether any was found is her pressureHull -- with her Submarine box (S15 box), what lets her
+            // dive; the air of a sealed pilot's space is enclosed, so it is found. Deferred like the settle
+            // below: the fill walks shipAABB, which vs-core fills in a beat after the ship loads.
+            run {
+                val filledId = loadedShip.id
+                val server = level.server
+                val fillAt = server.overworld().gameTime + NAME_APPLY_DELAY_TICKS
+                server.executeIf({ server.overworld().gameTime >= fillAt }) {
+                    val built = level.shipObjectWorld.loadedShips.getById(filledId) ?: return@executeIf
+                    val dry = SubAir.fillAtAssembly(level, built, submarineAtAssembly, hullAirCap)
+                    built.getAttachment(EurekaShipControl::class.java)?.pressureHull = dry
+                }
+            }
             // One station per ship, and a written record of where it landed. This wheel flagged itself
             // before the relocation; the wheels that did NOT win keep old flags forever unless somebody
             // clears them, and stale flags mis-rank every later sweep and template score. Deferred the
@@ -1690,6 +2114,24 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         )
     }
 
+    /** Lift a ship that has just been built straight up by [by] blocks, at rest and on her heading. See [assemble]. */
+    @OptIn(VsBeta::class)
+    private fun liftHull(level: ServerLevel, ship: LoadedServerShip, by: Double) {
+        val at = ship.transform
+        vsCore.teleportShip(
+            level.shipObjectWorld, ship,
+            vsCore.newShipTeleportData(
+                newPos = Vector3d(at.positionInWorld).add(0.0, by, 0.0),
+                newRot = at.shipToWorldRotation,
+                newVel = Vector3d(),
+                newOmega = Vector3d(),
+                newDimension = ship.chunkClaimDimension,
+                // Pinned, so newPos moves the very point she is placed by now and every block rises by [by].
+                newPosInShip = at.positionInShip
+            )
+        )
+    }
+
     fun disassemble() {
         val ship = ship ?: return
         val level = level ?: return
@@ -1780,6 +2222,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         closeMenusOnThisHelm()
 
         val serverLevel = level as ServerLevel
+        // Her dry pocket is cleared by unfillShip itself, once it is certain to go ahead: cleared here, a refusal
+        // below left her assembled with no sub air.
         if (!ShipAssembler.unfillShip(serverLevel, ship, this.blockPos, BlockPos.containing(inWorld.x, inWorld.y, inWorld.z))) {
             // The hull doesn't fit under (or over) the world's height limit where it's floating, so it was left
             // alone rather than relocating blocks into a chunk section that doesn't exist. Hand control back --

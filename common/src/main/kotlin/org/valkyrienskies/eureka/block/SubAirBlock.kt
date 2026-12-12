@@ -1,7 +1,11 @@
 package org.valkyrienskies.eureka.block
 
 import net.minecraft.world.level.block.AirBlock
+import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.state.BlockBehaviour
+import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.StateDefinition
+import net.minecraft.world.level.block.state.properties.BooleanProperty
 
 /**
  * Air that shields whatever stands in it from the world's water -- the block a submarine's interior is filled
@@ -24,5 +28,25 @@ import net.minecraft.world.level.block.state.BlockBehaviour
  * if it were empty. Deliberately kept `replaceable` too -- the shipyard is a separate region of the world that
  * the ocean cannot flow into, so there is nothing to keep out, and a non-replaceable "air" would mean breaking
  * it before you could place anything inside your own sub.
+ *
+ * ## Switched off, not removed
+ * A ship that has lost her wheel and is going down lets the sea in: her dry air stops shielding and stops hiding
+ * the water ([FLOODED]). The blocks stay where they are, so a wheel set back aboard in time switches them on
+ * again and she is as dry as she was (see [org.valkyrienskies.eureka.armada.SubAir.setFlooded]).
  */
-class SubAirBlock(properties: BlockBehaviour.Properties) : AirBlock(properties)
+class SubAirBlock(properties: BlockBehaviour.Properties) : AirBlock(properties) {
+
+    init {
+        registerDefaultState(stateDefinition.any().setValue(FLOODED, false))
+    }
+
+    override fun createBlockStateDefinition(builder: StateDefinition.Builder<Block, BlockState>) {
+        builder.add(FLOODED)
+    }
+
+    companion object {
+        /** The sea has been let in: this cell shields nothing and hides nothing until it is switched back. */
+        @JvmField
+        val FLOODED: BooleanProperty = BooleanProperty.create("flooded")
+    }
+}

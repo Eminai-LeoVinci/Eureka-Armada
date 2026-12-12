@@ -76,6 +76,14 @@ class EngineBlockEntity(pos: BlockPos, state: BlockState) :
      */
     var pirate: Boolean = false
 
+    /**
+     * This raider's bunker has been cut to her ration ([org.valkyrienskies.eureka.pirate.PirateFittings.ration]):
+     * once, at her conquest or the first time she pays out after it, and remembered, so a captain who restocks
+     * a engine they took is never cut back again. Adoption clears it, so a hull saved from a prize and placed
+     * again as a new raider is cut at her own conquest.
+     */
+    var rationed: Boolean = false
+
     override fun createMenu(containerId: Int, inventory: Inventory): AbstractContainerMenu {
         // Stamp this engine's number just before the menu syncs it; see [fittingNumber].
         val level = this.level
@@ -324,6 +332,8 @@ class EngineBlockEntity(pos: BlockPos, state: BlockState) :
         output.putInt("PrevFuelTotal", fuelTotal)
         output.putFloat("Heat", heat)
         if (pirate) output.putBoolean("Pirate", true)
+        // Written either way on a raider's fitting: its absence marks one saved before rationing existed.
+        if (pirate) output.putBoolean("PirateRationed", rationed)
     }
 
     override fun loadAdditional(input: CompoundTag, provider: HolderLookup.Provider) {
@@ -333,6 +343,10 @@ class EngineBlockEntity(pos: BlockPos, state: BlockState) :
         fuelTotal = input.getIntOr("PrevFuelTotal", 0)
         heat = input.getFloatOr("Heat", 0f)
         pirate = input.getBooleanOr("Pirate", false)
+        // Absent on a raider's fitting saved before rationing (0.1.2 and earlier): read as already rationed, so a
+        // prize taken back then and restocked is never cut. A hull placed from a template gets the same, and her
+        // adoption clears it for her own conquest (PirateFittings.stampAll).
+        rationed = input.getBooleanOr("PirateRationed", pirate)
     }
 
     // region Container Stuff

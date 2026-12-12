@@ -56,13 +56,15 @@ object ShipManifest {
         /**
          * What this hull will steer as once built, from the same classifier the live ship uses.
          *
-         * `wet = true` because a hull described on paper has not launched, and a boat reading is both the
-         * conservative answer and the one the helm itself falls back to before assembly.
+         * A hull described on paper has not launched: a hybrid reads as the boat she launches as, which is both the
+         * conservative answer and the one the helm itself falls back to before assembly, and (N38) a balloons-only
+         * hull as the airship she is built to be, as she always read here, though on the water she is a boat now.
          */
-        val profile: ControlProfile get() = ControlProfile.classify(balloons, floaters, wet = true)
+        val profile: ControlProfile get() = ControlProfile.classify(balloons, wet = floaters > 0)
 
-        /** Estimated top speed (m/s), rated on the settings block for the category above. */
-        val topSpeed: Double get() = EurekaShipControl.estimateTopSpeed(profile.preset, engines, mass)
+        /** Estimated top speed (m/s), rated on the settings block for the category above, (N05)(N15) within its cap. */
+        val topSpeed: Double get() =
+            EurekaShipControl.estimateTopSpeed(profile.preset, engines, mass).coerceAtMost(profile.preset.topSpeedCap)
     }
 
     fun of(template: StructureTemplate): Manifest {

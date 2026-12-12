@@ -44,6 +44,11 @@ import org.valkyrienskies.mod.common.command.arguments.ShipArgument
  * consumes -- rather than rescanning blocks. The floater counter is stored as unpowered-equivalent
  * fifteenths (a redstone-powered floater counts for less), so a fractional readout means some
  * floaters are weakened.
+ *
+ * Both counts include the server's floater and balloon boosts (12-08 request): every few floaters or balloons
+ * aboard add a share to what all of them lift, so a big hull needs fewer than her weight alone says. BuoyancyMath
+ * finds the fewest that reach each target against the very lift the physics applies, and a gray line under the
+ * count says what the boost gives this ship.
  */
 object ShipWeightCommand {
 
@@ -133,11 +138,26 @@ object ShipWeightCommand {
             }
             msg.append(newline())
             msg.append(Component.literal(placed.toString()).withStyle(color))
+            val floaterBoost = BuoyancyMath.floaterBoost(units)
+            boostNote("Floater", "floaters", cfg.floatersPerBoostStep, cfg.floaterBoostPerStep, floaterBoost)?.let {
+                msg.append(newline()).append(it)
+            }
+            // (CP5 review) A hybrid whose balloons can carry her, boost included, rides at her dry draft once she
+            // has landed on the water however few her floaters: with her flight off the balloons make up what they
+            // fall short of it (BuoyancyMath.balloonFloat). The counts above are still her floaters' alone, so the
+            // hint says that, rather than to add floaters to sit higher. An engine cap is only flagged.
+            val balloons = control?.balloons ?: 0
+            val carried = units > 0 && balloons > 0 && BuoyancyMath.balloonLift(balloons) >= mass
+            val hint = if (carried) {
+                "Hybrid: her balloons can carry her" +
+                    (if (cfg.maxBalloonsPerEngine > 0) " (engine power permitting)" else "") +
+                    ", so once she lands on the water they make up any floater shortfall and she rides dry. " +
+                    "The counts above are for her floaters alone."
+            } else {
+                "Ride height scales with floater count -- add more to sit higher."
+            }
             msg.append(newline())
-            msg.append(
-                Component.literal("Ride height scales with floater count -- add more to sit higher.")
-                    .withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC)
-            )
+            msg.append(Component.literal(hint).withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC))
         } else {
             val liftPerBalloon = BuoyancyMath.liftPerBalloon() // kg of ship per balloon
             if (liftPerBalloon <= 0.0) {
@@ -167,6 +187,10 @@ object ShipWeightCommand {
                         if (enough) " -- enough to ascend!" else " -- need ${fmtInt(needed - balloons)} more"
                 ).withStyle(if (enough) ChatFormatting.GREEN else ChatFormatting.YELLOW)
             )
+            val balloonBoost = BuoyancyMath.balloonBoost(balloons)
+            boostNote("Balloon", "balloons", cfg.balloonsPerBoostStep, cfg.balloonBoostPerStep, balloonBoost)?.let {
+                msg.append(newline()).append(it)
+            }
             if (cfg.maxBalloonsPerEngine > 0) {
                 msg.append(newline())
                 msg.append(
@@ -193,4 +217,19 @@ object ShipWeightCommand {
     private fun newline() = Component.literal("\n")
     private fun fmtInt(v: Int) = String.format("%,d", v)
     private fun fmtKg(v: Double) = String.format("%,.0f kg", v)
+
+    /**
+     * A gray line on the server's floater or balloon boost (12-08 request), or null while it is off: how it steps,
+     * and what it adds to this ship's own [plural] at [now], her boost multiplier. The counts above include it. Its
+     * percentages print through BuoyancyMath.fmtPct, as the Auto-Shipwright's summary does, so the two readouts always
+     * agree (12-08 review).
+     */
+    private fun boostNote(label: String, plural: String, perStep: Int, gain: Double, now: Double): Component? {
+        if (perStep <= 0 || gain <= 0.0) return null
+        val here = if (now > 1.0) "+" + BuoyancyMath.fmtPct(now - 1.0) + " on this ship" else "none yet on this ship"
+        return Component.literal(
+            label + " boost (in the counts above): every " + fmtInt(perStep) + " " + plural + " add " +
+                BuoyancyMath.fmtPct(gain) + " to all their lift; " + here
+        ).withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC)
+    }
 }

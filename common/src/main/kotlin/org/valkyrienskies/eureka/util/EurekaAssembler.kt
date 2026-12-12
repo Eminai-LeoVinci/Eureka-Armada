@@ -50,6 +50,10 @@ import kotlin.math.min
  * post-swap mass (each replacement changes the total), through [BuoyancyMath] -- the same code
  * `/vs get-ship-weight` and the helm's "now +N%" readout use, so all three agree. Block masses are read live
  * from [BlockStateInfo], so pack rebalances are honored.
+ *
+ * Both counts include the server's floater and balloon boosts (12-08 request): BuoyancyMath solves for the fewest
+ * floaters or balloons that reach the target with the boost their own number earns, so the more a boost gives, the
+ * fewer it fits, and the summary says what the boost came to.
  */
 object EurekaAssembler {
 
@@ -63,7 +67,10 @@ object EurekaAssembler {
         val floatersPlaced: Int,
         val balloonsPlaced: Int,
         val fromCreative: Boolean,
-        val balloonsReplacedAll: Boolean = false
+        val balloonsReplacedAll: Boolean = false,
+        // What the floater and balloon boosts come to on her finished counts, for the summary (12-08 request).
+        val floaterBoost: Double = 1.0,
+        val balloonBoost: Double = 1.0
     ) : Outcome
 
     private fun massOf(state: BlockState): Double = BlockStateInfo.get(state)?.first ?: 0.0
@@ -287,7 +294,11 @@ object EurekaAssembler {
             }
         }
 
-        return Applied(needF, needB, creative, replaceAll)
+        // The boosts on her finished counts, for the summary: they are why a big hull takes fewer than her weight
+        // alone would say (12-08 request).
+        val floaterBoost = if (floaterMode) BuoyancyMath.floaterBoost((existingFloaters + needF) * 15) else 1.0
+        val balloonBoost = if (balloonMode) BuoyancyMath.balloonBoost(existingBalloons + needB) else 1.0
+        return Applied(needF, needB, creative, replaceAll, floaterBoost, balloonBoost)
     }
 
     /**
@@ -310,6 +321,19 @@ object EurekaAssembler {
             return msg
         }
         msg.append(Component.literal(" -- fitted ${parts.joinToString(" and ")}").withStyle(ChatFormatting.GREEN))
+        // What the boosts added, so a player who knows her weight is not left wondering at the count (12-08 request).
+        // Printed as /vs get-ship-weight prints them, through BuoyancyMath.fmtPct (12-08 review): rounded to a whole
+        // percent, this said +7% where the command said +7.5%, and +0% for a real boost of 0.5%.
+        val boosts = ArrayList<String>(2)
+        if (outcome.floatersPlaced > 0 && outcome.floaterBoost > 1.0) {
+            boosts.add("floater boost +" + BuoyancyMath.fmtPct(outcome.floaterBoost - 1.0))
+        }
+        if (outcome.balloonsPlaced > 0 && outcome.balloonBoost > 1.0) {
+            boosts.add("balloon boost +" + BuoyancyMath.fmtPct(outcome.balloonBoost - 1.0))
+        }
+        if (boosts.isNotEmpty()) {
+            msg.append(Component.literal(" (" + boosts.joinToString(", ") + ")").withStyle(ChatFormatting.GRAY))
+        }
         if (outcome.balloonsReplacedAll) {
             msg.append(
                 Component.literal(" (Replace All: every convertible block)")

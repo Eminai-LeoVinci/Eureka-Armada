@@ -26,10 +26,12 @@ import net.minecraft.world.phys.AABB
 import org.joml.AxisAngle4d
 import org.joml.Matrix4d
 import org.joml.Vector3d
+import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.ships.ServerShip
 import org.valkyrienskies.core.util.datastructures.DenseBlockPosSet
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaProperties.HEAT
+import org.valkyrienskies.eureka.armada.SubAir
 import org.valkyrienskies.eureka.blockentity.EngineBlockEntity
 import org.valkyrienskies.eureka.crew.HoldRetag
 import org.valkyrienskies.eureka.crew.HoldTags
@@ -433,6 +435,12 @@ object ShipAssembler {
                 return false
             }
         }
+
+        // The dry pocket goes before the hull does. Sub air is air to VS2, so nothing below moves it into the
+        // world or counts it: left alone it stays behind in the shipyard as a hull-less ghost that still shields
+        // water and still occludes. Only now that the height check has passed, so a refused ship keeps hers. A
+        // rebuilt hull fills afresh at its next assembly.
+        (ship as? LoadedServerShip)?.let { SubAir.clear(level, it) }
 
         ship.isStatic = true
 

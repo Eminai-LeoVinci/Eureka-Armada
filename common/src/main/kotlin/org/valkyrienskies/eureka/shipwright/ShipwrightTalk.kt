@@ -42,7 +42,7 @@ object ShipwrightTalk {
         if (!isShipwright(villager)) return false
 
         if (stack.`is`(EurekaItems.BLUEPRINT.get())) {
-            Shipwright.file(level, player, stack)
+            Shipwright.file(level, player, stack, villager)
             return true
         }
 
