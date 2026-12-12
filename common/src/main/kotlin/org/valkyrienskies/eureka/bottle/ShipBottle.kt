@@ -7,6 +7,7 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.tags.FluidTags
 import net.minecraft.world.Clearable
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.entity.Entity
@@ -19,6 +20,7 @@ import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.armada.ArmadaGroup
+import org.valkyrienskies.eureka.armada.SubAir
 import org.valkyrienskies.eureka.block.ShipHelmBlock
 import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.crew.CrewMuster
@@ -64,6 +66,9 @@ object ShipBottle {
     // chunk claim, so every OTHER bottle marked on the same wheel was left holding a shipyard address into
     // dead space -- "not loaded anywhere nearby" at best, some other ship's recycled chunk at worst.
     private const val BINDING_KEY = "vs_eureka:bottle_binding"
+
+    // How far into the sea a keel let out on water sits, in blocks. See releaseOnWater.
+    private const val KEEL_DEPTH = 0.5
 
     /** Templates written by a bottle are named for nothing else, so a player cannot collide with one by hand. */
     private fun templateNameFor(id: UUID) = "bottled/${id.toString().replace("-", "")}"
@@ -328,6 +333,9 @@ object ShipBottle {
             )
         }
 
+        // Her dry air goes first, as it does before a disassembly: it is air to VS2, and the wipe below would
+        // otherwise leave some of it behind in her old shipyard space.
+        (ship as? LoadedServerShip)?.let { SubAir.clear(level, it) }
         VSShipAssembler.deleteShip(level, ship, true, false)
 
         // Let go of anyone the ship was carrying, the instant it stops existing.
@@ -373,7 +381,9 @@ object ShipBottle {
     }
 
     /**
-     * Let the ship out onto open water, keel at the waterline and centred on where the player aimed.
+     * Let the ship out onto open water, keel half a block into it and centred on where the player aimed, and as
+     * a boat: a hybrid starts with her flight off, as though her pilot had brought her down, instead of hovering
+     * at the height she came out at.
      *
      * The surface is found by walking up from [water] until the fluid stops, never assumed: lakes sit at
      * whatever height the terrain gave them, and a hardcoded sea level would strand a ship in the air over one
@@ -399,10 +409,38 @@ object ShipBottle {
             surface++
         }
 
+        // Blocks only go down on whole blocks, and water stands 8/9 of one high, so a keel laid in the top block
+        // of the sea sits nearly a block deep. She is laid there and lifted the difference once she is a ship.
+        // Lava keeps the old way, and no boat: nothing floats on it.
+        val top = BlockPos(water.x, surface, water.z)
+        val fluid = level.getFluidState(top)
+        val onWater = fluid.`is`(FluidTags.WATER)
+        val lift = if (onWater) (fluid.getHeight(level, top) - KEEL_DEPTH).coerceAtLeast(0.0) else 0.0
+
         // Centred on the aim rather than cornered on it: a ship set down at sea should appear where the player
         // was looking, not offset by its own beam.
         val corner = BlockPos(water.x - size.x / 2, surface, water.z - size.z / 2)
-        return release(level, player, stack, corner)
+        return release(level, player, stack, corner, asBoat = onWater, liftBy = lift)
+    }
+
+    /**
+     * Let the ship out onto ice, keel on its surface and centred on where the bottle came down, and as a boat the
+     * way [releaseOnWater] does it: sea ice is the sea, frozen, and a hybrid let out on it should sit there rather
+     * than hover. Space flies her as usual.
+     *
+     * Ice that is not flat under the whole hull -- a berg, a ridge -- can refuse the keel at the surface, and then
+     * she comes out one block higher and settles onto it, as she would on the ground.
+     */
+    fun releaseOnIce(level: ServerLevel, player: ServerPlayer, stack: ItemStack, ice: BlockPos): Boolean {
+        val templateName = templateOf(stack) ?: return false
+        val template = ShipTemplate.find(level, templateName) ?: run {
+            PathMessages.send(player, "That bottle is empty -- its ship is missing.", PathMessages.Kind.ERROR)
+            return false
+        }
+        val size = template.size
+        val onSurface = BlockPos(ice.x - size.x / 2, ice.y + 1, ice.z - size.z / 2)
+        val fits = PlacementCheck.test(level, template, onSurface) is PlacementCheck.Fits
+        return release(level, player, stack, if (fits) onSurface else onSurface.above(), asBoat = true)
     }
 
     /**
@@ -426,8 +464,18 @@ object ShipBottle {
      *
      * Refuses before writing anything if the hull will not fit -- the bottle stays in hand and the player keeps
      * their ship. That check is the whole reason [PlacementCheck] exists.
+     *
+     * [asBoat] starts her as a boat (EurekaShipControl.startAsBoat), and [liftBy] raises her that far once she is
+     * a ship, for a keel that belongs between two whole blocks.
      */
-    fun release(level: ServerLevel, player: ServerPlayer, stack: ItemStack, corner: BlockPos): Boolean {
+    fun release(
+        level: ServerLevel,
+        player: ServerPlayer,
+        stack: ItemStack,
+        corner: BlockPos,
+        asBoat: Boolean = false,
+        liftBy: Double = 0.0
+    ): Boolean {
         val templateName = templateOf(stack) ?: return false
         val template = ShipTemplate.find(level, templateName) ?: run {
             PathMessages.send(player, "That bottle is empty -- its ship is missing.", PathMessages.Kind.ERROR)
@@ -462,6 +510,10 @@ object ShipBottle {
             }
         }
 
+        // A lift raises her into whatever is overhead by as much, so anything solid there -- a bridge, a pier's
+        // deck -- keeps her where her blocks went down.
+        val lift = if (liftBy > 0.0 && clearOverhead(level, placed)) liftBy else 0.0
+
         // Remember the sea we are about to build into. Assembly relocates the hull to the shipyard and leaves
         // air behind it, with neighbour updates suppressed for speed -- so nothing tells the surrounding water
         // to flow back, and a ship launched into the ocean leaves a ship-shaped hole in it.
@@ -471,7 +523,9 @@ object ShipBottle {
             if (!existing.fluidState.isEmpty) flooded[pos] = existing
         }
 
-        if (ShipTemplate.place(level, templateName, corner) !is ShipTemplate.Placed) {
+        // (N04) Set down dry: vanilla's placement would pour the sea she lands in into her keel's slabs and stairs,
+        // and she would carry it aboard. The sea she displaces goes back from [flooded] once she is built.
+        if (ShipTemplate.place(level, templateName, corner, keepLiquids = false) !is ShipTemplate.Placed) {
             PathMessages.send(player, "The ship would not come out of the bottle.", PathMessages.Kind.ERROR)
             return false
         }
@@ -509,7 +563,7 @@ object ShipBottle {
             shipNameOf(stack)?.takeIf { it.isNotBlank() }?.let { captured ->
                 helmEntity.setHelmName(Component.literal(captured))
             }
-            helmEntity.assemble(player, placed, holdEntities = false)
+            helmEntity.assemble(player, placed, holdEntities = false, asBoat = asBoat, liftBy = lift)
             // Said out loud on purpose: a hull resting on the ground looks exactly like a pile of blocks, so
             // "it came out" and "it came out as a ship" are indistinguishable without being told which.
             PathMessages.send(player, "$shipName is afloat again.", PathMessages.Kind.GOOD, PathMessages.Topic.BOTTLE_RELEASE)
@@ -528,6 +582,12 @@ object ShipBottle {
 
         ShipTemplate.forget(level, templateName)
         return true
+    }
+
+    /** Whether nothing solid sits directly over the [hull], so lifting her can't push her into it. */
+    private fun clearOverhead(level: ServerLevel, hull: Set<BlockPos>): Boolean = hull.all { pos ->
+        val over = pos.above()
+        over in hull || level.getBlockState(over).getCollisionShape(level, over).isEmpty
     }
 
     /**

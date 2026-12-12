@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.valkyrienskies.eureka.fabric.client.ArmadaPocketOccluder;
+import org.valkyrienskies.eureka.fabric.client.HullFogClient;
 
 /**
  * Brackets the world's translucent terrain draw with the submarine pocket occluder.
@@ -17,8 +18,12 @@ import org.valkyrienskies.eureka.fabric.client.ArmadaPocketOccluder;
  * replaced by Sodium (the pipeline this mod is built and tested against), and for {@code TRANSLUCENT} it makes exactly one
  * {@code RenderSectionManager.renderLayer} call. Hooking HEAD and RETURN here puts the occluder's depth write
  * immediately before the water and the restore immediately after it -- after Iris has copied its
- * pre-translucent depth, after VS2 has flushed the ship's own glass (that happens in the feature pass, before
- * this), and before particles, clouds and the shaderpack's composite ever look at the depth buffer.
+ * pre-translucent depth, before VS2 draws the ship's own glass and other translucent blocks (it holds those
+ * back until this layer has returned), and before particles, clouds and the shaderpack's composite ever look
+ * at the depth buffer.
+ *
+ * <p>(N45/N46) The hull fog's pass ({@link HullFogClient}) runs at the same HEAD, first: the depth holds the scene
+ * the sea is seen in, and nothing of the water, the glass or the occluder yet.
  *
  * <p>{@code remap = false}: Sodium is not obfuscated. The parameter types are vanilla classes and are remapped
  * by Loom like any other reference, so the descriptor matches Sodium's intermediary-named build at runtime.
@@ -31,6 +36,9 @@ public abstract class MixinSodiumWorldRendererPocket {
         final ChunkRenderMatrices matrices, final double x, final double y, final double z,
         final GpuSampler sampler, final CallbackInfo ci) {
         if (group == ChunkSectionLayerGroup.TRANSLUCENT) {
+            // (N45/N46) The aboard fog first: it fogs the sea past the hull before the world's water draws over it,
+            // and before the occluder keeps the colour it puts back inside the pockets.
+            HullFogClient.beforeWorldTranslucent(matrices.projection(), matrices.modelView(), x, y, z);
             // The renderer and the call's arguments go along: under a shaderpack the occluder draws this very
             // layer a second time itself (see ArmadaPocketOccluder.beginShaderInner).
             ArmadaPocketOccluder.beginWorldTranslucent(this, matrices, x, y, z, sampler);

@@ -37,6 +37,7 @@ import net.minecraft.world.level.pathfinder.PathComputationType
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.shapes.CollisionContext
 import net.minecraft.world.phys.shapes.VoxelShape
+import org.valkyrienskies.eureka.pirate.PirateFittings
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.EurekaProperties.CANNON_PART
@@ -331,7 +332,7 @@ class CannonBlock : BaseEntityBlock(
         // powder and shot in it: walk aboard, right-click down the battery, and a hull meant to cost a
         // fight hands over her whole locker for nothing -- while her gunners are still firing it. It is
         // the same rule already on her planking, asked at the same SHIP level, and it lifts in the same
-        // instant: a conquered gun opens normally and everything in it is the prize it was meant to be.
+        // instant: a conquered gun opens normally, cut first to her ration (PirateFittings.ration).
         //
         // Both empty-hand gestures rather than only the screen. They are one right-click on one block, and
         // the crouch half cranks the barrel -- a player who cannot open an enemy's magazines but can lay
@@ -350,6 +351,8 @@ class CannonBlock : BaseEntityBlock(
         }
 
         val magazine = level.getBlockEntity(rear) as? CannonBlockEntity ?: return InteractionResult.PASS
+        // A taken raider's magazine opens on her ration, cut here if conquest has not reached her yet.
+        PirateFittings.ration(magazine, level.random)
         player.openMenu(magazine)
         return InteractionResult.CONSUME
     }
@@ -412,16 +415,17 @@ class CannonBlock : BaseEntityBlock(
         super.getDrops(state, builder)
 
     /**
-     * Spill the powder and shot when the gun is broken -- but a raider's magazine pays a fixed price.
+     * Spill the powder and shot when the gun is broken -- but a raider's magazine pays out only her ration.
      *
      * An ordinary gun spills what is in her, like any other container. A pirate's does not, and the reason
      * is that her magazine is not stock: raider gunnery fires from a bottomless one, and a template author
      * may well have left every breech loaded to the brim. Paying that out would make a captured ship the
      * cheapest ammunition factory in the game.
      *
-     * So a taken gun yields a token of what she was firing -- four powder and two shot of her own variant --
-     * whatever her NBT says, whether that is one ball or a full stack. Deliberately NOT configurable: it is
-     * a rule about what a prize is worth, not a difficulty knob.
+     * So a taken gun is cut to a ration first -- 4-8 powder and 1-4 shot of her own variant, once, at her
+     * conquest or the first time she pays out after it ([PirateFittings.ration]) -- and then gives back
+     * whatever is left, like any other container. A captain who restocks a gun they took gets their own
+     * powder back, because the ration is cut once and never again.
      *
      * While her wheel still stands she gives nothing at all, and the magazine is emptied rather than
      * dropped, which is also what makes the spill on the gun's OTHER half give nothing -- both halves read
@@ -430,23 +434,11 @@ class CannonBlock : BaseEntityBlock(
     override fun playerWillDestroy(level: Level, pos: BlockPos, state: BlockState, player: Player): BlockState {
         if (!level.isClientSide && state.getValue(CANNON_PART) == CannonPart.REAR) {
             (level.getBlockEntity(pos) as? CannonBlockEntity)?.let { gun ->
-                when {
-                    !gun.pirate -> Containers.dropContents(level, pos, gun)
-                    PirateHelm.dropsSuppressedAt(level, pos) -> gun.clearContent()
-                    else -> {
-                        val shot = gun.shot.copy()
-                        gun.clearContent()
-                        Containers.dropItemStack(
-                            level, pos.x + 0.5, pos.y + 0.5, pos.z + 0.5,
-                            ItemStack(Items.GUNPOWDER, PRIZE_POWDER)
-                        )
-                        if (!shot.isEmpty) {
-                            Containers.dropItemStack(
-                                level, pos.x + 0.5, pos.y + 0.5, pos.z + 0.5,
-                                shot.copyWithCount(PRIZE_SHOT)
-                            )
-                        }
-                    }
+                if (gun.pirate && PirateHelm.dropsSuppressedAt(level, pos)) {
+                    gun.clearContent()
+                } else {
+                    PirateFittings.ration(gun, level.random)
+                    Containers.dropContents(level, pos, gun)
                 }
             }
         }
@@ -456,10 +448,6 @@ class CannonBlock : BaseEntityBlock(
     override fun codec(): MapCodec<CannonBlock> = CODEC
 
     companion object {
-        /** What a taken raider's gun pays out, whatever her magazine actually holds. Not configurable. */
-        private const val PRIZE_POWDER = 4
-        private const val PRIZE_SHOT = 2
-
         val CODEC: MapCodec<CannonBlock> = simpleCodec { CannonBlock() }
 
         // Authored facing NORTH and rotated by DirectionalShape, matching how the blockstate rotates the

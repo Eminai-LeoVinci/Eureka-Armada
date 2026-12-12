@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 import org.valkyrienskies.eureka.EurekaBlocks;
 import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.EurekaConfigLoader;
+import org.valkyrienskies.eureka.armada.SubAir;
 import org.valkyrienskies.mod.common.render.ShipRenderHooks;
 
 /**
@@ -182,7 +183,7 @@ public final class SubAirWindowHook {
         for (int step = 0; step < OUTSIDE_WALK; step++) {
             cursor.move(out);
             final BlockState s = level.getBlockState(cursor);
-            if (s.getBlock() == subAir) {
+            if (SubAir.isDryAir(s.getBlock())) {
                 return false;
             }
             if (s.isAir() || !s.getFluidState().isEmpty()) {

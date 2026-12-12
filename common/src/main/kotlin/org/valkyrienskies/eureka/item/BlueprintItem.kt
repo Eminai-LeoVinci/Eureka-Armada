@@ -24,6 +24,11 @@ import java.util.function.Consumer
  * Right-clicking a drafted page opens it. That happens entirely on the client: everything the page shows
  * travels in the item's own component, so there is no server to wait for and a blueprint in a chest across
  * the world reads exactly as fast as one in your hand.
+ *
+ * (N06) The icon tells the two apart: a blank page keeps the quill over a clean sheet (textures/item/blueprint.png),
+ * a drafted one has writing on the sheet and the quill lifted (blueprint_written.png). items/blueprint.json picks
+ * the written model when the stack carries custom data, which only a drafted page does (it is what [Blueprint.read]
+ * reads), so a page switches as it is drafted, on any client, with no code.
  */
 class BlueprintItem(properties: Properties) : Item(properties) {
 

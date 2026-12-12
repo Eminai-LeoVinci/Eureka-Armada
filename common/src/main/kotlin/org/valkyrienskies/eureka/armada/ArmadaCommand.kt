@@ -11,6 +11,7 @@ import org.joml.Quaterniond
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.core.api.ships.Ship
+import org.valkyrienskies.eureka.crew.CrewStations
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import org.valkyrienskies.mod.common.command.arguments.ShipArgument
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -42,8 +43,8 @@ object ArmadaCommand {
                     )
                 )
                 .then(literal("list").executes { list(it) })
-                // Fills/clears a ship's enclosed air with sub air by hand. Stands in for the helm's
-                // "mark as sub" checkbox until that lands, so the mechanism can be tested on its own.
+                // Fills/clears a ship's dry air by hand: sub air by the three walks below, or a boat's hull air.
+                // Neither makes a submarine (S15 box): her helm's Submarine box does, ticked before assembly.
                 .then(
                     literal("subair").then(
                         argument("ship", ShipArgument.ships())
@@ -53,6 +54,8 @@ object ArmadaCommand {
                             .then(literal("waterline").executes { subAir(it, SubAir.FillMode.WATERLINE) })
                             .then(literal("enclosed").executes { subAir(it, SubAir.FillMode.ENCLOSED) })
                             .then(literal("all").executes { subAir(it, SubAir.FillMode.ALL) })
+                            // A boat's hull air, as an assembly fills it. "clear" takes both kinds away.
+                            .then(literal("hull").executes { hullAir(it) })
                             .then(literal("clear").executes { subAir(it, null) })
                     )
                 )
@@ -118,8 +121,8 @@ object ArmadaCommand {
     }
 
     /**
-     * Fill a ship's enclosed air with sub air, or put it back to plain air. The helm's "mark as sub" checkbox
-     * will drive this at assembly time; until then this is how a sub gets made.
+     * Fill a ship's enclosed air with sub air, or put it back to plain air. It does not make a submarine (S15 box):
+     * her helm's Submarine box does, at assembly, and the assembly fills her sub air itself.
      */
     private fun subAir(ctx: CommandContext<CommandSourceStack>, mode: SubAir.FillMode?): Int {
         val src = ctx.source
@@ -137,13 +140,51 @@ object ArmadaCommand {
         // Keep the hull's own record straight: a fill that found something makes it a pressure hull, a clear
         // takes that away. Assembly sets the same flag through SubAir.fillAtAssembly.
         shipAny.getAttachment(EurekaShipControl::class.java)?.let { control ->
+            // (S15 box) Sub air only: whether she is a submarine is her helm's Submarine box (EurekaShipControl
+            // .submarine), which this does not change. A fill gives a plain boat a dry hold, not a dive; a clear takes
+            // a submarine's dry interior, and her dive with it, until a fill puts one back. A hull saved before the
+            // box (null) is no submarine, whatever this does to her sub air.
             control.pressureHull = mode != null && result.dry
+            // (hull air) A hull that is going down has her dry air switched off; a hand fill must not switch it
+            // back on, in the cells it wrote or the ones it rewrote.
+            if (mode != null && control.dryAirFlooded) SubAir.setFlooded(src.level, shipAny, true)
         }
         src.sendSuccess({
-            val verb = if (mode == null) "Cleared" else "Filled"
+            val what = if (mode == null) "Cleared ${result.changed} sub air and hull air" else "Filled ${result.changed} sub air"
             val how = if (mode == null) "" else " (${mode.name.lowercase()})"
-            Component.literal("$verb ${result.changed} sub air blocks in ${name(shipAny)}$how.")
+            Component.literal("$what blocks in ${name(shipAny)}$how.")
                 .withStyle(if (mode == null) ChatFormatting.YELLOW else ChatFormatting.GREEN)
+        }, true)
+        return 1
+    }
+
+    /**
+     * Fill a ship's hull air by hand, the way an assembly does for a boat (SubAir.fillHull): her sealed rooms
+     * whole, and the open-topped space behind her walls up to the layer her lowest wheel stands on. It never makes
+     * a pressure hull. Sub air in a cell it claims is rewritten, so that flag is read back off what is left.
+     */
+    private fun hullAir(ctx: CommandContext<CommandSourceStack>): Int {
+        val src = ctx.source
+        val shipAny: Ship = ShipArgument.getShip(ctx, "ship")
+        if (shipAny !is LoadedServerShip) {
+            src.sendFailure(Component.literal("That ship must be loaded -- get closer to it and try again."))
+            return 0
+        }
+        val cap = CrewStations.helmsAboard(src.level, shipAny)?.minOfOrNull { it.blockPos.y }?.minus(1)
+        val result = SubAir.fillHull(src.level, shipAny, false, cap)
+        result.error?.let {
+            src.sendFailure(Component.literal(it))
+            return 0
+        }
+        shipAny.getAttachment(EurekaShipControl::class.java)?.let { control ->
+            control.pressureHull = SubAir.hasAny(src.level, shipAny)
+            // As for a sub air fill: laid in a hull that is going down, it stays switched off.
+            if (control.dryAirFlooded) SubAir.setFlooded(src.level, shipAny, true)
+        }
+        src.sendSuccess({
+            val scope = if (cap == null) " (sealed rooms only: no wheel aboard)" else ""
+            Component.literal("Filled ${result.changed} hull air blocks in ${name(shipAny)}$scope.")
+                .withStyle(ChatFormatting.GREEN)
         }, true)
         return 1
     }

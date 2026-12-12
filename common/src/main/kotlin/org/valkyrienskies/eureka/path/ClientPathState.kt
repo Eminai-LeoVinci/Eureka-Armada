@@ -72,6 +72,16 @@ object ClientPathState {
      */
     val hiddenRoutes: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    /**
+     * Routes the Routes List's eye has switched on one at a time (12-07). A third reason to draw, beside
+     * [showAll] and being flown, so one route can be shown without showing them all.
+     */
+    val shownRoutes: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** The route picked in the Routes List for the wheel's Playback and Follow, or 0 to use the nearest. */
+    @Volatile
+    var preferredRouteId = 0L
+
     /** Whether some ship is flying this route right now, which is a reason of its own to draw it. */
     fun isFlown(routeId: Long): Boolean = following.values.any { it.pathId == routeId }
 
@@ -85,7 +95,7 @@ object ClientPathState {
      * [flown] is a parameter because the renderer has already worked it out for the frame.
      */
     fun isVisible(routeId: Long, flown: Boolean = isFlown(routeId)): Boolean =
-        routeId !in hiddenRoutes && (showAll || flown)
+        routeId !in hiddenRoutes && (showAll || flown || routeId in shownRoutes)
 
     /** Whether anything at all is drawn. What "hide" and "show" are decided against. */
     fun anyVisible(): Boolean = routes.keys.any { isVisible(it) }
@@ -102,6 +112,7 @@ object ClientPathState {
      */
     fun hideEverything() {
         showAll = false
+        shownRoutes.clear()
         hiddenRoutes.addAll(routes.keys)
     }
 
@@ -118,12 +129,21 @@ object ClientPathState {
      * FLYING, which draws on that basis alone.
      */
     fun toggleVisible(routeId: Long): Boolean {
-        if (isVisible(routeId)) {
+        val shown = !isVisible(routeId)
+        // Never pinned (setVisible): a line shown again this way goes when her ship stops flying it.
+        if (shown) hiddenRoutes.remove(routeId) else hiddenRoutes.add(routeId)
+        return shown
+    }
+
+    /** Draw [routeId] or not, whatever else would decide it: the Routes List's eye. */
+    fun setVisible(routeId: Long, visible: Boolean) {
+        if (visible) {
+            hiddenRoutes.remove(routeId)
+            shownRoutes.add(routeId)
+        } else {
+            shownRoutes.remove(routeId)
             hiddenRoutes.add(routeId)
-            return false
         }
-        hiddenRoutes.remove(routeId)
-        return true
     }
 
     fun replaceRoutes(incoming: Map<Long, Route>) {
@@ -146,12 +166,24 @@ object ClientPathState {
         recordings.remove(shipId)
     }
 
-    /** Wipe everything -- on disconnect, or a dimension change. */
+    /**
+     * A new level (another dimension, or another world): the list's pick and the lines shown or hidden were ids
+     * from the last one, and a route there may have the same id.
+     */
+    fun forgetPicks() {
+        preferredRouteId = 0L
+        shownRoutes.clear()
+        hiddenRoutes.clear()
+    }
+
+    /** Wipe everything -- on disconnect. A level change forgets only the picks ([forgetPicks]). */
     fun clear() {
         routes.clear()
         recordings.clear()
         following.clear()
         hiddenRoutes.clear()
+        shownRoutes.clear()
+        preferredRouteId = 0L
         localRouteId = 0L
     }
 }

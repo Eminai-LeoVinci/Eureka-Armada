@@ -111,6 +111,8 @@ class EngineBlock : BaseEntityBlock(
 
         val blockEntity = level.getBlockEntity(pos) as EngineBlockEntity
 
+        // A taken raider's bunker opens on her ration, cut here if conquest has not reached her yet.
+        PirateFittings.ration(blockEntity, level.random)
         player.openMenu(blockEntity)
 
         return InteractionResult.CONSUME
@@ -224,15 +226,16 @@ class EngineBlock : BaseEntityBlock(
     }
 
     /**
-     * Spill the bunker when the engine is broken -- but a raider's pays a fixed price.
+     * Spill the bunker when the engine is broken -- but a raider's pays out only her ration.
      *
      * The exact shape of the cannon's magazine rule, for the same reason. An ordinary engine gives back
      * whatever is in her, like any other container. A pirate's cannot: a hull is authored with her engines
      * filled so she will sail forever, and paying a full stack of coal blocks out of each of five would
      * make one conquered sloop worth more fuel than any player would ever mine.
      *
-     * So a taken engine yields a token -- two coal, whatever her slot says. While her wheel still stands
-     * she gives nothing at all, and the bunker is emptied rather than dropped, which is what keeps the
+     * So a taken engine is cut to a ration first -- 2-8 coal, once, at her conquest or the first time she pays
+     * out after it ([PirateFittings.ration]) -- and then gives back whatever is left. While her wheel still
+     * stands she gives nothing at all, and the bunker is emptied rather than dropped, which is what keeps the
      * whole-hull drop rule from having a hole in it here.
      */
     override fun playerWillDestroy(level: Level, pos: BlockPos, state: BlockState, player: Player): BlockState? {
@@ -244,13 +247,11 @@ class EngineBlock : BaseEntityBlock(
                 level.addFreshEntity(ItemEntity(level, pos.x.toDouble(), pos.y.toDouble(), pos.z.toDouble(), stack))
             }
 
-            when {
-                !blockEntity.pirate -> spill(blockEntity.fuel)
-                PirateHelm.dropsSuppressedAt(level, pos) -> blockEntity.fuel = ItemStack.EMPTY
-                else -> {
-                    blockEntity.fuel = ItemStack.EMPTY
-                    spill(ItemStack(Items.COAL, PirateFittings.PRIZE_COAL))
-                }
+            if (blockEntity.pirate && PirateHelm.dropsSuppressedAt(level, pos)) {
+                blockEntity.fuel = ItemStack.EMPTY
+            } else {
+                PirateFittings.ration(blockEntity, level.random)
+                spill(blockEntity.fuel)
             }
         }
 

@@ -5,21 +5,22 @@ import org.valkyrienskies.eureka.EurekaConfig
 /**
  * What kind of vessel a ship is, and therefore which settings block it steers by.
  *
- * A ship is classified from what it is BUILT OUT OF, not from anything the player declares:
+ * (N38) A ship is classified from WHERE SHE IS and what she is built out of, not from anything the player declares:
  *
  * ```
- *   floaters, no balloons   -> BOAT
- *   balloons, no floaters   -> AIRSHIP
- *   both ("a hybrid")       -> BOAT while touching water, AIRSHIP once clear of it
- *   neither                 -> BOAT (a bare hull has to steer by something)
+ *   a submarine under water, until a share of her is out    -> SUBMARINE
+ *   balloons aboard, and clear of the water                 -> AIRSHIP
+ *   in the water, whatever carries her (balloons-only too)  -> BOAT
+ *   no balloons                                             -> BOAT (a bare hull has to steer by something)
  * ```
  *
  * The classification runs on the physics thread in [EurekaShipControl.physTick], off the same pooled block
  * counts the rest of the control law uses -- so a welded armada is one vessel with one category, taken from
  * the whole formation's floaters and balloons rather than the flagship's.
  *
- * Only a hybrid ever switches at runtime, and it switches with hysteresis, so a ship skimming the surface
- * cannot flicker between two sets of handling.
+ * Both switches run on hysteresis, so a ship skimming the surface cannot flicker between two sets of handling: a ship
+ * with balloons goes wet the moment she touches water and dry only once she is fully clear of it, and a submarine
+ * stays one until EurekaConfig.SERVER.submarineSurfaceShare of her height is out of the water.
  *
  * @see EurekaConfig.BOAT for what is and is not per-category -- in short, categories change how a ship
  * HANDLES and never how much it floats, because a hybrid changes category in mid-air.
@@ -29,9 +30,11 @@ enum class ControlProfile {
     AIRSHIP,
 
     /**
-     * Underwater handling: the whole vessel is under water ([EurekaShipControl.fullySubmerged], pooled) AND it
-     * has a pressure hull -- a dry interior of sub air, filled at assembly. The depth hold owns the vertical
-     * axis while this is live; see [EurekaShipControl.physTick].
+     * Underwater handling (N38): a submarine -- a dry interior of sub air, filled at assembly, and her helm's
+     * Submarine box -- that has gone wholly under water ([EurekaShipControl.fullySubmerged], pooled) and has not since
+     * risen until EurekaConfig.SERVER.submarineSurfaceShare of her height is out of it, so a periscope or a low
+     * conning tower above the surface leaves her one (her whole height counts, a tower's included). The depth hold
+     * owns the vertical axis while this is live; see [EurekaShipControl.physTick].
      */
     SUBMARINE;
 
@@ -45,23 +48,16 @@ enum class ControlProfile {
 
     companion object {
         /**
-         * Classify a vessel. [wet] only matters for a hybrid, and the caller owns its hysteresis.
-         *
-         * [floaters] is in FIFTEENTHS (a redstone-weakened floater counts for less) and [balloons] in whole
-         * blocks, matching the fields on [EurekaShipControl]; only their sign is read here.
+         * Classify a vessel (N38). [wet] is her water contact and [dived] whether she is a submarine under water
+         * (EurekaShipControl's subDived); the caller owns the hysteresis of both. [balloons] is in whole blocks,
+         * matching the field on [EurekaShipControl]; only its sign is read here.
          */
         @JvmStatic
-        fun classify(
-            balloons: Int,
-            floaters: Int,
-            wet: Boolean,
-            submerged: Boolean = false,
-            pressureHull: Boolean = false
-        ): ControlProfile = when {
+        fun classify(balloons: Int, wet: Boolean, dived: Boolean = false): ControlProfile = when {
             // Under water with a dry interior to breathe in: a submarine, whatever else it carries. A hull
             // that is under water WITHOUT one is not steering anything -- it is sinking, and stays a boat.
-            submerged && pressureHull -> SUBMARINE
-            balloons > 0 && floaters <= 0 -> AIRSHIP
+            dived -> SUBMARINE
+            // Clear of the water with balloons aboard. On the water she is a boat, whatever carries her there.
             balloons > 0 && !wet -> AIRSHIP
             else -> BOAT
         }

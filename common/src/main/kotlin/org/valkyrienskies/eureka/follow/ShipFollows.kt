@@ -117,10 +117,28 @@ object ShipFollows {
         val mutual = followers[follower.leaderId]?.leaderId == follower.shipId
 
         // No side or slot while orbiting -- a circle has neither beams nor a queue, and letting the flip
-        // hysteresis run on orbital geometry would churn the slot for nothing.
-        if (!follower.circling) updateSide(level, ship, leader, follower, frame)
+        // hysteresis run on orbital geometry would churn the slot for nothing. A captain's Circling order holds a
+        // place in the centreline queue instead, trailing there until the leader stops (12-08 request), and after
+        // until it is close astern of her in her lane, where it takes the nearer beam to start its laps from rather
+        // than lapping nose-on from the trail station (12-08 review).
+        if (follower.trailing) {
+            if (follower.side != 0) {
+                follower.side = 0
+                follower.slot = claimSlot(follower.leaderId, 0, follower.shipId)
+            }
+        } else if (!follower.circling && follower.mode == FollowMode.CIRCLE) {
+            if (follower.side != 0) {
+                updateSide(level, ship, leader, follower, frame)
+            } else if (follower.wantsBeam) {
+                val centre = FollowGeometry.centreOf(ship, scratch)
+                val near = if (centre == null) 0 else FollowGeometry.sideOf(frame, centre, 0.0)
+                follower.side = if (near == 0) 1 else near
+                follower.slot = claimSlot(follower.leaderId, follower.side, follower.shipId)
+            }
+        }
 
-        if (!follower.tick(level, ship, control, leader, frame, mutual)) {
+        // Every pursuit goes in as the formation, for a horseshoe to keep clear of the others on this leader.
+        if (!follower.tick(level, ship, control, leader, frame, mutual, followers.values)) {
             breakOff(level, ship, follower, "Pursuit ended -- the ship lost its course.")
             return
         }
@@ -135,7 +153,13 @@ object ShipFollows {
             )
             -1 -> ShipCrew.tell(
                 level, ship,
-                "'${ShipCrew.name(leader)}' is under way -- resuming pursuit.",
+                // A captain's Circling order falls back in astern of her (12-08 request). Any other order -- a
+                // mutual pair whose partner has broken off -- heads back for its station, as it always did.
+                if (follower.trailUnderWay && follower.mode == FollowMode.CIRCLE) {
+                    "'${ShipCrew.name(leader)}' is under way -- falling in astern."
+                } else {
+                    "'${ShipCrew.name(leader)}' is under way -- resuming pursuit."
+                },
                 PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_STATUS
             )
         }
@@ -282,7 +306,7 @@ object ShipFollows {
             BindRefusal.SAME_VESSEL ->
                 return fail(player, "That's your own vessel.")
             BindRefusal.BUSY_ROUTE ->
-                return fail(player, "This ship is busy with a route -- hold SHIFT+P to release it first.")
+                return fail(player, "This ship is busy with a route -- Stop Route on the SHIFT+R wheel first.")
             BindRefusal.FOLLOW_CHAIN ->
                 return fail(player, "'${ShipCrew.name(target)}' is already in this ship's follow chain.")
             BindRefusal.NO_TARGET_FRAME ->
@@ -294,9 +318,14 @@ object ShipFollows {
         }
         // Non-null after a successful bind -- bind() refused with NO_CONTROL otherwise.
         val control = own.getAttachment(EurekaShipControl::class.java) ?: return
+        // A captain's order: Circling trails a leader under way (12-08 request).
+        followers[own.id]?.trailUnderWay = true
 
         val leaderName = ShipCrew.name(target)
-        PathMessages.send(player, "In pursuit of '$leaderName' -- coming alongside.", PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+        PathMessages.send(
+            player, stationLine(FollowMode.CIRCLE, leaderName),
+            PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING
+        )
         ShipCrew.tellOthers(
             level, own, player,
             "This ship is now in pursuit of '$leaderName'.",
@@ -322,6 +351,92 @@ object ShipFollows {
     /** Stop a ship's pursuit without needing a player. */
     fun stopShip(ship: LoadedServerShip): Boolean = release(ship, stopShip = true) != null
 
+    /**
+     * The SHIFT+F wheel's pick: keep [mode]'s station on [target], the ship that was under the crosshair when the
+     * wheel opened. Picking the station already held breaks off, the way pressing the old key at the same ship
+     * did, and picking another one moves to it without letting go.
+     */
+    fun order(level: ServerLevel, player: ServerPlayer, target: LoadedServerShip, mode: FollowMode) {
+        val own = ShipCrew.standingOn(player)?.let { level.shipObjectWorld.loadedShips.getById(it) }
+            ?: return fail(player, "Stand on a ship to make it follow another.")
+        val leaderName = ShipCrew.name(target)
+
+        val existing = followers[own.id]
+        if (existing != null && existing.leaderId == target.id) {
+            if (existing.mode == mode) {
+                release(own, stopShip = true)
+                ShipCrew.tell(level, own, "Broke off pursuit of '$leaderName'.", PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+                ShipCrew.tell(level, target, "'${ShipCrew.name(own)}' is no longer following you.", PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+                return
+            }
+            val frame = FollowGeometry.frameOf(target)
+                ?: return fail(player, "That ship has no blocks to take station on.")
+            val centre = FollowGeometry.centreOf(own, Vector3d())
+                ?: return fail(player, "This ship has no blocks to measure from.")
+            val side = sideFor(mode, frame, centre)
+            existing.restation(mode, side, claimSlot(target.id, side, own.id))
+            existing.trailUnderWay = true // a captain's order (12-08 request)
+            PathMessages.send(player, stationLine(mode, leaderName), PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+            return
+        }
+
+        bind(level, own, target, ownerId = player.uuid, mode = mode)?.let { return fail(player, refusalLine(it, target)) }
+        followers[own.id]?.trailUnderWay = true // a captain's order: Circling trails her under way (12-08 request)
+        val control = own.getAttachment(EurekaShipControl::class.java) ?: return
+
+        PathMessages.send(player, stationLine(mode, leaderName), PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+        ShipCrew.tellOthers(level, own, player, "This ship is now in pursuit of '$leaderName'.", PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+        ShipCrew.tell(level, target, "'${ShipCrew.name(own)}' is following you.", PathMessages.Kind.WARN, PathMessages.Topic.FOLLOW_BINDING)
+        if (control.estimateTopSpeed() < UNDER_POWERED) {
+            PathMessages.send(player, "This ship has little power -- it may not be able to keep up.", PathMessages.Kind.WARN, PathMessages.Topic.FOLLOW_BINDING)
+        }
+    }
+
+    /** The wheel's centre button: let go of whatever this ship is following. */
+    fun breakOffOrder(level: ServerLevel, player: ServerPlayer) {
+        val own = ShipCrew.standingOn(player)?.let { level.shipObjectWorld.loadedShips.getById(it) }
+            ?: return fail(player, "Stand on a ship to give the order.")
+        val follower = release(own, stopShip = true) ?: return fail(player, "This ship isn't following anything.")
+        val leader = level.shipObjectWorld.loadedShips.getById(follower.leaderId)
+        if (leader == null) {
+            ShipCrew.tell(level, own, "Broke off pursuit.", PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+            return
+        }
+        ShipCrew.tell(level, own, "Broke off pursuit of '${ShipCrew.name(leader)}'.", PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+        ShipCrew.tell(level, leader, "'${ShipCrew.name(own)}' is no longer following you.", PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_BINDING)
+    }
+
+    /** What the wheel opens on: the ship under the crosshair, within this ship's reach. */
+    fun sightedFrom(level: ServerLevel, player: ServerPlayer, own: LoadedServerShip): LoadedServerShip? =
+        lookedAtShip(level, player, targetRange(own))
+
+    private fun stationLine(mode: FollowMode, leader: String): String = when (mode) {
+        FollowMode.CIRCLE -> "Circling '$leader' -- astern of her while she is under way."
+        FollowMode.PORT -> "Taking station on the port beam of '$leader'."
+        FollowMode.STARBOARD -> "Taking station on the starboard beam of '$leader'."
+        FollowMode.BEHIND -> "Falling in astern of '$leader'."
+    }
+
+    private fun refusalLine(refusal: BindRefusal, target: LoadedServerShip): String = when (refusal) {
+        BindRefusal.ARMADA_CHILD -> "An armada follows as one vessel -- give the order from the flagship's deck."
+        BindRefusal.NO_CONTROL -> "This ship has no helm to steer it."
+        BindRefusal.NOT_READY -> "This ship's helm hasn't come up yet -- try again in a moment."
+        BindRefusal.SAME_VESSEL -> "That's your own vessel."
+        BindRefusal.BUSY_ROUTE -> "This ship is busy with a route -- Stop Route on the SHIFT+R wheel first."
+        BindRefusal.FOLLOW_CHAIN -> "'${ShipCrew.name(target)}' is already in this ship's follow chain."
+        BindRefusal.NO_TARGET_FRAME -> "That ship has no blocks to take station on."
+        BindRefusal.NO_OWN_CENTRE -> "This ship has no blocks to measure from."
+        else -> "This ship needs a helm before it can follow anything."
+    }
+
+    /** The beam a [mode] keeps: fixed for Port and Starboard, the centreline for Behind, the nearer for Circling. */
+    private fun sideFor(mode: FollowMode, frame: FollowGeometry.Frame, centre: Vector3d): Int = when (mode) {
+        FollowMode.PORT -> 1
+        FollowMode.STARBOARD -> -1
+        FollowMode.BEHIND -> 0
+        FollowMode.CIRCLE -> FollowGeometry.sideOf(frame, centre, 0.0).let { if (it == 0) 1 else it }
+    }
+
     /** Why [bind] said no. [begin] maps each to its player-worded refusal; other callers act on the value. */
     enum class BindRefusal {
         ARMADA_CHILD, NO_CONTROL, NOT_READY, SAME_VESSEL, BUSY_ROUTE, FOLLOW_CHAIN,
@@ -337,7 +452,13 @@ object ShipFollows {
      * pirate's pursuit has no owner and passes null.
      * @return null on success, or the reason the bind was refused.
      */
-    fun bind(level: ServerLevel, own: LoadedServerShip, target: LoadedServerShip, ownerId: UUID?): BindRefusal? {
+    fun bind(
+        level: ServerLevel,
+        own: LoadedServerShip,
+        target: LoadedServerShip,
+        ownerId: UUID?,
+        mode: FollowMode = FollowMode.CIRCLE
+    ): BindRefusal? {
         // Deliberately NOT what ShipPaths.resolveShip does -- that one silently promotes a child to its
         // parent. An armada moves as one vessel under the flagship's control, so a follow order bound to a
         // welded-on child is ambiguous about which ship is meant to be doing the following.
@@ -369,14 +490,15 @@ object ShipFollows {
         // this can be a simple controller and still not cut across the leader's bow.
         // 0 (dead on the centreline, i.e. directly ahead or astern) has to become something, and either answer
         // is equally good there; +1 keeps it deterministic.
-        val side = FollowGeometry.sideOf(frame, centre, 0.0).let { if (it == 0) 1 else it }
+        val side = sideFor(mode, frame, centre)
 
         followers[own.id] = ShipFollower(
             shipId = own.id,
             leaderId = target.id,
             ownerId = ownerId,
             side = side,
-            slot = claimSlot(target.id, side, own.id)
+            slot = claimSlot(target.id, side, own.id),
+            mode = mode
         )
         return null
     }

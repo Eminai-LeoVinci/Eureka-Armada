@@ -22,6 +22,8 @@ import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.PowderCharge
 import org.valkyrienskies.eureka.gui.cannon.CannonScreenMenu
 import org.valkyrienskies.eureka.item.CannonballItem
+import org.valkyrienskies.eureka.pirate.PirateFittings
+import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.util.KtContainerData
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 
@@ -121,6 +123,14 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
      */
     var pirate: Boolean = false
 
+    /**
+     * This raider's magazine has been cut to her ration ([org.valkyrienskies.eureka.pirate.PirateFittings.ration]):
+     * once, at her conquest or the first time she pays out after it, and remembered, so a captain who restocks
+     * a gun they took is never cut back again. Adoption clears it, so a hull saved from a prize and placed
+     * again as a new raider is cut at her own conquest.
+     */
+    var rationed: Boolean = false
+
     /** Every measure of powder aboard this gun, across all three slots. */
     val powderCount: Int get() = powderA.count + powderB.count + powderC.count
 
@@ -206,6 +216,8 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
         output.putLong("ReadyAt", readyAt)
         output.putInt("PowderCharge", powderChargeOrdinal)
         if (pirate) output.putBoolean("Pirate", true)
+        // Written either way on a raider's fitting: its absence marks one saved before rationing existed.
+        if (pirate) output.putBoolean("PirateRationed", rationed)
     }
 
     override fun loadAdditional(input: ValueInput) {
@@ -217,6 +229,25 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
         readyAt = input.getLongOr("ReadyAt", 0L)
         powderChargeOrdinal = input.getIntOr("PowderCharge", PowderCharge.SINGLE.ordinal)
         pirate = input.getBooleanOr("Pirate", false)
+        // Absent on a raider's fitting saved before rationing (0.1.2 and earlier): read as already rationed, so a
+        // prize taken back then and restocked is never cut. A hull placed from a template gets the same, and her
+        // adoption clears it for her own conquest (PirateFittings.stampAll).
+        rationed = input.getBooleanOr("PirateRationed", pirate)
+    }
+
+    /**
+     * 1.21.11 spills a container from here whenever its block goes without the skip flag: the front half of a gun
+     * broken by hand, cannon fire, an explosion. For a raider's gun that bypassed both prize rules (S09) --
+     * nothing at all while her wheel stands, and only her ration after -- so both are applied here, before
+     * vanilla spills what is left. VS2 relocations empty the block entity first or set the skip flag (see
+     * CannonBlock's note), so moving a hull does not spill through here.
+     */
+    override fun preRemoveSideEffects(pos: BlockPos, state: BlockState) {
+        val level = level
+        if (pirate && level != null && !level.isClientSide) {
+            if (PirateHelm.dropsSuppressedAt(level, pos)) clearContent() else PirateFittings.ration(this, level.random)
+        }
+        super.preRemoveSideEffects(pos, state)
     }
 
     /**

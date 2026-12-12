@@ -1,12 +1,15 @@
 package org.valkyrienskies.eureka.follow
 
+import net.minecraft.server.level.ServerLevel
 import org.joml.Quaterniond
 import org.joml.Vector3d
 import org.joml.Vector3dc
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
+import org.valkyrienskies.eureka.armada.ArmadaGroup
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import org.valkyrienskies.eureka.ship.ShipFootprint
+import org.valkyrienskies.mod.common.shipObjectWorld
 import org.valkyrienskies.mod.common.util.toJOMLD
 import kotlin.math.abs
 import kotlin.math.floor
@@ -140,6 +143,28 @@ object FollowGeometry {
     }
 
     /**
+     * How far [ship]'s whole vessel reaches from [from] along the horizontal unit [dir], in blocks: the furthest
+     * any hull of her armada stands out that way, her own included (12-08 request).
+     *
+     * One hull measured alone is the wrong obstacle once ships are welded together. A station or a horseshoe sized
+     * off the hull under the crosshair would run a follower into the ship welded beside or astern of her, and a
+     * follower's own welded consorts can touch the leader as surely as she can. For a ship in no armada, taken
+     * from her own centre, this is exactly [halfExtentAlong], so a lone hull measures as she always did. Members
+     * are read off the live bond, so for a tick or two after a reload an armada measures short.
+     */
+    fun reachAlong(level: ServerLevel, ship: LoadedServerShip, from: Vector3dc, dir: Vector3dc): Double {
+        val ships = level.shipObjectWorld.loadedShips
+        var reach = 0.0
+        for (id in ArmadaGroup.idsOf(level, ship)) {
+            val hull = (if (id == ship.id) ship else ships.getById(id)) ?: continue
+            val centre = centreOf(hull, Vector3d()) ?: continue
+            val along = (centre.x - from.x()) * dir.x() + (centre.z - from.z()) * dir.z()
+            reach = max(reach, along + halfExtentAlong(hull, dir))
+        }
+        return reach
+    }
+
+    /**
      * Blocks of clear water these two hulls should hold between them.
      *
      * Sized off the pair rather than off either ship, because the gap is one piece of water and both of them
@@ -150,16 +175,30 @@ object FollowGeometry {
      * Rounded DOWN, per the rule this was specified with -- a footprint of 38 holds 11 blocks, and it takes 40
      * to reach 12 rather than 38 rounding up to it.
      */
-    fun gapBetween(leader: LoadedServerShip, follower: LoadedServerShip): Double {
-        val cfg = EurekaConfig.SERVER
-        val base = cfg.followGapBase
+    fun gapBetween(leader: LoadedServerShip, follower: LoadedServerShip): Double =
+        pairGap(leader, follower, EurekaConfig.SERVER.followGapStep, EurekaConfig.SERVER.followGapMax)
+
+    /**
+     * Blocks of clear water a follower holds astern of her leader, hull to hull (12-08 request).
+     *
+     * The same pair rule as [gapBetween], from the same base, in finer steps up to a higher cap. Astern is where a
+     * ship has to stop or turn short of another, which wants room in proportion to the hulls rather than the few
+     * blocks that keep two beams apart: a pair of rafts trails about as close as rafts always did, and two
+     * galleons trail with a third of a galleon of water between them.
+     */
+    fun trailGapBetween(leader: LoadedServerShip, follower: LoadedServerShip): Double =
+        pairGap(leader, follower, EurekaConfig.SERVER.followTrailGapStep, EurekaConfig.SERVER.followTrailGapMax)
+
+    /** The rule both gaps share: followGapBase, and a block more per [step] blocks of the pair's mean footprint. */
+    private fun pairGap(leader: LoadedServerShip, follower: LoadedServerShip, step: Double, cap: Double): Double {
+        val base = EurekaConfig.SERVER.followGapBase
         // A step of zero would mean "every ship is infinitely large", so the honest reading is that scaling is
         // switched off and every pair holds the base gap.
-        if (cfg.followGapStep <= 0.0) return base
+        if (step <= 0.0) return base
 
         val pair = (ShipFootprint.of(leader) + ShipFootprint.of(follower)) * 0.5
         // coerceIn rather than coerceAtMost: a max edited below the base would otherwise invert the pair.
-        return (base + floor(pair / cfg.followGapStep)).coerceIn(base, max(base, cfg.followGapMax))
+        return (base + floor(pair / step)).coerceIn(base, max(base, cap))
     }
 
     /**
@@ -182,9 +221,12 @@ object FollowGeometry {
      * reads 24 blocks wide instead of 10. The station would then slide outward exactly when the follower turned
      * to reach it, which is a loop that feeds itself: the ship swings wide, reads wider still, and swings wider.
      * The follower's own beam is fixed in its own frame, so the station stays put while it manoeuvres.
+     *
+     * [leaderReach] is how far the leader's whole vessel stands out on the station's beam ([reachAlong]), so a
+     * station clears the ships welded beside her as well as her own hull (12-08 request).
      */
-    fun standoff(leader: LoadedServerShip, frame: Frame, followerHalfBeam: Double, gap: Double): Double =
-        halfExtentAlong(leader, frame.beam) + followerHalfBeam + gap
+    fun standoff(leaderReach: Double, followerHalfBeam: Double, gap: Double): Double =
+        leaderReach + followerHalfBeam + gap
 
     /**
      * Where the follower should be sitting, written into [dest].

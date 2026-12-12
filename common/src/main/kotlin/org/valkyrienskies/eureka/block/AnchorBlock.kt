@@ -94,6 +94,21 @@ class AnchorBlock :
 
         val bl = state.getValue(BlockStateProperties.POWERED)
 
+        // onPlace also fires for same-block state changes, and neighborChanged above rewrites this block's own
+        // POWERED on every redstone edge -- while affectNeighborsAfterRemoval below only fires on real removal.
+        // Counted as placements, every toggle added another anchor and every power-up an active one that nothing
+        // ever took back off, so an anchor powered once held the ship for good, long after its redstone was gone.
+        // A state change is not a new anchor: only the active count moves, and only by as much as POWERED did.
+        // (Ships saved with the drifted counts are healed by the helm's one-time recount, recountAnchors.)
+        if (oldState.block == this) {
+            if (bl != oldState.getValue(BlockStateProperties.POWERED)) {
+                level.getLoadedShipManagingPos(pos)?.getAttachment<EurekaShipControl>()?.let {
+                    it.anchorsActive = (it.anchorsActive + (if (bl) 1 else -1)).coerceAtLeast(0)
+                }
+            }
+            return
+        }
+
         val ship = level.getLoadedShipManagingPos(pos) ?: return
         val attachment = EurekaShipControl.getOrCreate(ship)
 

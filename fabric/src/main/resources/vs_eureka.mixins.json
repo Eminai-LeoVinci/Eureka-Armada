@@ -30,13 +30,17 @@
     "MixinYieldJobSite",
     "MixinRecipeManager",
     "MixinPotionBrewingShipBottle",
-    "MixinPotionContentsMarine"
+    "MixinPotionContentsMarine",
+    "MixinPlayerCrouchOnShips",
+    "MixinWaveBuoyancySubmarine"
   ],
   "client": [
     "client.MixinRaycastUtils",
     "client.MixinCameraSubAir",
     "client.MixinFogRendererSubAir",
     "client.MixinWaterFogEnvironmentSubAir",
+    "client.MixinFogRendererSubFogSphere",
+    "client.MixinVoxyPipelineSubFog",
     "client.MixinClientLevelSubAirParticles",
     "client.MixinSodiumWorldRendererPocket",
     "client.MixinShaderChunkRendererPocketDepth",
@@ -48,7 +52,8 @@
     "client.MixinItemBlockRenderTypes",
     "client.MixinIllagerGunnerPose",
     "client.MixinVillagerGunnerPose",
-    "client.MixinNameTagBackdrop"
+    "client.MixinNameTagBackdrop",
+    "client.MixinKeyboardInputHelmShift"
   ],
   "injectors": {
     "defaultRequire": 1

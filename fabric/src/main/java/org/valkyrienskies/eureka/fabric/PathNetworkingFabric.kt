@@ -22,6 +22,9 @@ import net.minecraft.world.item.ItemStack
 import org.joml.Vector3d
 import org.valkyrienskies.eureka.EurekaMod
 import org.valkyrienskies.eureka.crew.CrewDuties
+import org.valkyrienskies.eureka.crew.GunOrders
+import org.valkyrienskies.eureka.radial.RadialMenus
+import org.valkyrienskies.eureka.fabric.client.RadialScreen
 import org.valkyrienskies.eureka.crew.CrewDuty
 import org.valkyrienskies.eureka.crew.CrewManifest
 import org.valkyrienskies.eureka.crew.CrewMarkers
@@ -80,6 +83,7 @@ import java.util.UUID
 object PathNetworkingFabric {
 
     private val ACTION_RL: Identifier = Identifier.fromNamespaceAndPath(EurekaMod.MOD_ID, "path_action")
+    private val RADIAL_RL: Identifier = Identifier.fromNamespaceAndPath(EurekaMod.MOD_ID, "radial")
     private val ROUTES_RL: Identifier = Identifier.fromNamespaceAndPath(EurekaMod.MOD_ID, "path_routes")
     private val LIVE_RL: Identifier = Identifier.fromNamespaceAndPath(EurekaMod.MOD_ID, "path_live")
     private val MESSAGE_RL: Identifier = Identifier.fromNamespaceAndPath(EurekaMod.MOD_ID, "path_message")
@@ -107,6 +111,7 @@ object PathNetworkingFabric {
     private val HOLD_TAG_RL: Identifier = Identifier.fromNamespaceAndPath(EurekaMod.MOD_ID, "hold_tag")
 
     private val ACTION_TYPE = CustomPacketPayload.Type<ActionPayload>(ACTION_RL)
+    private val RADIAL_TYPE = CustomPacketPayload.Type<RadialPayload>(RADIAL_RL)
     private val ROUTES_TYPE = CustomPacketPayload.Type<RoutesPayload>(ROUTES_RL)
     private val LIVE_TYPE = CustomPacketPayload.Type<LivePayload>(LIVE_RL)
     private val MESSAGE_TYPE = CustomPacketPayload.Type<MessagePayload>(MESSAGE_RL)
@@ -139,6 +144,8 @@ object PathNetworkingFabric {
         StreamCodec.composite(ByteBufCodecs.BYTE_ARRAY, LivePayload::data) { LivePayload(it) }
     private val MESSAGE_CODEC: StreamCodec<FriendlyByteBuf, MessagePayload> =
         StreamCodec.composite(ByteBufCodecs.BYTE_ARRAY, MessagePayload::data) { MessagePayload(it) }
+    private val RADIAL_CODEC: StreamCodec<FriendlyByteBuf, RadialPayload> =
+        StreamCodec.composite(ByteBufCodecs.BYTE_ARRAY, RadialPayload::data) { RadialPayload(it) }
     private val CREW_MARKS_CODEC: StreamCodec<FriendlyByteBuf, CrewMarksPayload> =
         StreamCodec.composite(ByteBufCodecs.BYTE_ARRAY, CrewMarksPayload::data) { CrewMarksPayload(it) }
     private val CREW_MANIFEST_CODEC: StreamCodec<FriendlyByteBuf, CrewManifestPayload> =
@@ -189,6 +196,11 @@ object PathNetworkingFabric {
 
     class ActionPayload(val data: ByteArray) : CustomPacketPayload {
         override fun type() = ACTION_TYPE
+    }
+
+    /** A wheel to draw (RadialMenus), server to client. */
+    class RadialPayload(val data: ByteArray) : CustomPacketPayload {
+        override fun type() = RADIAL_TYPE
     }
 
     class RoutesPayload(val data: ByteArray) : CustomPacketPayload {
@@ -333,10 +345,8 @@ object PathNetworkingFabric {
 
     // The hotkey actions a client can ask for. Ordinals are the wire format; append only.
     //
-    // Four of these are two keys' worth of gestures rather than four keys: SHIFT+R taps to START and is held to
-    // CANCEL, SHIFT+P taps to PLAY-or-pause and is held to STOP. The split between tap and hold is made on the
-    // client, since only it can time a key; the split between play, pause and resume is made on the server,
-    // since only it knows which of the three the ship is in.
+    // The first four were SHIFT+R and SHIFT+P's taps and holds. The Routes wheel (SHIFT+R) replaced both keys in
+    // 0.1.3 and this client no longer sends them, but the server still answers them, which costs nothing.
     const val ACTION_RECORD_START: Byte = 0
     const val ACTION_RECORD_CANCEL: Byte = 1
     const val ACTION_PLAY: Byte = 2
@@ -352,7 +362,7 @@ object PathNetworkingFabric {
     const val ACTION_FOLLOW_SHIP: Byte = 5
 
     /**
-     * CTRL+SHIFT+P: fly the route's recorded speed and stops, not just its line.
+     * Playback Route, once CTRL+SHIFT+P: fly the route's recorded speed and stops, not just its line.
      *
      * A separate action rather than a flag on [ACTION_PLAY] because the two are genuinely different requests
      * and the server treats them so -- on a ship already bound, each one means "be in MY mode", which is what
@@ -398,6 +408,37 @@ object PathNetworkingFabric {
      */
     const val ACTION_CREW_ALL: Byte = 9
 
+    /**
+     * SHIFT+F, SHIFT+G, SHIFT+C or SHIFT+R: ask for a wheel. One more byte says which (RadialMenus.FOLLOW, FIRE,
+     * CREW, ROUTES). The Routes wheel may add 8 bytes: the route picked in the Routes List, absent for the nearest.
+     */
+    const val ACTION_RADIAL_OPEN: Byte = 10
+
+    /** A wheel's option picked: which wheel, then the option number (RadialMenus.CENTRE for the middle). */
+    const val ACTION_RADIAL_PICK: Byte = 11
+
+    /** G still held, every few ticks: Fire at Will's guns hold their fire while it is. */
+    const val ACTION_GUNS_HOLD: Byte = 12
+
+    /** G pressed twice: cease fire. */
+    const val ACTION_CEASE_FIRE: Byte = 13
+
+    /** CTRL+SHIFT+R: start recording, or throw away the recording under way, without the Routes wheel. */
+    const val ACTION_RECORD_TOGGLE: Byte = 14
+
+    /** The Routes List's Rename: the route's id (8 bytes), then the new name. */
+    const val ACTION_ROUTE_RENAME: Byte = 15
+
+    /** The Routes List's Delete, confirmed on the client: the route's id (8 bytes). */
+    const val ACTION_ROUTE_DELETE: Byte = 16
+
+    /**
+     * (N03)(halt) The helm keys a seated pilot holds: one byte of bits after the id (HelmKeyInput) -- sway to
+     * starboard, to port, halt, and a controller's D-pad up or down. Sent by the client's HelmKeys when they change,
+     * and every quarter second while any is held, inside the server's one-second lease.
+     */
+    const val ACTION_HELM_KEYS: Byte = 17
+
     /** "This player's ship isn't flying a route." Route ids are positive, so 0 is free for this. */
     private const val NO_ROUTE = 0L
 
@@ -438,6 +479,7 @@ object PathNetworkingFabric {
 
     fun registerCommon() {
         PayloadTypeRegistry.playC2S().register(ACTION_TYPE, ACTION_CODEC)
+        PayloadTypeRegistry.playS2C().register(RADIAL_TYPE, RADIAL_CODEC)
         PayloadTypeRegistry.playS2C().register(ROUTES_TYPE, ROUTES_CODEC)
         PayloadTypeRegistry.playS2C().register(LIVE_TYPE, LIVE_CODEC)
         PayloadTypeRegistry.playS2C().register(MESSAGE_TYPE, MESSAGE_CODEC)
@@ -507,6 +549,11 @@ object PathNetworkingFabric {
         // Point `:common`'s feedback at the stacking HUD, but only for players whose client actually declared
         // the channel -- sending to one that didn't is an error, not a no-op. Anyone else keeps the action bar,
         // which is the whole reason PathMessages has a fallback.
+        RadialMenus.sender = { player, data ->
+            ServerPlayNetworking.canSend(player, RADIAL_TYPE).also {
+                if (it) ServerPlayNetworking.send(player, RadialPayload(data))
+            }
+        }
         PathMessages.sender = { player, text, kind, topic, seconds ->
             if (ServerPlayNetworking.canSend(player, MESSAGE_TYPE)) {
                 val buf = FriendlyByteBuf(Unpooled.buffer())
@@ -577,7 +624,26 @@ object PathNetworkingFabric {
                     ACTION_FOLLOW_SHIP -> ShipFollows.begin(level, player)
                     ACTION_CREW -> ShipCrews.gesture(level, player)
                     ACTION_CREW_ALL -> ShipCrews.gestureAll(level, player)
-                    ACTION_BROADSIDE -> CrewDuties.broadside(level, player)
+                    ACTION_BROADSIDE -> GunOrders.press(level, player)
+                    ACTION_GUNS_HOLD -> GunOrders.hold(level, player)
+                    ACTION_CEASE_FIRE -> GunOrders.ceaseFire(level, player)
+                    ACTION_RADIAL_OPEN -> payload.data.getOrNull(1)?.let {
+                        RadialMenus.open(level, player, it.toInt(), longAt(payload.data, 2))
+                    }
+                    ACTION_RADIAL_PICK -> if (payload.data.size >= 3) {
+                        RadialMenus.pick(level, player, payload.data[1].toInt(), payload.data[2].toInt())
+                    }
+                    ACTION_RECORD_TOGGLE -> ShipPaths.toggleRecording(level, player)
+                    ACTION_ROUTE_RENAME -> readRouteRename(payload.data)?.let { (id, name) ->
+                        ShipPaths.renameRoute(level, player, id, name)
+                    }
+                    ACTION_ROUTE_DELETE -> longAt(payload.data, 1).takeIf { it != 0L }?.let {
+                        ShipPaths.deleteRoute(level, player, it)
+                    }
+                    // (N03)(halt) The helm keys: a byte of bits, checked against the seat the sender rides.
+                    ACTION_HELM_KEYS -> org.valkyrienskies.eureka.ship.HelmKeyInput.receive(
+                        level, player, (payload.data.getOrNull(1)?.toInt() ?: 0) and 0xFF
+                    )
                 }
             }
         }
@@ -881,6 +947,9 @@ object PathNetworkingFabric {
 
     @Environment(EnvType.CLIENT)
     fun registerClient() {
+        ClientPlayNetworking.registerGlobalReceiver(RADIAL_TYPE) { payload, context ->
+            context.client().execute { RadialScreen.open(payload.data) }
+        }
         // The helm menu lives in :common and cannot reach this package, so it names a wheel through this seam.
         // Installed here rather than at the screen, so a screen opened before the client is ready still finds
         // a live sender rather than the no-op default.
@@ -1008,6 +1077,37 @@ object PathNetworkingFabric {
     @Environment(EnvType.CLIENT)
     fun sendAction(action: Byte) {
         ClientPlayNetworking.send(ActionPayload(byteArrayOf(action)))
+    }
+
+    /** Client: an action with arguments after it. */
+    fun sendAction(action: Byte, vararg args: Byte) {
+        ClientPlayNetworking.send(ActionPayload(byteArrayOf(action, *args)))
+    }
+
+    /** Client: ask for a wheel. [route] is the Routes List's pick for the Routes wheel; 0 leaves it to the nearest. */
+    @Environment(EnvType.CLIENT)
+    fun sendRadialOpen(kind: Int, route: Long = 0L) = sendRouteAction(ACTION_RADIAL_OPEN) {
+        it.writeByte(kind)
+        if (route != 0L) it.writeLong(route)
+    }
+
+    /** Client: the Routes List renamed a route. The server sends every client the new list. */
+    @Environment(EnvType.CLIENT)
+    fun sendRouteRename(id: Long, name: String) = sendRouteAction(ACTION_ROUTE_RENAME) {
+        it.writeLong(id)
+        it.writeUtf(name.take(ShipPaths.MAX_ROUTE_NAME), ShipPaths.MAX_ROUTE_NAME)
+    }
+
+    /** Client: the Routes List deleted a route. */
+    @Environment(EnvType.CLIENT)
+    fun sendRouteDelete(id: Long) = sendRouteAction(ACTION_ROUTE_DELETE) { it.writeLong(id) }
+
+    @Environment(EnvType.CLIENT)
+    private inline fun sendRouteAction(action: Byte, write: (FriendlyByteBuf) -> Unit) {
+        val buf = FriendlyByteBuf(Unpooled.buffer())
+        buf.writeByte(action.toInt())
+        write(buf)
+        ClientPlayNetworking.send(ActionPayload(toArray(buf)))
     }
 
     /** Client: ask for one crew member's card. Answered by a [CrewDetailPayload], or by silence. */
@@ -1664,10 +1764,11 @@ object PathNetworkingFabric {
         val store = PathStore.get(level)
         val dimKey = ArmadaBindings.dimKey(level)
 
-        // Cheap change stamp: route count plus the ids. Enough to notice a save, a delete or a rename-by-id,
-        // and it costs nothing on the ~every world that has no routes at all.
+        // Cheap change stamp: route count, ids and names. Enough to notice a save, a delete or a rename, and it
+        // costs nothing on the ~every world that has no routes at all. The names are in it since S05: with ids
+        // alone a rename changed nothing here, and every client kept the old name until it next joined.
         var stamp = store.all.size
-        for (path in store.all) stamp = stamp * 31 + path.id.toInt()
+        for (path in store.all) stamp = (stamp * 31 + path.id.toInt()) * 31 + path.name.hashCode()
 
         if (store.isEmpty) {
             // Every route was deleted. One trailing empty snapshot to whoever is still holding some, then quiet.
@@ -1984,6 +2085,20 @@ object PathNetworkingFabric {
         buf.readBytes(arr)
         return arr
     }
+
+    /** The 8-byte route id an action carries at [offset] (big-endian, as FriendlyByteBuf writes it), or 0. */
+    private fun longAt(data: ByteArray, offset: Int): Long {
+        if (data.size < offset + 8) return 0L
+        var value = 0L
+        for (i in 0 until 8) value = (value shl 8) or (data[offset + i].toLong() and 0xFF)
+        return value
+    }
+
+    /** The route id and name an [ACTION_ROUTE_RENAME] carries, or null when the packet does not hold them. */
+    private fun readRouteRename(data: ByteArray): Pair<Long, String>? = runCatching {
+        val buf = FriendlyByteBuf(Unpooled.wrappedBuffer(data, 1, data.size - 1))
+        buf.readLong() to buf.readUtf(ShipPaths.MAX_ROUTE_NAME * 4)
+    }.getOrNull()
 
     // endregion
 }

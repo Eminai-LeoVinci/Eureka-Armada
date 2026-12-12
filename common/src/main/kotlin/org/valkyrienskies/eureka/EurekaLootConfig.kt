@@ -219,8 +219,20 @@ object EurekaLootConfig {
         @JsonSchema(description = "How many of that item the offer is for.")
         var count: Int = 1
 
-        @JsonSchema(description = "The emerald side of the offer.")
+        @JsonSchema(description = "The price side of the offer, in emeralds or in the currency below.")
         var emeralds: Int = 1
+
+        @JsonSchema(
+            description = "Top of a rolled price. Above emeralds, each new offer asks a price rolled between " +
+                "the two, ends included. Absent or not above emeralds = a fixed price."
+        )
+        var emeraldsMax: Int = 0
+
+        @JsonSchema(
+            description = "What the price is paid in, as an item id. Absent = emeralds. A sell or a balloon " +
+                "asks it, a buy pays it out."
+        )
+        var currency: String = EMERALD
 
         @JsonSchema(
             description = "This entry's share of its level's pool. Two offers are drawn per level, so a " +
@@ -297,14 +309,49 @@ object EurekaLootConfig {
     private fun expertTrades(): MutableList<TradeEntry> = mutableListOf(
         buy("minecraft:prismarine_crystals", count = 6, weight = 25.0, maxUses = 12, xp = 15),
         sell("vs_eureka:oak_ship_helm", emeralds = 24, weight = 12.0, maxUses = 3, xp = 15),
-        sell("minecraft:heart_of_the_sea", emeralds = 32, weight = 8.0, maxUses = 2, xp = 15)
+        *heartTrades(weight = 8.0, maxUses = 2, xp = 15)
     )
 
     private fun masterTrades(): MutableList<TradeEntry> = mutableListOf(
-        sell("minecraft:heart_of_the_sea", emeralds = 24, weight = 12.0, maxUses = 3, xp = 30),
+        *heartTrades(weight = 12.0, maxUses = 3, xp = 30),
         sell("vs_eureka:engine", emeralds = 32, count = 2, weight = 15.0, maxUses = 3, xp = 30),
         balloon(emeralds = 12, weight = 20.0, maxUses = 4, xp = 30)
     )
+
+    private const val HEART = "minecraft:heart_of_the_sea"
+    private const val EMERALD = "minecraft:emerald"
+
+    // A Heart of the Sea is mostly paid for in lapis: four offers in five ask 6 to 12 lapis, the fifth 3 to 6
+    // emeralds. The two entries split what the single emerald offer weighed, so a heart turns up as often as before.
+    private fun heartTrades(weight: Double, maxUses: Int, xp: Int): Array<TradeEntry> = arrayOf(
+        sell(HEART, emeralds = 6, weight = weight * 4 / 5, maxUses = maxUses, xp = xp).apply {
+            emeraldsMax = 12
+            currency = "minecraft:lapis_lazuli"
+        },
+        sell(HEART, emeralds = 3, weight = weight / 5, maxUses = maxUses, xp = xp).apply { emeraldsMax = 6 }
+    )
+
+    /**
+     * Bring a file written before 0.1.3 up to the lapis Heart trades. A file's trade lists replace the defaults
+     * whole, so a new default never reaches an existing config on its own. Only an offer still exactly as it
+     * shipped is swapped -- one somebody has edited is theirs to keep.
+     */
+    fun retireOldDefaults() {
+        retireHeart("4", emeralds = 32, weight = 8.0, maxUses = 2, xp = 15)
+        retireHeart("5", emeralds = 24, weight = 12.0, maxUses = 3, xp = 30)
+    }
+
+    private fun retireHeart(level: String, emeralds: Int, weight: Double, maxUses: Int, xp: Int) {
+        val list = LOOT.crewmanTrades[level] ?: return
+        val at = list.indexOfFirst {
+            it.type == "sell" && it.item == HEART && it.count == 1 && it.emeralds == emeralds &&
+                it.emeraldsMax <= emeralds && it.currency == EMERALD && it.weight == weight &&
+                it.maxUses == maxUses && it.xp == xp
+        }
+        if (at < 0) return
+        list.removeAt(at)
+        list.addAll(at, heartTrades(weight, maxUses, xp).toList())
+    }
 
     private fun eurekaTable(): MutableList<LootEntry> = mutableListOf(
         item("vs_eureka:cannon", weight = 2.0),

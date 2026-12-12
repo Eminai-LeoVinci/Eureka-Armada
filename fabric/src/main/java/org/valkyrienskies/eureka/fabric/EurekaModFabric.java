@@ -160,6 +160,7 @@ public class EurekaModFabric implements ModInitializer {
             // Fire at Will: any ship under the standing order lays her own guns on the nearest raider.
             // Self-silences to a flag check on each loaded hull.
             FireAtWill.INSTANCE.tick(level);
+            org.valkyrienskies.eureka.radial.RadialMenus.tick(level);
             // The fire party: steer every firefighter already running at their flame (every tick, so arrival
             // and a moving deck are never missed), and look for new fires on a once-a-second clock.
             FireBrigade.INSTANCE.tick(level);
@@ -205,6 +206,7 @@ public class EurekaModFabric implements ModInitializer {
             CrewDuties.INSTANCE.reset();
             // Likewise a firefighter mid-run: their claims are entity uuids from the stopped server.
             FireBrigade.INSTANCE.reset();
+            org.valkyrienskies.eureka.radial.RadialMenus.reset();
             // The seat map holds entity references from the stopped server; the ledger rebuilds it next world.
             GunStations.INSTANCE.reset();
             // Same shape of map, rebuilt from entity tags instead of a ledger.
@@ -213,6 +215,8 @@ public class EurekaModFabric implements ModInitializer {
             // helm reports rebuild everything within a tick of the next world loading.
             PirateShips.INSTANCE.reset();
             ShipFoundering.INSTANCE.reset();
+            // (N37) Swell shares are keyed by ship id, which the next world hands out again.
+            org.valkyrienskies.eureka.ship.SubWaves.reset();
             PathNetworkingFabric.INSTANCE.resetServer();
         });
     }
@@ -240,6 +244,17 @@ public class EurekaModFabric implements ModInitializer {
             + " | window water: " + EurekaConfig.CLIENT.getSubmarineWindowWater()
             + " | shaderpack active: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.shaderPackInUse()
             + " | camera in submerged pocket: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.cameraSubmergedInPocket()));
+        // (N41) The clarity sphere: its settings, and what the last fog set-up came to.
+        ctx.getSource().sendFeedback(Component.literal(
+            "Fog sphere: " + org.valkyrienskies.eureka.fabric.client.SubFogClient.describe()));
+        // (N43) A swimmer's water fog, put back after Voxy wiped it.
+        ctx.getSource().sendFeedback(Component.literal(
+            "Swimmer fog: " + org.valkyrienskies.eureka.fabric.client.SubFogClient.describeSwimmer()));
+        // (N45/N46) The aboard fogs: what the last frame came to, or why they stood down.
+        ctx.getSource().sendFeedback(Component.literal(
+            "Hull fog: " + org.valkyrienskies.eureka.fabric.client.HullFogClient.describe(true)));
+        ctx.getSource().sendFeedback(Component.literal(
+            "Sub surface fog: " + org.valkyrienskies.eureka.fabric.client.HullFogClient.describe(false)));
         ctx.getSource().sendFeedback(Component.literal("Windows: " + SubAirWindowHook.describe()));
         ctx.getSource().sendFeedback(Component.literal("Census: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.census()));
         return 1;
@@ -278,6 +293,8 @@ public class EurekaModFabric implements ModInitializer {
             PathKeybinds.INSTANCE.register();
             PathRenderer.INSTANCE.register();
             PathHud.INSTANCE.register();
+            // (N03)(halt) The helm keys: sway on the arrow keys, and H held at a helm to halt.
+            org.valkyrienskies.eureka.fabric.client.HelmKeys.INSTANCE.register();
 
             // The Shipwright's Bench is built into the CUTOUT layer, not SOLID. Its model carries the
             // stonecutter's saw blade and a couple of knives, whose textures are mostly transparent -- and
@@ -300,6 +317,9 @@ public class EurekaModFabric implements ModInitializer {
             // Submarines: the pocket occluder that hides the sea inside a hull. Its frame hooks are the Sodium
             // mixin (MixinSodiumWorldRendererPocket); this only announces the config state.
             ArmadaPocketOccluder.register();
+            // It keeps the level it last drew, with the meshes and scratch textures built for it, and no frame
+            // runs after a disconnect to let them go. The tick still does, on the render thread.
+            ClientTickEvents.END_CLIENT_TICK.register(ArmadaPocketOccluder::releaseIfWorldGone);
             // And, under a shaderpack, the hook that turns a hull's window faces into the sea's edge.
             SubAirWindowHook.register();
 
@@ -416,11 +436,20 @@ public class EurekaModFabric implements ModInitializer {
                                         EurekaConfig.CLIENT.setSubmarineShaderOccluder(BoolArgumentType.getBool(ctx, "enabled"));
                                         EurekaConfigLoader.save();
                                         return subStatus(ctx);
+                                    })))
+                            // The shaderpack depth mask (water kept out of dry air backed by solid hull): on/off.
+                            .then(ClientCommandManager.literal("mask")
+                                .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setSubmarineShaderMask(BoolArgumentType.getBool(ctx, "enabled"));
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
                                     }))))
                         .then(ClientCommandManager.literal("sub-fog")
                             .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
                                 .executes(ctx -> {
                                     EurekaConfig.CLIENT.setSubmarineExteriorFog(BoolArgumentType.getBool(ctx, "enabled"));
+                                    org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
                                     EurekaConfigLoader.save();
                                     return subStatus(ctx);
                                 }))
@@ -429,6 +458,76 @@ public class EurekaModFabric implements ModInitializer {
                                     .executes(ctx -> {
                                         EurekaConfig.CLIENT.setSubmarineFogStart(IntegerArgumentType.getInteger(ctx, "start"));
                                         EurekaConfig.CLIENT.setSubmarineFogEnd(IntegerArgumentType.getInteger(ctx, "end"));
+                                        org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            // (N41) The clarity sphere (vanilla rendering): "radius <chunks>" is how far it reaches
+                            // past the hull (0: none, the start/end alone), "strength <center> <edge>" the sea's
+                            // strength at its centre and at its edge, in percent of the plain sea.
+                            .then(ClientCommandManager.literal("radius")
+                                .then(ClientCommandManager.argument("chunks", IntegerArgumentType.integer(0, 2048))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setSubmarineFogClarityChunks(
+                                            IntegerArgumentType.getInteger(ctx, "chunks"));
+                                        org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("strength")
+                                .then(ClientCommandManager.argument("center", IntegerArgumentType.integer(1, 100))
+                                    .then(ClientCommandManager.argument("edge", IntegerArgumentType.integer(1, 100))
+                                        .executes(ctx -> {
+                                            final int center = IntegerArgumentType.getInteger(ctx, "center");
+                                            final int edge = IntegerArgumentType.getInteger(ctx, "edge");
+                                            // The sea may only thicken outwards (SubFogSphere.fit): say so.
+                                            if (edge < center) {
+                                                ctx.getSource().sendError(Component.literal("The edge strength ("
+                                                    + edge + ") must be at least the centre's (" + center + ")"));
+                                                return 0;
+                                            }
+                                            EurekaConfig.CLIENT.setSubmarineFogCenterStrength(center);
+                                            EurekaConfig.CLIENT.setSubmarineFogEdgeStrength(edge);
+                                            org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
+                                            EurekaConfigLoader.save();
+                                            return subStatus(ctx);
+                                        })))))
+                        // (N45) The hull fog (vanilla rendering): the sea past a boat's hull, seen from aboard her.
+                        // "<enabled>" turns it on or off, "radius <chunks>" is how far its sphere reaches past her
+                        // hull (0: the plain sea). Strengths, start and end are the sub fog's.
+                        .then(ClientCommandManager.literal("hull-fog")
+                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                .executes(ctx -> {
+                                    EurekaConfig.CLIENT.setHullFog(BoolArgumentType.getBool(ctx, "enabled"));
+                                    org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
+                                    EurekaConfigLoader.save();
+                                    return subStatus(ctx);
+                                }))
+                            .then(ClientCommandManager.literal("radius")
+                                .then(ClientCommandManager.argument("chunks", IntegerArgumentType.integer(0, 2048))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setHullFogClarityChunks(
+                                            IntegerArgumentType.getInteger(ctx, "chunks"));
+                                        org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    }))))
+                        // (N46) The sub surface fog: the hull fog's look aboard a submarine whose sub fog does not
+                        // apply (the camera not under water in her air). Same two settings, its own.
+                        .then(ClientCommandManager.literal("sub-fog2")
+                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                .executes(ctx -> {
+                                    EurekaConfig.CLIENT.setSubmarineSurfaceFog(BoolArgumentType.getBool(ctx, "enabled"));
+                                    org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
+                                    EurekaConfigLoader.save();
+                                    return subStatus(ctx);
+                                }))
+                            .then(ClientCommandManager.literal("radius")
+                                .then(ClientCommandManager.argument("chunks", IntegerArgumentType.integer(0, 2048))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setSubmarineSurfaceFogClarityChunks(
+                                            IntegerArgumentType.getInteger(ctx, "chunks"));
+                                        org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
                                         EurekaConfigLoader.save();
                                         return subStatus(ctx);
                                     }))))

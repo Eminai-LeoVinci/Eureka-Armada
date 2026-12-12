@@ -3,6 +3,7 @@ package org.valkyrienskies.eureka.fabric.mixin.client;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
@@ -10,6 +11,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.valkyrienskies.eureka.EurekaBlocks;
 import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.fabric.client.CameraPositionDuck;
 import org.valkyrienskies.eureka.fabric.client.SubAirClient;
@@ -63,7 +65,13 @@ public abstract class MixinCameraSubAir implements CameraPositionDuck {
         // Judged in the RENDER pose of each hull (the one it is drawn in), not the ticked physics pose: the
         // latter trails by up to a tick of movement, and a moving sub read its own camera as outside for a frame
         // -- one frame is all a shaderpack needs to start its several-second "entered the water" transition.
-        if (!SubAirClient.cameraInSubAir(level, pos)) {
+        final Block dryAir = SubAirClient.cameraDryAir(level, pos);
+        if (dryAir == null) {
+            return;
+        }
+        // A boat's hull air is a hold, often open to the sky: it reads as air whatever is drawing the frame.
+        if (dryAir != EurekaBlocks.INSTANCE.getSUB_AIR().get()) {
+            cir.setReturnValue(FogType.NONE);
             return;
         }
         // Under a shaderpack it is the pack, not vanilla, that draws the water look, and it takes its cue from

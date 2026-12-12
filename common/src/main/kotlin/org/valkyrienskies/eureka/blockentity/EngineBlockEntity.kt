@@ -22,6 +22,8 @@ import org.valkyrienskies.eureka.EurekaBlockEntities
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaProperties.HEAT
 import org.valkyrienskies.eureka.gui.engine.EngineScreenMenu
+import org.valkyrienskies.eureka.pirate.PirateFittings
+import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.registry.FuelRegistry
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import org.valkyrienskies.eureka.ship.ShipEngines
@@ -67,6 +69,14 @@ class EngineBlockEntity(pos: BlockPos, state: BlockState) :
      * she has to find -- what she can never do is be broken up for the fuel already in her.
      */
     var pirate: Boolean = false
+
+    /**
+     * This raider's bunker has been cut to her ration ([org.valkyrienskies.eureka.pirate.PirateFittings.ration]):
+     * once, at her conquest or the first time she pays out after it, and remembered, so a captain who restocks
+     * a engine they took is never cut back again. Adoption clears it, so a hull saved from a prize and placed
+     * again as a new raider is cut at her own conquest.
+     */
+    var rationed: Boolean = false
 
     override fun createMenu(containerId: Int, inventory: Inventory): AbstractContainerMenu {
         // Stamp this engine's number just before the menu syncs it; see [fittingNumber].
@@ -313,6 +323,8 @@ class EngineBlockEntity(pos: BlockPos, state: BlockState) :
         output.putInt("PrevFuelTotal", fuelTotal)
         output.putFloat("Heat", heat)
         if (pirate) output.putBoolean("Pirate", true)
+        // Written either way on a raider's fitting: its absence marks one saved before rationing existed.
+        if (pirate) output.putBoolean("PirateRationed", rationed)
     }
 
     override fun loadAdditional(input: ValueInput) {
@@ -322,6 +334,25 @@ class EngineBlockEntity(pos: BlockPos, state: BlockState) :
         fuelTotal = input.getIntOr("PrevFuelTotal", 0)
         heat = input.getFloatOr("Heat", 0f)
         pirate = input.getBooleanOr("Pirate", false)
+        // Absent on a raider's fitting saved before rationing (0.1.2 and earlier): read as already rationed, so a
+        // prize taken back then and restocked is never cut. A hull placed from a template gets the same, and her
+        // adoption clears it for her own conquest (PirateFittings.stampAll).
+        rationed = input.getBooleanOr("PirateRationed", pirate)
+    }
+
+    /**
+     * 1.21.11 spills a container from here whenever its block goes without the skip flag: the front half of a gun
+     * broken by hand, cannon fire, an explosion. For a raider's engine that bypassed both prize rules (S09) --
+     * nothing at all while her wheel stands, and only her ration after -- so both are applied here, before
+     * vanilla spills what is left. VS2 relocations empty the block entity first or set the skip flag (see
+     * CannonBlock's note), so moving a hull does not spill through here.
+     */
+    override fun preRemoveSideEffects(pos: BlockPos, state: BlockState) {
+        val level = level
+        if (pirate && level != null && !level.isClientSide) {
+            if (PirateHelm.dropsSuppressedAt(level, pos)) clearContent() else PirateFittings.ration(this, level.random)
+        }
+        super.preRemoveSideEffects(pos, state)
     }
 
     // region Container Stuff

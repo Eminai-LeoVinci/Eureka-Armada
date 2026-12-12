@@ -37,6 +37,7 @@ import org.valkyrienskies.eureka.template.ShipTemplate
  * follow their partner, because that is the rule the bill was counted by. Exclude a door and only the lower
  * half is recognised, so the top would be left standing in mid-air with nothing under it. The partner pass
  * is what stops that, and it is the same geometry `ShipRepair.partnerStands` walks, read the other way.
+ * Every part of a Shipwright's Bench or a cannon but its anchor is such a half too, and goes with it.
  */
 object ShipAlterations {
 
@@ -211,6 +212,8 @@ object ShipAlterations {
             val facing: Direction = state.getValue(BlockStateProperties.HORIZONTAL_FACING)
             return info.pos.relative(facing.opposite) in aired
         }
+        // The rest of a bench or a cannon, whose anchor is the one block of it the bill counted.
+        BillOfMaterials.anchorOf(info.pos, state)?.let { return it in aired }
         return false
     }
 

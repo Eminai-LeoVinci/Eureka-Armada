@@ -20,6 +20,10 @@ object CreativeTabs {
                     // creative SEARCH, which is the whole of what was wanted. Same idiom as the render-only
                     // blocks skipped in EurekaBlocks.registerItems.
                     if (it.name == "bottled_ship") return@forEach
+                    // Nor is Sub Air: it is a hull's dry interior, laid by the assembler's fill and never by hand
+                    // (see EurekaBlocks.SUB_AIR). Its item stays registered all the same -- taking it away would
+                    // turn every stack a world already holds into an unknown item -- it is just not offered.
+                    if (it.name == "sub_air") return@forEach
                     output.accept(it.get())
                 }
             }
