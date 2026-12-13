@@ -287,7 +287,19 @@ object EurekaConfigLoader {
             DefaultsChange(7, submarine(EurekaConfig.ShipHandling::enginePowerLinear, old = 100000f)),
             // 12-10 (N42): the floater boost's step from 0.05 to 0.01 of her floaters' lift. A server global, read off
             // "server" alone, so one entry.
-            DefaultsChange(8, server(EurekaConfig.Server::floaterBoostPerStep, old = 0.05))
+            DefaultsChange(8, server(EurekaConfig.Server::floaterBoostPerStep, old = 0.05)),
+            // 12-13: every held-input release goes from 3 s to 4 s (the cruise cancels here, the follow takeover is
+            // new at 4 s), and a follow may drift 200 blocks from her station before it breaks, not 160. Separate
+            // entries, so a file with one of them edited still moves the others.
+            DefaultsChange(9, server(EurekaConfig.Server::turnCancelHold, old = 3.0)),
+            DefaultsChange(9, server(EurekaConfig.Server::horizontalCancelHold, old = 3.0)),
+            DefaultsChange(9, server(EurekaConfig.Server::verticalCancelHold, old = 3.0)),
+            DefaultsChange(9, server(EurekaConfig.Server::followBreakRange, old = 160.0)),
+            // 12-13, later: the follow ranges cut back to 180 sideways, 100 below and 160 above the leader. Files that took
+            // the first numbers (200, 120, 280) from a test build move too.
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakRange, old = 200.0)),
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakDepth, old = 120.0)),
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakHeight, old = 280.0))
         )
     }
 
