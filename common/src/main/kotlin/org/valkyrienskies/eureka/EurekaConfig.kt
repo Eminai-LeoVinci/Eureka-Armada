@@ -1120,23 +1120,23 @@ object EurekaConfig {
         @JsonSchema(
             description = "Seconds you must hold the OPPOSITE turn (A/D) to cancel a locked orbit while cruising " +
                 "(leaving horizontal/vertical cruise running). Taps/shorter holds only ADD influence and never " +
-                "cancel. Canceling the last active set turns cruise off. Default 3.0."
+                "cancel. Canceling the last active set turns cruise off. Default 4.0."
         )
-        var turnCancelHold = 3.0
+        var turnCancelHold = 4.0
 
         @JsonSchema(
             description = "Seconds you must hold the OPPOSITE forward/back input (W/S) to cancel the horizontal " +
                 "cruise set while cruising (leaving turn/vertical running). Taps only ADD speed influence. " +
-                "Canceling the last active set turns cruise off. Default 3.0."
+                "Canceling the last active set turns cruise off. Default 4.0."
         )
-        var horizontalCancelHold = 3.0
+        var horizontalCancelHold = 4.0
 
         @JsonSchema(
             description = "Seconds you must hold the OPPOSITE ascend/descend input (Space/V) to cancel the " +
                 "vertical cruise set while cruising (leaving horizontal/turn running). Taps only ADD climb " +
-                "influence. Canceling the last active set turns cruise off. Default 3.0."
+                "influence. Canceling the last active set turns cruise off. Default 4.0."
         )
-        var verticalCancelHold = 3.0
+        var verticalCancelHold = 4.0
 
         @JsonSchema(
             description = "Lock-in turn cruise: while CRUISING, holding a turn key spins the ship up and the " +
@@ -1704,9 +1704,31 @@ object EurekaConfig {
                 "it gives up and coasts to a stop. Measured from the station rather than from the leader, so a " +
                 "big hull holding a wide berth is not already half way to its limit while perfectly in formation. " +
                 "This is what happens when a leader is simply faster -- the follower is never given speed it " +
-                "doesn't have, so it falls behind until this trips. Default 160.0."
+                "doesn't have, so it falls behind until this trips. Default 180.0."
         )
-        var followBreakRange = 160.0
+        var followBreakRange = 180.0
+
+        @JsonSchema(
+            description = "Ship following: how far BELOW the leader a follower may be, in blocks, before the " +
+                "pursuit is called off (after followBreakGrace). A submarine following a ship can dive freely " +
+                "within it. Default 100.0."
+        )
+        var followBreakDepth = 100.0
+
+        @JsonSchema(
+            description = "Ship following: how far ABOVE the leader a follower may be, in blocks, before the " +
+                "pursuit is called off (after followBreakGrace). An airship following a ship can climb freely " +
+                "within it. Default 160.0."
+        )
+        var followBreakHeight = 160.0
+
+        @JsonSchema(
+            description = "Ship following: seconds the pilot must HOLD turn, forward/reverse, sway or halt to take " +
+                "the ship off the follow. Shorter holds still steer and the follow takes over again. Space/V never " +
+                "break a follow: submarines and airships climb and dive freely while following. 0 = never. " +
+                "Default 4.0."
+        )
+        var followManualBreakHold = 4.0
 
         @JsonSchema(
             description = "Ship following: seconds the follower must be adrift CONTINUOUSLY before the pursuit " +

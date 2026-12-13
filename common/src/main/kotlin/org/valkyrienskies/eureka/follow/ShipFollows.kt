@@ -1,6 +1,22 @@
 package org.valkyrienskies.eureka.follow
 
+import net.minecraft.core.BlockPos
+import net.minecraft.core.registries.Registries
+import net.minecraft.resources.Identifier
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.tags.TagKey
+import net.minecraft.world.entity.Entity
+import net.minecraft.world.level.BlockGetter
+import net.minecraft.world.level.ClipContext
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.HalfTransparentBlock
+import net.minecraft.world.level.block.IronBarsBlock
+import net.minecraft.world.level.block.NetherPortalBlock
+import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.phys.Vec3
+import net.minecraft.world.phys.shapes.Shapes
+import net.minecraft.world.phys.shapes.VoxelShape
+import org.valkyrienskies.mod.common.getShipManagingPos
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
@@ -142,6 +158,30 @@ object ShipFollows {
             breakOff(level, ship, follower, "Pursuit ended -- the ship lost its course.")
             return
         }
+        // (12-13) The pilot held turn, throttle, sway or halt long enough to take her off the follow. Not stopShip:
+        // she is being driven, so whatever cruise she had stays, as a route's takeover does.
+        if (follower.pilotTookOver) {
+            release(ship, stopShip = false)
+            ShipCrew.tell(
+                level, ship, "You took the helm -- broke off pursuit of '${ShipCrew.name(leader)}'.",
+                PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_STATUS
+            )
+            ShipCrew.tell(
+                level, leader, "'${ShipCrew.name(ship)}' is no longer following you.",
+                PathMessages.Kind.GOOD, PathMessages.Topic.FOLLOW_STATUS
+            )
+            return
+        }
+        // (12-13) Too far above or below the leader for followBreakGrace.
+        if (follower.heightLost) {
+            val name = ShipCrew.name(leader)
+            breakOff(
+                level, ship, follower,
+                if (follower.lostAbove) "Lost '$name' -- too far above her. Breaking off."
+                else "Lost '$name' -- too far below her. Breaking off."
+            )
+            return
+        }
 
         // One line at each edge of the orbit, to whoever is standing on deck. Consumed here rather than sent
         // from the follower because messages need the level, and the follower deliberately never sees one.
@@ -279,7 +319,7 @@ object ShipFollows {
         // Sized off the ship giving the order, not the one being pointed at -- reach is a fact about the vessel
         // setting off, and the target isn't known until the ray has already been cast.
         val reach = targetRange(own)
-        val target = lookedAtShip(level, player, reach)
+        val target = lookedAtShip(level, player, reach, own)
             ?: return fail(player, "Look at a ship to follow it (within ${reach.toInt()}m).")
 
         // Already chasing this exact ship: the key is a toggle.
@@ -305,6 +345,8 @@ object ShipFollows {
                 return fail(player, "This ship's helm hasn't come up yet -- try again in a moment.")
             BindRefusal.SAME_VESSEL ->
                 return fail(player, "That's your own vessel.")
+            BindRefusal.FLEET_PARENT ->
+                return fail(player, fleetParentLine(target))
             BindRefusal.BUSY_ROUTE ->
                 return fail(player, "This ship is busy with a route -- Stop Route on the SHIFT+R wheel first.")
             BindRefusal.FOLLOW_CHAIN ->
@@ -408,7 +450,7 @@ object ShipFollows {
 
     /** What the wheel opens on: the ship under the crosshair, within this ship's reach. */
     fun sightedFrom(level: ServerLevel, player: ServerPlayer, own: LoadedServerShip): LoadedServerShip? =
-        lookedAtShip(level, player, targetRange(own))
+        lookedAtShip(level, player, targetRange(own), own)
 
     private fun stationLine(mode: FollowMode, leader: String): String = when (mode) {
         FollowMode.CIRCLE -> "Circling '$leader' -- astern of her while she is under way."
@@ -422,6 +464,7 @@ object ShipFollows {
         BindRefusal.NO_CONTROL -> "This ship has no helm to steer it."
         BindRefusal.NOT_READY -> "This ship's helm hasn't come up yet -- try again in a moment."
         BindRefusal.SAME_VESSEL -> "That's your own vessel."
+        BindRefusal.FLEET_PARENT -> fleetParentLine(target)
         BindRefusal.BUSY_ROUTE -> "This ship is busy with a route -- Stop Route on the SHIFT+R wheel first."
         BindRefusal.FOLLOW_CHAIN -> "'${ShipCrew.name(target)}' is already in this ship's follow chain."
         BindRefusal.NO_TARGET_FRAME -> "That ship has no blocks to take station on."
@@ -439,7 +482,7 @@ object ShipFollows {
 
     /** Why [bind] said no. [begin] maps each to its player-worded refusal; other callers act on the value. */
     enum class BindRefusal {
-        ARMADA_CHILD, NO_CONTROL, NOT_READY, SAME_VESSEL, BUSY_ROUTE, FOLLOW_CHAIN,
+        ARMADA_CHILD, NO_CONTROL, NOT_READY, SAME_VESSEL, FLEET_PARENT, BUSY_ROUTE, FOLLOW_CHAIN,
         NO_TARGET_FRAME, NO_OWN_CENTRE, NO_HELM
     }
 
@@ -467,6 +510,9 @@ object ShipFollows {
         val control = own.getAttachment(EurekaShipControl::class.java) ?: return BindRefusal.NO_CONTROL
         if (!control.pathHullReady) return BindRefusal.NOT_READY
         if (ArmadaGroup.sameVessel(level, own, target)) return BindRefusal.SAME_VESSEL
+        // (12-13) A fleet's parent is followed by joining her fleet, not by a follow order. Players only: a pirate
+        // still chases a player's flagship.
+        if (ownerId != null && leadsFleet(target)) return BindRefusal.FLEET_PARENT
         if (ShipPaths.isBusy(own.id)) return BindRefusal.BUSY_ROUTE
 
         // A pair marking EACH OTHER is the koi manoeuvre -- both ships enter the circling mode and orbit their
@@ -541,10 +587,61 @@ object ShipFollows {
      * coordinates, which is exactly what makes the chunk-claim lookup below find the ship. Do not try to
      * reverse-map it. Terrain in the way blocks the pick, which is correct: you have to be able to see it.
      */
-    private fun lookedAtShip(level: ServerLevel, player: ServerPlayer, range: Double): LoadedServerShip? {
-        val hit = player.pick(range, 1.0f, false)
-        if (hit.type != HitResult.Type.BLOCK || hit !is BlockHitResult) return null
+    private fun lookedAtShip(
+        level: ServerLevel,
+        player: ServerPlayer,
+        range: Double,
+        own: LoadedServerShip
+    ): LoadedServerShip? {
+        // (12-13) The same ray as Entity.pick, except that the see-through blocks of the player's OWN vessel (glass
+        // of every colour, panes, bars, ice, slime, honey, a portal, and glass from mods) count as empty, so a
+        // submarine's crew can pick a ship through her windows, through any number of layers. Another ship's glass
+        // and the world's still stop it, so looking at another ship's window still picks that ship. VS2 reuses this
+        // one ClipContext for every ship it tests, so the override reaches ship blocks too.
+        val eye = player.getEyePosition(1.0f)
+        val look = player.getViewVector(1.0f)
+        val end = eye.add(look.x * range, look.y * range, look.z * range)
+        val hit = level.clip(SightContext(eye, end, player, level, ArmadaGroup.idsOf(level, own)))
+        if (hit.type != HitResult.Type.BLOCK) return null
         return level.getLoadedShipManagingPos(hit.blockPos) as? LoadedServerShip
+    }
+
+    /** (12-13) Whether [ship] leads a fleet: an armada parent with children aboard the server. */
+    fun leadsFleet(ship: LoadedServerShip): Boolean = ArmadaShipControl.get(ship)?.childShipIds?.isNotEmpty() == true
+
+    fun fleetParentLine(target: LoadedServerShip): String =
+        "'${ShipCrew.name(target)}' leads a fleet. To sail with her, tick Armada Child at your helm."
+
+    /** (12-13) A pick that sees through [vessel]'s own see-through blocks. */
+    private class SightContext(
+        from: Vec3,
+        to: Vec3,
+        entity: Entity,
+        private val level: ServerLevel,
+        private val vessel: Set<Long>
+    ) : ClipContext(from, to, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, entity) {
+        override fun getBlockShape(state: BlockState, getter: BlockGetter, pos: BlockPos): VoxelShape {
+            if (seeThrough(state) && level.getShipManagingPos(pos)?.id?.let { it in vessel } == true) {
+                return Shapes.empty()
+            }
+            return super.getBlockShape(state, getter, pos)
+        }
+    }
+
+    private val GLASS_BLOCKS: TagKey<Block> =
+        TagKey.create(Registries.BLOCK, Identifier.fromNamespaceAndPath("c", "glass_blocks"))
+    private val GLASS_PANES: TagKey<Block> =
+        TagKey.create(Registries.BLOCK, Identifier.fromNamespaceAndPath("c", "glass_panes"))
+
+    /**
+     * See-through for a pick: glass of every colour and tinted glass, ice, slime and honey (HalfTransparentBlock),
+     * panes and bars (IronBarsBlock), a nether portal, and anything a mod tags as glass (Connected Glass and the
+     * like).
+     */
+    private fun seeThrough(state: BlockState): Boolean {
+        val block = state.block
+        return block is HalfTransparentBlock || block is IronBarsBlock || block is NetherPortalBlock ||
+            state.`is`(GLASS_BLOCKS) || state.`is`(GLASS_PANES)
     }
 
     /**
