@@ -748,7 +748,16 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
 
     // (N03) True while a controller's D-pad up or down sways her (swayKeys, and the pad bit of the helm keys): the
     // vertical a pad sends is then a sway, as Space and V were before N03, until the controller pass. Physics thread.
-    @JsonIgnore private var padSway = false
+    @JsonIgnore @Volatile private var padSway = false
+
+    /**
+     * (12-13) The held sway, wherever it came from: a controller's D-pad sway rides [vertHold], as the cruise
+     * cancel reads it.
+     */
+    val swayHeld: Double get() = if (padSway) vertHold else swayHold
+
+    /** (12-13) Space/V held, and not a controller's D-pad sway borrowing the vertical hold. */
+    val climbHeld: Boolean get() = vertHold != 0.0 && !padSway
 
     // The sway set's intent direction and its hold-the-opposite-key-to-cancel tracker, like the other sets'.
     @JsonIgnore private var swayIntentSign = 0
