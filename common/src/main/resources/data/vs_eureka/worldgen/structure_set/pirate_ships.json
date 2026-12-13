@@ -9,6 +9,10 @@
     {
       "structure": "vs_eureka:pirate_ship",
       "weight": 1
+    },
+    {
+      "structure": "vs_eureka:pirate_ship_deep",
+      "weight": 1
     }
   ]
 }
