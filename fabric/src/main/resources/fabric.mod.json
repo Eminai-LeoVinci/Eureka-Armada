@@ -17,9 +17,9 @@
     "Eminai-LeoVinci"
   ],
   "contact": {
-    "homepage": "https://github.com/Eminai-LeoVinci/Eureka-Ships",
-    "sources": "https://github.com/Eminai-LeoVinci/Eureka-Ships",
-    "issues": "https://github.com/Eminai-LeoVinci/Eureka-Ships/issues"
+    "homepage": "https://github.com/Eminai-LeoVinci/Eureka-Armada",
+    "sources": "https://github.com/Eminai-LeoVinci/Eureka-Armada",
+    "issues": "https://github.com/Eminai-LeoVinci/Eureka-Armada/issues"
   },
   "license": "GPL-3.0-only",
   "icon": "icon.png",
@@ -43,7 +43,7 @@
     "vs_eureka.mixins.json"
   ],
   "depends": {
-    "minecraft": ">=1.20.1",
+    "minecraft": "1.20.1",
     "valkyrienskies": "^${vs2_version}",
     "fabricloader": ">=0.14.21",
     "forgeconfigapiport": ">=8.0.0"
