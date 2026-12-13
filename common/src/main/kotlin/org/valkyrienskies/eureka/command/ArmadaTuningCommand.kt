@@ -45,7 +45,45 @@ object ArmadaTuningCommand {
                 .then(cannons())
                 .then(cannonballs())
                 .then(waves())
+                .then(shipwright())
         )
+    }
+
+    /**
+     * (12-13) /armada shipwright bench menu|blueprint [on|off] and /armada shipwright villager [on|off]: whether a
+     * Shipwright's Bench opens the plans by itself (menu), whether it takes blueprints and Hearts of the Sea by
+     * itself (blueprint), and whether a shipwright villager answers at all. Saved to the config.
+     */
+    private fun shipwright(): LiteralArgumentBuilder<CommandSourceStack> {
+        val cfg = EurekaConfig.SERVER
+        fun onOff(v: Boolean) = if (v) "on" else "off"
+        return literal("shipwright")
+            .requires { gate(it) }
+            .then(
+                literal("bench")
+                    .executes {
+                        show(it, "shipwright bench menu", onOff(cfg.shipwrightBenchAccess))
+                        show(it, "shipwright bench blueprint", onOff(cfg.shipwrightBenchOffering))
+                    }
+                    .then(
+                        literal("menu")
+                            .executes { show(it, "shipwright bench menu", onOff(cfg.shipwrightBenchAccess)) }
+                            .then(literal("on").executes { store(it, "shipwright bench menu", { cfg.shipwrightBenchAccess = true }, "on") })
+                            .then(literal("off").executes { store(it, "shipwright bench menu", { cfg.shipwrightBenchAccess = false }, "off") })
+                    )
+                    .then(
+                        literal("blueprint")
+                            .executes { show(it, "shipwright bench blueprint", onOff(cfg.shipwrightBenchOffering)) }
+                            .then(literal("on").executes { store(it, "shipwright bench blueprint", { cfg.shipwrightBenchOffering = true }, "on") })
+                            .then(literal("off").executes { store(it, "shipwright bench blueprint", { cfg.shipwrightBenchOffering = false }, "off") })
+                    )
+            )
+            .then(
+                literal("villager")
+                    .executes { show(it, "shipwright villager", onOff(cfg.shipwrightVillagerAccess)) }
+                    .then(literal("on").executes { store(it, "shipwright villager", { cfg.shipwrightVillagerAccess = true }, "on") })
+                    .then(literal("off").executes { store(it, "shipwright villager", { cfg.shipwrightVillagerAccess = false }, "off") })
+            )
     }
 
     /** The one line that differs between the 1.21.11 and 1.21.1 trees. */

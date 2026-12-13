@@ -2298,11 +2298,19 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Whether right-clicking a Shipwright's Bench empty-handed opens the shipwright's " +
-                "book directly, no villager needed. The bench uses its own range " +
-                "(shipwrightBenchBlockRange), so a bench on the pier and the villager wandering behind it " +
-                "each see their own yard. Default true."
+                "book directly, no villager needed: the plans, to change them, build or bottle. Building at " +
+                "the bench charges no yard fee. The bench uses its own range (shipwrightBenchBlockRange), so " +
+                "a bench on the pier and the villager wandering behind it each see their own yard. Blueprints " +
+                "and Hearts of the Sea held out to the bench are shipwrightBenchOffering. Default true."
         )
         var shipwrightBenchAccess = true
+
+        @JsonSchema(
+            description = "Whether a Shipwright's Bench takes what a shipwright would, no villager needed: a " +
+                "blueprint held out to it files its plans, and a Heart of the Sea buys a shelf slot. Separate " +
+                "from shipwrightBenchAccess (the book), so either can be offered on its own. Default true."
+        )
+        var shipwrightBenchOffering = true
 
         @JsonSchema(
             description = "How far from a Shipwright's Bench, in blocks, the BENCH itself can see and work " +
