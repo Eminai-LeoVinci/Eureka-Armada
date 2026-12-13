@@ -309,7 +309,9 @@ object ShipwrightMenu {
                 },
                 altered = !plans.alteration.isEmpty,
                 // Quoted off the same count printed beside it on the card, so the two can never disagree.
-                fee = YardFee.quoteBuild(info.blocks).map { Material(it.item, it.count, 0) },
+                // (12-13) None at the bench: a build given there charges no yard fee (Shipwright.pay).
+                fee = if (villager == ShipwrightTalk.BENCH_WIRE_ID) emptyList()
+                else YardFee.quoteBuild(info.blocks).map { Material(it.item, it.count, 0) },
                 feePaid = plans.feePaid
             )
         }
