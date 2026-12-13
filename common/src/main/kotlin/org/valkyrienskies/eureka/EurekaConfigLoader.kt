@@ -277,7 +277,19 @@ object EurekaConfigLoader {
             // 12-08 (D07, B5): the climb and descent are now delivered in full, where the old controller halved them,
             // so the airship's descent rate goes from 15 to 7.5 to keep her descent at the 7.5 m/s it was. Only the
             // airship preset changed (boat, submarine and server keep 10, 6 and 10).
-            DefaultsChange(6, airship(EurekaConfig.ShipHandling::baseImpulseDescendRate, old = 15.0))
+            DefaultsChange(6, airship(EurekaConfig.ShipHandling::baseImpulseDescendRate, old = 15.0)),
+            // 12-13: every held-input release goes from 3 s to 4 s (the cruise cancels here, the follow takeover is
+            // new at 4 s), and a follow may drift 200 blocks from her station before it breaks, not 160. Separate
+            // entries, so a file with one of them edited still moves the others.
+            DefaultsChange(9, server(EurekaConfig.Server::turnCancelHold, old = 3.0)),
+            DefaultsChange(9, server(EurekaConfig.Server::horizontalCancelHold, old = 3.0)),
+            DefaultsChange(9, server(EurekaConfig.Server::verticalCancelHold, old = 3.0)),
+            DefaultsChange(9, server(EurekaConfig.Server::followBreakRange, old = 160.0)),
+            // 12-13, later: the follow ranges cut back to 180 sideways, 100 below and 160 above the leader. Files that took
+            // the first numbers (200, 120, 280) from a test build move too.
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakRange, old = 200.0)),
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakDepth, old = 120.0)),
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakHeight, old = 280.0))
         )
     }
 
