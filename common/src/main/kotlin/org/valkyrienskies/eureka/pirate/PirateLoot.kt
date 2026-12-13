@@ -121,17 +121,19 @@ object PirateLoot {
         val pool = rules.tables.filterValues { it }.keys
             .mapNotNull { cfg.tables[it] }
             .flatten()
+        // Commissions (a pre-drafted ship, the blueprint entry's special roll) only ever turn up in a double chest.
+        val commissions = kind == COMMISSION_CONTAINER
+        val stacks = ArrayList<ItemStack>()
         if (pool.isNotEmpty() && rules.rollsMax > 0) {
             val rolls = level.random.nextIntBetweenInclusive(
                 rules.rollsMin.coerceAtLeast(0),
                 rules.rollsMax.coerceAtLeast(rules.rollsMin.coerceAtLeast(0))
             )
-            val stacks = ArrayList<ItemStack>()
             repeat(rolls) {
-                draw(level, pool)?.let { entry -> stacks.addAll(realize(level, entry, depth = 0)) }
+                draw(level, pool)?.let { entry -> stacks.addAll(realize(level, entry, 0, commissions)) }
             }
-            scatter(level, parts, stacks)
         }
+        if (stacks.isNotEmpty()) scatter(level, parts, stacks)
         for (part in parts) part.setChanged()
     }
 
@@ -148,12 +150,17 @@ object PirateLoot {
         return pool.lastOrNull()
     }
 
-    private fun realize(level: ServerLevel, entry: LootEntry, depth: Int): List<ItemStack> = when (entry.type) {
+    private fun realize(
+        level: ServerLevel,
+        entry: LootEntry,
+        depth: Int,
+        commissions: Boolean
+    ): List<ItemStack> = when (entry.type) {
         "table" -> {
             // Bounded: a table naming itself must cost a wasted roll, not the server.
             val inner = entry.table?.let { EurekaLootConfig.LOOT.tables[it] }
             if (inner == null || depth >= MAX_TABLE_DEPTH) emptyList()
-            else draw(level, inner)?.let { realize(level, it, depth + 1) } ?: emptyList()
+            else draw(level, inner)?.let { realize(level, it, depth + 1, commissions) } ?: emptyList()
         }
         "pool" -> {
             val ids = entry.items.orEmpty()
@@ -161,7 +168,7 @@ object PirateLoot {
             else stacksOf(level, ids[level.random.nextInt(ids.size)], entry)
         }
         "cannonball" -> cannonballs(level, entry)
-        "blueprint" -> blueprints(level, entry)
+        "blueprint" -> blueprints(level, entry, commissions)
         else -> entry.item?.let { stacksOf(level, it, entry) } ?: emptyList()
     }
 
@@ -207,10 +214,16 @@ object PirateLoot {
         return stacks
     }
 
-    private fun blueprints(level: ServerLevel, entry: LootEntry): List<ItemStack> {
-        if (level.random.nextDouble() < entry.specialChance) {
-            specialBlueprint(level)?.let { return listOf(it) }
-            // The special could not be drafted (no pool, template missing): fall through to blanks
+    /**
+     * Blank drafting pages, or -- [LootEntry.specialChance] of the time, and only in a double chest ([commissions]) --
+     * ONE commission: a ship pre-drafted from commissionTemplatePool. Outside a double chest the special roll is not
+     * made at all, so a single chest or barrel always gets blank pages.
+     */
+    private fun blueprints(level: ServerLevel, entry: LootEntry, commissions: Boolean): List<ItemStack> {
+        if (commissions && level.random.nextDouble() < entry.specialChance) {
+            val cfg = EurekaLootConfig.LOOT
+            draftedBlueprint(level, cfg.commissionTemplatePool, cfg.specialBlueprintName)?.let { return listOf(it) }
+            // The commission could not be drafted (no pool, template missing): fall through to blanks
             // rather than voiding a won roll.
         }
         val blank = ItemStack(EurekaItems.BLUEPRINT.get())
@@ -219,21 +232,20 @@ object PirateLoot {
     }
 
     /**
-     * The 2%: ONE pre-drafted page naming a CIVILIANIZED copy of a hull from the blueprint pool --
-     * crew stripped, wheel back to NORMAL, papers gone (ShipTemplate.civilianize), so the shipwright
-     * builds a ship, not an incident. Null when the pool is empty or the template will not copy, and
-     * the caller falls back to blank pages rather than voiding a won roll.
+     * ONE pre-drafted page naming a CIVILIANIZED copy of a hull from [templates] -- crew stripped, wheel
+     * back to NORMAL, papers gone (ShipTemplate.civilianize), so the shipwright builds a ship, not an
+     * incident. Used by the commission roll (commissionTemplatePool). Null when the list is empty or no template in
+     * it will copy, and the roll then falls back to blank pages.
      */
-    private fun specialBlueprint(level: ServerLevel): ItemStack? {
-        val cfg = EurekaLootConfig.LOOT
-        val source = WeightedNames.pick(cfg.blueprintTemplatePool, level.random) {
+    private fun draftedBlueprint(level: ServerLevel, templates: List<String>, name: String): ItemStack? {
+        val source = WeightedNames.pick(templates, level.random) {
             ShipTemplate.find(level, it) != null
         } ?: return null
         val civil = ShipTemplate.civilianize(level, source) ?: return null
-        val page = Blueprint.draftFromTemplate(level, civil, cfg.specialBlueprintName) ?: return null
+        val page = Blueprint.draftFromTemplate(level, civil, name) ?: return null
         page.set(
             DataComponents.CUSTOM_NAME,
-            Component.literal(cfg.specialBlueprintName)
+            Component.literal(name)
                 .withStyle { it.withColor(ChatFormatting.GOLD).withItalic(false) }
         )
         return page
@@ -310,4 +322,6 @@ object PirateLoot {
     }
 
     private const val MAX_TABLE_DEPTH = 4
+    /** The only container a commission can turn up in. */
+    private const val COMMISSION_CONTAINER = "double_chest"
 }
