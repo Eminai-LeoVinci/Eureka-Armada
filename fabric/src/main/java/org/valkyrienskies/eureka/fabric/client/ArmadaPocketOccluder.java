@@ -20,6 +20,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
@@ -1177,7 +1178,7 @@ public final class ArmadaPocketOccluder {
             return; // the rest next frame; the mesh in use stays up meanwhile
         }
         mesh.scan = null;
-        finish(ship, mesh, s, now);
+        finish(level, ship, mesh, s, now);
     }
 
     /**
@@ -1196,7 +1197,8 @@ public final class ArmadaPocketOccluder {
      * A finished read becomes the boundary mesh and its shell -- or nothing, for a ship without a pocket, and
      * nothing new for a ship whose pocket is the one her meshes were built from.
      */
-    private static void finish(final LoadedShip ship, final ShipMesh mesh, final Scan s, final long now) {
+    private static void finish(final ClientLevel level, final LoadedShip ship, final ShipMesh mesh, final Scan s,
+        final long now) {
         if (s.voxels.isEmpty()) {
             mesh.close();
             mesh.nextScanMs = now + emptyRetryMs(mesh, now, s.dryAirSeen);
@@ -1231,6 +1233,7 @@ public final class ArmadaPocketOccluder {
         try {
             final LongOpenHashSet grown = grow(s.voxels);
             if (grown != null) {
+                trimOpenCells(level, s.voxels, grown);
                 shell = boundaryMesh(grown, s.minX, s.minY, s.minZ, MAX_SHELL_FACES);
             }
         } catch (final RuntimeException | Error e) {
@@ -1303,6 +1306,46 @@ public final class ArmadaPocketOccluder {
      * the two neighbours along it to everything the passes before it left. Null when that comes to more than
      * {@link #MAX_SHELL_CELLS}.
      */
+private static final Direction[] SIDES = Direction.values();
+
+    /**
+     * Takes out of a grown shell every cell beside the pocket that is open to the outside: plain air with plain air
+     * beside it, or a block that leaves a face open toward plain air -- a bottom slab in a rail, a pane in a wall, a
+     * top slab under the hull. The shell is there so that the sea standing in the empty part of a wall INSIDE the
+     * hull (a slab deck, stairs, a chest) is still taken away. The empty part of a cell that opens onto the outside is
+     * the sea's own, and taking the sea out there cut a hole through it to whatever lay beyond: a rail slab at the
+     * waterline showed the hull of the next ship under the water through its empty top half. A block whose face
+     * toward the outside is whole (a full block, a bottom slab's underside) keeps its cell.
+     */
+    private static void trimOpenCells(final ClientLevel level, final LongOpenHashSet pocket,
+        final LongOpenHashSet shell) {
+        final BlockPos.MutableBlockPos cell = new BlockPos.MutableBlockPos();
+        final BlockPos.MutableBlockPos side = new BlockPos.MutableBlockPos();
+        final var it = shell.iterator();
+        while (it.hasNext()) {
+            final long packed = it.nextLong();
+            if (pocket.contains(packed)) {
+                continue;
+            }
+            cell.set(packed);
+            final BlockState state = level.getBlockState(cell);
+            for (final Direction d : SIDES) {
+                side.setWithOffset(cell, d);
+                if (pocket.contains(side.asLong())) {
+                    continue;
+                }
+                final BlockState beside = level.getBlockState(side);
+                if (!beside.isAir() || SubAir.isDry(beside)) {
+                    continue; // a block, or dry air: not the outside
+                }
+                if (state.isAir() || !state.isFaceSturdy(level, cell, d)) {
+                    it.remove();
+                    break;
+                }
+            }
+        }
+    }
+
     private static LongOpenHashSet grow(final LongOpenHashSet voxels) {
         LongOpenHashSet cells = voxels;
         for (int axis = 0; axis < 3; axis++) {
