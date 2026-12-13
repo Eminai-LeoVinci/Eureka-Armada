@@ -56,9 +56,8 @@ object ShipAlterations {
         if (alteration.isEmpty) return true
         val template = ShipTemplate.find(level, templateName) ?: return false
 
-        for (palette in template.palettes) {
-            val blocks = palette.blocks()
-
+        // (12-13) On a copy of each palette, swapped in afterwards: see ShipTemplate.editBlocks.
+        ShipTemplate.editBlocks(template) { blocks ->
             // Pass one: strike out what the captain left off the plans.
             val aired = HashSet<BlockPos>()
             for (i in blocks.indices) {
@@ -68,7 +67,7 @@ object ShipAlterations {
                 aired.add(info.pos)
                 blocks[i] = StructureTemplate.StructureBlockInfo(info.pos, AIR, null)
             }
-            if (aired.isEmpty()) continue
+            if (aired.isEmpty()) return@editBlocks
 
             // Pass two: the halves that were never charged for, and so were never recognised above. A door
             // whose foot has gone has no business keeping its head.
@@ -124,8 +123,7 @@ object ShipAlterations {
             queues[key] = ArrayDeque(runs.map { ShipwrightLedger.Plans.ItemRun(it.item, it.count) })
         }
 
-        for (palette in template.palettes) {
-            val blocks = palette.blocks()
+        ShipTemplate.editBlocks(template) { blocks ->
             // Keel-up, so an ANY row is laid in the order its materials arrived rather than in whatever
             // order the palette happens to hold. A template has no ship to ask which way is forward, and
             // its own axes ARE the shipyard's, so the comparator runs on the local positions directly.
