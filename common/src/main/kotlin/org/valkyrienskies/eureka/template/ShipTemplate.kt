@@ -489,15 +489,36 @@ object ShipTemplate {
      * a fixed, duplicated pile under the roll. Engines keep their coal: fuel is design, cargo is loot.
      */
     private fun stripContainers(template: StructureTemplate) {
-        for (palette in template.palettes) {
-            for (info in palette.blocks()) {
+        editBlocks(template) { blocks ->
+            for (i in blocks.indices) {
+                val info = blocks[i]
                 val block = info.state.block
                 if (block !is net.minecraft.world.level.block.ChestBlock &&
                     block !is net.minecraft.world.level.block.BarrelBlock
                 ) {
                     continue
                 }
-                info.nbt?.remove("Items")
+                val emptied = info.nbt?.copy() ?: continue
+                emptied.remove("Items")
+                blocks[i] = StructureTemplate.StructureBlockInfo(info.pos, info.state, emptied)
+            }
+        }
+    }
+
+    /**
+     * (12-13) Edit each palette's blocks on a plain COPY, then swap in a new palette made from it, and only where
+     * something changed. Never set into palette.blocks() or change a block's NBT in place: Structure Layout
+     * Optimizer gives every palette, from its constructor on, a compressed list that refuses writes and shares one
+     * NBT between equal blocks. Setting into it crashed the server the first time a pirate chest drafted a
+     * commission. A palette made here is compressed the same way, which is fine, as it is never written to again.
+     */
+    fun editBlocks(template: StructureTemplate, edit: (MutableList<StructureTemplate.StructureBlockInfo>) -> Unit) {
+        for (p in template.palettes.indices) {
+            val original = template.palettes[p].blocks()
+            val copy = ArrayList(original)
+            edit(copy)
+            if (copy.indices.any { copy[it] !== original[it] }) {
+                template.palettes[p] = StructureTemplate.Palette(copy)
             }
         }
     }
@@ -522,11 +543,10 @@ object ShipTemplate {
      */
     fun emptyContents(level: ServerLevel, name: String): Boolean {
         val template = find(level, name) ?: return false
-        for (palette in template.palettes) {
-            val blocks = palette.blocks()
+        editBlocks(template) { blocks ->
             for (i in blocks.indices) {
                 val info = blocks[i]
-                val tag = info.nbt ?: continue
+                val tag = info.nbt?.copy() ?: continue
                 if (info.state.block is ShipHelmBlock) {
                     tag.remove(CREW_ROSTER_KEY)
                     tag.remove(CREW_BINDINGS_KEY)
@@ -780,25 +800,27 @@ object ShipTemplate {
             monster || tagged
         }
 
-        for (palette in template.palettes) {
-            val blocks = palette.blocks()
+        editBlocks(template) { blocks ->
             for (i in blocks.indices) {
-                val info = blocks[i]
+                var info = blocks[i]
                 if (info.state.hasProperty(EurekaProperties.MARK) &&
                     info.state.getValue(EurekaProperties.MARK) != HelmMark.NORMAL
                 ) {
-                    blocks[i] = StructureTemplate.StructureBlockInfo(
+                    info = StructureTemplate.StructureBlockInfo(
                         info.pos, info.state.setValue(EurekaProperties.MARK, HelmMark.NORMAL), info.nbt
                     )
                 }
                 if (info.state.block is ShipHelmBlock) {
-                    info.nbt?.let {
-                        it.remove(PIRATE_TEMPLATE_KEY)
-                        it.remove(PIRATE_CREW_KEY)
-                        it.remove(PIRATE_CREW_UUIDS_KEY)
-                        it.remove(PIRATE_BERTH_KEY)
+                    val papers = info.nbt?.copy()
+                    if (papers != null) {
+                        papers.remove(PIRATE_TEMPLATE_KEY)
+                        papers.remove(PIRATE_CREW_KEY)
+                        papers.remove(PIRATE_CREW_UUIDS_KEY)
+                        papers.remove(PIRATE_BERTH_KEY)
+                        info = StructureTemplate.StructureBlockInfo(info.pos, info.state, papers)
                     }
                 }
+                blocks[i] = info
             }
         }
         stripContainers(template)
