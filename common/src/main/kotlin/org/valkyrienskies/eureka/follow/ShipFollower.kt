@@ -40,13 +40,14 @@ import kotlin.math.tan
  * guidance is the ordinary pursuit steering aimed at a point a little way round the circle, so the radial error
  * corrects itself through the same wheel everything else uses.
  *
- * ## Manual driving never ends the pursuit
+ * ## Manual driving
  * The physics already yields every axis to a live input, so a pilot can grab the wheel mid-follow, joyride, and
  * let go -- and the station simply re-acquires. The one thing that had to be built for that is the adrift clock:
  * left running it would call "lost contact" on a pilot who flew off for the fun of it, so manual input holds
  * [secondsAdrift] at zero, and releasing re-arms [bestError] from wherever the joyride ended so the trip home
- * counts as making ground rather than as being outrun. A leader that genuinely escapes still breaks the follow;
- * the pilot cannot, except by the same Sneak+F that started it.
+ * counts as making ground rather than as being outrun. A leader that genuinely escapes still breaks the follow.
+ * (12-13) Holding turn, throttle, sway or halt for followManualBreakHold (4 s) takes her off the follow
+ * ([pilotTookOver]); Space/V never do, and a submarine or an airship moves the height she keeps with them.
  *
  * ## Three loops, deliberately separate
  * Heading, throttle and elevation are computed independently and handed over together. They are not independent
@@ -213,6 +214,29 @@ class ShipFollower(
     /** Whether a manual input was held last tick, for re-arming [bestError] on release. */
     private var wasManual = false
 
+    /** (12-13) A pilot held turn, throttle, sway or halt for followManualBreakHold: [ShipFollows] lets her go. */
+    var pilotTookOver = false
+        private set
+
+    /** (12-13) How this follower picks her height (see [heightRuleFor]), and the gap or height it keeps. */
+    private var heightRule = HeightRule.LEADER
+    private var heightHold = Double.NaN
+
+    /** (12-13) The smallest distance she has been outside the height band, and whether she has ever been inside it. */
+    private var bandBest = Double.MAX_VALUE
+    private var everInBand = false
+
+    /** (12-13) Seconds outside the height band about the leader (followBreakDepth / followBreakHeight). */
+    private var secondsOutOfBand = 0.0
+
+    /** (12-13) Whether she was above the leader the last time the band was checked, for the break-off message. */
+    var lostAbove = false
+        private set
+
+    /** (12-13) Outside the height band for followBreakGrace: [ShipFollows] breaks off. */
+    val heightLost: Boolean
+        get() = secondsOutOfBand > 0.0 && secondsOutOfBand >= EurekaConfig.SERVER.followBreakGrace
+
     private val station = Vector3d()
     private val heading = Vector3d()
     private val ownBeam = Vector3d()
@@ -343,6 +367,43 @@ class ShipFollower(
         // the leader's own level is the whole spectacle.
         val keelLift = if (cfg.followMatchKeel) FollowGeometry.keelLiftFor(leader, ship) else 0.0
 
+        // (12-13) Her height. A boat keeps the leader's level, keel-matched, as she always has. A submarine or an
+        // airship following her own kind keeps a gap to the leader's level, none at first, so she starts at the
+        // leader's depth or altitude and then climbs and dives with her. One following another kind holds her own
+        // height. Space/V move either freely while held (live input already overrides this command), and the new
+        // gap or height is kept on release.
+        val rule = heightRuleFor(control, leader.getAttachment(EurekaShipControl::class.java))
+        if (rule != heightRule) {
+            heightRule = rule
+            heightHold = Double.NaN
+        }
+        val leaderLevel = leaderFrame.centre.y + keelLift
+        val pilotClimbing = control.climbHeld
+        when (rule) {
+            HeightRule.KIN -> {
+                if (heightHold.isNaN()) heightHold = 0.0
+                if (pilotClimbing) {
+                    heightHold = centre.y - leaderLevel
+                    // A mutual pair each aim at the other: their gaps must stay opposite, or one ship's gap chases
+                    // the other's and both drift up or down for ever. The partner takes the same gap the other way.
+                    if (mutual) formation.firstOrNull { it.shipId == leaderId }?.takePartnerGap(-heightHold)
+                }
+            }
+            HeightRule.OWN -> if (heightHold.isNaN() || pilotClimbing) heightHold = centre.y
+            HeightRule.LEADER -> Unit
+        }
+        val rawTargetY = when (rule) {
+            HeightRule.LEADER -> leaderLevel
+            HeightRule.KIN -> leaderLevel + heightHold
+            HeightRule.OWN -> heightHold
+        }
+        // A kept gap or height is held inside the band about the leader, so one set outside it (or a follow bound
+        // from outside it) brings her back in instead of ending the follow. The leader's own level is never moved.
+        val targetY = if (rule == HeightRule.LEADER) rawTargetY else rawTargetY.coerceIn(
+            leaderFrame.centre.y - cfg.followBreakDepth + BAND_MARGIN,
+            leaderFrame.centre.y + cfg.followBreakHeight - BAND_MARGIN
+        )
+
         val turnOmega: Double
         val desiredSpeed: Double
 
@@ -407,6 +468,8 @@ class ShipFollower(
             if (leg != detour) bestError = Double.MAX_VALUE
             detour = leg
             val goal = if (leg == Detour.NONE) station else waypoint
+            // (12-13) A submarine or an airship is stationed at the height she keeps, not the leader's.
+            if (heightRule != HeightRule.LEADER) goal.y = targetY
 
             stationError = goal.distance(centre)
 
@@ -528,6 +591,11 @@ class ShipFollower(
         // moment it is released the ratchet re-arms from HERE -- so the way home after a joyride counts as
         // making ground under the followBreakSlack rule, exactly like the opening leg of a long-range order.
         // (N03)(halt) The arrows' sway and a held halt count too: halting at the helm is never "losing contact".
+        // (12-13) Holding turn, throttle, sway or halt for followManualBreakHold takes her off the follow. Space/V
+        // never do: a submarine or an airship climbs and dives freely while she follows.
+        val steering =
+            max(max(abs(control.turnHold), abs(control.fwdHold)), max(abs(control.swayHeld), control.haltHold))
+        if (cfg.followManualBreakHold > 0.0 && steering >= cfg.followManualBreakHold) pilotTookOver = true
         val manual = abs(control.turnHold) > 0.0 || abs(control.fwdHold) > 0.0 || abs(control.vertHold) > 0.0 ||
             abs(control.swayHold) > 0.0 || control.haltHold > 0.0
         if (manual) {
@@ -569,8 +637,10 @@ class ShipFollower(
         // covers a lake on a mountain and a flooded quarry. Gated on keelInWater, which is a real block
         // sample at the keel -- VS2's own liquidOverlap measures against the dimension's flat sea-level
         // plane and reads zero for every body of water that is not at it.
-        var climbError = (leaderFrame.centre.y + keelLift) - centre.y
-        if (climbError < 0.0 && control.keelInWater && control.activeProfile != ControlProfile.SUBMARINE) {
+        var climbError = targetY - centre.y
+        if (heightRule == HeightRule.LEADER && climbError < 0.0 && control.keelInWater &&
+            control.activeProfile != ControlProfile.SUBMARINE
+        ) {
             val surface = level.getHeight(Heightmap.Types.MOTION_BLOCKING, centre.x.toInt(), centre.z.toInt()).toDouble()
             // Centre height at which the keel sits exactly MAX_KEEL_SUBMERSION under the surface. Measured
             // about world UP so a heeled hull is judged on how it is actually lying, the same way
@@ -580,6 +650,19 @@ class ShipFollower(
         }
         val verticalMps = if (abs(climbError) < cfg.followVerticalDeadband) 0.0
         else cfg.followVerticalGain * climbError
+
+        // (12-13) Too far above or below the leader breaks off after the same grace as falling astern, held input
+        // or not: up to followBreakHeight above her and followBreakDepth below.
+        // Like the horizontal ratchet: a follow that has never been inside the band only counts while it is losing
+        // ground past the closest it has come (plus followBreakSlack), so one bound from outside it may close in.
+        // Once she has been inside, any time outside counts.
+        val above = centre.y - leaderFrame.centre.y
+        lostAbove = above > 0.0
+        val excess = max(above - cfg.followBreakHeight, -above - cfg.followBreakDepth)
+        if (excess <= 0.0) everInBand = true
+        if (excess < bandBest) bandBest = excess
+        val counting = excess > 0.0 && (everInBand || excess > bandBest + cfg.followBreakSlack)
+        secondsOutOfBand = if (counting) secondsOutOfBand + TICK_SECONDS else 0.0
         // endregion
 
         // The slew limiter -- see the class doc. Seeded from the hull's REAL forward speed so a pursuit begun
@@ -878,9 +961,35 @@ class ShipFollower(
     private fun signedYaw(hx: Double, hz: Double, dx: Double, dz: Double): Double =
         atan2(hz * dx - hx * dz, hx * dx + hz * dz)
 
+    /** (12-13) Which height a follower keeps; see the height block in [tick]. */
+    private enum class HeightRule { LEADER, KIN, OWN }
+
+    private enum class Kind { BOAT, SUBMARINE, AIRSHIP }
+
+    /** A submarine while she is under (1.20.1 has no dive-capable flag), an airship while she flies, else a boat. */
+    private fun kindOf(c: EurekaShipControl): Kind = when {
+        c.activeProfile == ControlProfile.SUBMARINE -> Kind.SUBMARINE
+        c.activeProfile == ControlProfile.AIRSHIP -> Kind.AIRSHIP
+        else -> Kind.BOAT
+    }
+
+    /** (12-13) A mutual partner set her gap: keep the opposite one, so the pair holds it instead of drifting. */
+    fun takePartnerGap(gap: Double) {
+        if (heightRule == HeightRule.KIN) heightHold = gap
+    }
+
+    private fun heightRuleFor(own: EurekaShipControl, leader: EurekaShipControl?): HeightRule {
+        val ownKind = kindOf(own)
+        if (ownKind == Kind.BOAT) return HeightRule.LEADER
+        return if (leader != null && kindOf(leader) == ownKind) HeightRule.KIN else HeightRule.OWN
+    }
+
     private companion object {
         /** Seconds per server tick. [ShipFollows.tick] runs once per world tick, at Minecraft's fixed 20 TPS. */
         const val TICK_SECONDS = 0.05
+
+        /** (12-13) How far inside the height band a kept gap or height is held, in blocks. */
+        const val BAND_MARGIN = 4.0
 
         /** Floor under the configured lookahead, so an aim vector always has a direction to point in. */
         const val MIN_LOOKAHEAD = 1.0
