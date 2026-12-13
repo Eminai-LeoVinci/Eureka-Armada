@@ -14,7 +14,7 @@ import org.valkyrienskies.eureka.fabric.mixin.MixinSinglePoolElementAccess
 import org.valkyrienskies.eureka.fabric.mixin.MixinStructurePlacementAccess
 import org.valkyrienskies.eureka.fabric.mixin.MixinStructureSetAccess
 import org.valkyrienskies.eureka.fabric.mixin.MixinTemplatePoolAccess
-import org.valkyrienskies.eureka.util.WeightedNames
+import org.valkyrienskies.eureka.pirate.PirateHullMix
 
 /**
  * Writes the pirate-ship worldgen config over the loaded datapack registries, once, as the server starts.
@@ -42,7 +42,11 @@ object PirateWorldgen {
     private val LOGGER = LoggerFactory.getLogger("vs_eureka")
 
     private const val STRUCTURE_SET = "vs_eureka:pirate_ships"
-    private const val TEMPLATE_POOL = "vs_eureka:pirate/ships"
+    /** The shallow pool belongs to vs_eureka:pirate_ship, the deep one to vs_eureka:pirate_ship_deep. */
+    private val TEMPLATE_POOLS = linkedMapOf(
+        PirateHullMix.Water.SHALLOW to "vs_eureka:pirate/ships",
+        PirateHullMix.Water.DEEP to "vs_eureka:pirate/ships_deep"
+    )
 
     /** Vanilla's own ceiling on a pool weight -- its JSON codec is intRange(1, 150). */
     private const val MAX_WEIGHT = 150
@@ -133,72 +137,75 @@ object PirateWorldgen {
         LOGGER.info("Pirate ship rarity set from config: spacing {}, separation {} (chunks).", spacing, separation)
     }
 
-    /**
-     * Which hulls raiders are drawn from, and in what proportion -- the same pirateHulls list the regen
-     * command already obeys, so the two can no longer drift apart.
-     *
-     * Re-weights the elements the pool ALREADY holds rather than building new ones: a hull has to exist as
-     * a .nbt and be listed in the pool JSON before it can generate at all, and constructing pool elements
-     * by hand differs enough between versions to be worth avoiding. A hull the config does not mention
-     * keeps the weight the datapack gave it, so a partial list is not a silent deletion, and weight 0
-     * excludes a hull outright.
-     *
-     * Refuses to empty the pool: a pool with nothing in it is not a quiet no-op, it is a crash the next
-     * time the jigsaw draws from it.
-     */
+    /** Both pools: their hulls are recorded for regeneration, then re-weighted. */
     private fun applyHullMix(server: MinecraftServer) {
-        val pool = lookup(server, Registries.TEMPLATE_POOL, TEMPLATE_POOL) ?: run {
-            LOGGER.warn("Template pool {} is missing; pirateHulls weights ignored.", TEMPLATE_POOL)
-            return
+        val hulls = LinkedHashMap<PirateHullMix.Water, List<String>>()
+        for ((water, id) in TEMPLATE_POOLS) {
+            applyPoolMix(server, water, id)?.let { hulls[water] = it }
+        }
+        PirateHullMix.poolHulls = hulls
+    }
+
+    /**
+     * One pool's hulls, weighted by size class, place in the class and water (PirateHullMix), so the worldgen
+     * and the regeneration draw the same way. Returns the hull names the pool holds.
+     *
+     * Re-weights the elements the pool ALREADY holds rather than building new ones: a hull has to exist as a
+     * .nbt and be listed in the pool JSON before it can generate at all, and constructing pool elements by hand
+     * differs enough between versions to be worth avoiding. A piece that is not a named template keeps the
+     * weight the datapack gave it.
+     *
+     * Weights are scaled so the biggest is 100 and rounded. A hull with any share keeps at least 1, so a
+     * special hull at 1% is not rounded away. Refuses to empty the pool: a pool with nothing in it is not a
+     * quiet no-op, it is a crash the next time the jigsaw draws from it.
+     */
+    private fun applyPoolMix(server: MinecraftServer, water: PirateHullMix.Water, id: String): List<String>? {
+        val pool = lookup(server, Registries.TEMPLATE_POOL, id) ?: run {
+            LOGGER.warn("Template pool {} is missing; its pirate hull mix is not set.", id)
+            return null
         }
         val access = pool as MixinTemplatePoolAccess
         val templates = access.vs_eureka_getTemplates()
-        if (templates.isEmpty()) return
+        if (templates.isEmpty()) return null
 
         // The expanded list, folded back into element -> weight in first-seen order.
         val datapack = LinkedHashMap<StructurePoolElement, Int>()
         for (element in templates) datapack[element] = (datapack[element] ?: 0) + 1
 
-        val configured = EurekaConfig.SERVER.pirateHulls
-            .map { WeightedNames.parse(it) }
-            .associate { (name, weight) -> bare(name) to weight }
+        val names = datapack.keys.mapNotNull { nameOf(it) }
+        val shares = PirateHullMix.weights(names, water)
+        val top = shares.values.maxOrNull() ?: 0.0
+        if (top <= 0.0) {
+            LOGGER.warn("No hull in {} has a share in {} water; the datapack weights stand.", id, water)
+            return names
+        }
 
         val wanted = LinkedHashMap<StructurePoolElement, Int>()
-        var matched = 0
         for ((element, datapackWeight) in datapack) {
-            val name = nameOf(element)
-            val weight = if (name != null && configured.containsKey(name)) {
-                matched++
-                configured.getValue(name).toInt()
-            } else {
-                datapackWeight
+            val share = nameOf(element)?.let { shares[it] }
+            wanted[element] = when {
+                share == null -> datapackWeight
+                share <= 0.0 -> 0
+                else -> Math.round(share * 100.0 / top).toInt().coerceIn(1, MAX_WEIGHT)
             }
-            wanted[element] = weight.coerceIn(0, MAX_WEIGHT)
-        }
-
-        if (matched == 0) {
-            LOGGER.warn(
-                "No pirateHulls entry names a hull in {}; the datapack weights stand. " +
-                    "Names must match the pool's template ids, e.g. pirate/pilpirsmall1.",
-                TEMPLATE_POOL
-            )
-            return
         }
         if (wanted.values.all { it == 0 }) {
-            LOGGER.warn("pirateHulls would leave no hull able to generate; the datapack weights stand.")
-            return
+            LOGGER.warn("The pirate hull mix would leave {} empty; the datapack weights stand.", id)
+            return names
         }
-        if (wanted == datapack) return
-
-        templates.clear()
-        for ((element, weight) in wanted) repeat(weight) { templates.add(element) }
-        // The largest-piece cache was measured against the old list.
-        access.vs_eureka_setMaxSize(Int.MIN_VALUE)
+        if (wanted != datapack) {
+            templates.clear()
+            for ((element, weight) in wanted) repeat(weight) { templates.add(element) }
+            // The largest-piece cache was measured against the old list.
+            access.vs_eureka_setMaxSize(Int.MIN_VALUE)
+        }
 
         LOGGER.info(
-            "Pirate hull mix set from config: {}.",
+            "Pirate hull mix for {} water ({}): {}.",
+            water.name.lowercase(), id,
             wanted.entries.joinToString { (element, weight) -> (nameOf(element) ?: "?") + " x" + weight }
         )
+        return names
     }
 
     /** The element's template id, namespace stripped, or null for a piece not loaded from a file. */
