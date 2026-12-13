@@ -362,7 +362,7 @@
   "key.vs_eureka.helm_sway_right": "Sway to starboard (at a helm)",
   "hud.vs_eureka.halting": "Halting",
   "hud.vs_eureka.halted": "Halted",
-  "key.categories.vs_eureka.paths": "Eureka Ship Paths",
+  "key.category.vs_eureka.paths": "Eureka Ship Paths",
   "key.vs_eureka.path_record": "Routes wheel. With CTRL: record or cancel. (Sneak)",
   "key.vs_eureka.path_show": "Show saved routes. (Sneak)",
   "key.vs_eureka.path_follow": "Follow the ship you're looking at. (Sneak)",

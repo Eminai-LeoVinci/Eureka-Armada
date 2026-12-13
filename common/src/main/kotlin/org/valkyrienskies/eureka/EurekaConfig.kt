@@ -1226,8 +1226,7 @@ object EurekaConfig {
                 "lowers her gently, slower the deeper she goes, until her keel is this share of her freeboard under " +
                 "the water; letting go floats her back up. Never nearer her deck than waterSinkDeckGuard. Any hull " +
                 "afloat and not flying takes it: a boat, a hybrid with her flight off, a ship with Flight Off " +
-                "ticked; a submarine dives on V instead. Until V has keys of its own, V sways under a ship's Sway " +
-                "below speed, so she needs that much headway. 0 turns it off. Default 0.5."
+                "ticked; a submarine dives on V instead. 0 turns it off. Default 0.5."
         )
         var waterSinkDepthShare = 0.5
 
@@ -1469,8 +1468,8 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Path playback: how far from a route a ship may be, in blocks, and still start " +
-                "following it. Whatever offset it has at that moment is KEPT for the whole run -- the ship " +
-                "flies the same shape displaced -- so park close if you want it exactly on the line. Default 32.0."
+                "following it. Follow Route flies the line itself, and lets go of a ship that stays more than this " +
+                "far off it for a second. Default 32.0."
         )
         var pathEngageRange = 32.0
 
@@ -1526,9 +1525,8 @@ object EurekaConfig {
         var pathVerticalSlowdown = true
 
         @JsonSchema(
-            description = "Path playback: fraction per second of the start-of-run offset to bleed away, so a " +
-                "ship that engaged off to one side gradually converges onto the line. 0 = keep the offset for " +
-                "the whole run (the default, and what makes 'fly a parallel course' predictable)."
+            description = "Unused since 0.1.3: Follow Route always flies the route's own line, so there is no " +
+                "start-of-run offset left to bleed away. Kept so older files still load."
         )
         var pathOffsetDecay = 0.0
 
