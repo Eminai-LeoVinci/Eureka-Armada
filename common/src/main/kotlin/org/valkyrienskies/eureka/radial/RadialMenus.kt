@@ -132,12 +132,15 @@ object RadialMenus {
         val own = ShipCrew.standingOn(player)?.let { world.loadedShips.getById(it) }
         val target = own?.let { ShipFollows.sightedFrom(level, player, it) }
         val same = own != null && target != null && ArmadaGroup.sameVessel(level, own, target)
-        val sighted = target?.takeIf { !same }
+        // (12-13) A fleet's parent is joined, not followed.
+        val fleetParent = !same && target != null && ShipFollows.leadsFleet(target)
+        val sighted = target?.takeIf { !same && !fleetParent }
         val follower = own?.let { ShipFollows.followerFor(it.id) }
         val title = when {
             own == null -> "Stand on a ship to follow another"
             target == null -> "No ship in sight\nLook at a ship, then SHIFT+F"
             same -> "That's your own vessel"
+            fleetParent -> "'${ShipCrew.name(target!!)}' leads a fleet\nTick Armada Child at your helm to join"
             else -> "Follow '${ShipCrew.name(target)}'"
         }
         val options = FollowMode.values().map { mode ->
