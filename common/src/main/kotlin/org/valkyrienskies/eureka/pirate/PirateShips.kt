@@ -242,12 +242,14 @@ object PirateShips {
         // The sweep is per-chunk, so a box twice the size of the ship costs the same as a tight one.
         val reach = max(size?.x ?: 64, size?.z ?: 64).toDouble() + 8.0
         val rise = (size?.y ?: 64).toDouble() + 8.0
-        PirateLoot.stock(
+        // (12-13) Chunks of a big hull that were not loaded yet are remembered and stocked when they load.
+        PirateStore.get(level).allBerths[berthId]?.unstocked = PirateLoot.stock(
             level,
             AABB(
                 pos.x - reach, pos.y - rise, pos.z - reach,
                 pos.x + reach, pos.y + rise, pos.z + reach
-            )
+            ),
+            templateId
         )
 
         // Every gun and engine aboard becomes a raider's own: bottomless while her crew serve her, and
@@ -302,6 +304,9 @@ object PirateShips {
 
         // The wakened ships' whole lifecycle: pursue, linger, stand down, retire.
         if (chases.isNotEmpty()) tickChases(level, now)
+
+        // (12-13) Chests and barrels in chunks that had not loaded when their hull was adopted: stocked as they load.
+        if (tickCount % 20 == 0L) tickUnstocked(level)
 
         // The crews: who is still standing on every loaded pirate deck, the TAKEN flip when the last one
         // falls, and the respawn that turns the wheel black again.
@@ -770,9 +775,39 @@ object PirateShips {
         lastAssemblyAt = now
         arming[berthId] = Arming(leaderId, playerId, now + ARM_PATIENCE_TICKS)
 
+        // (12-13) Stock whatever her holds still lack BEFORE she becomes a ship: once assembled they are in the shipyard,
+        // and the world chunks this site remembers no longer hold them. Assembly reads every block, so they are loaded.
+        stockUnstocked(level, berthId)
+
         // holdEntities = true: the world-freeze is exactly what carries the deck crew through the swap.
         report.helm.assemble(null, knownBlocks = null, holdEntities = true)
         return true
+    }
+
+    /** (12-13) Every site with unstocked chunks: stock the ones that have loaded since. */
+    private fun tickUnstocked(level: ServerLevel) {
+        val store = PirateStore.get(level)
+        for ((berthId, berth) in store.allBerths) {
+            if (berth.unstocked.isNotEmpty()) stockUnstocked(level, berthId)
+        }
+    }
+
+    private fun stockUnstocked(level: ServerLevel, berthId: Long) {
+        val store = PirateStore.get(level)
+        val berth = store.allBerths[berthId] ?: return
+        if (berth.unstocked.isEmpty()) return
+        val origin = BlockPos.of(berth.originPos)
+        val reach = max(berth.sizeX, berth.sizeZ).toDouble() + 8.0
+        val rise = berth.sizeY.toDouble() + 8.0
+        val box = AABB(
+            origin.x - reach, origin.y - rise, origin.z - reach,
+            origin.x + reach, origin.y + rise, origin.z + reach
+        )
+        val still = PirateLoot.stockChunks(level, box, berth.unstocked, berth.templateId)
+        if (still.size != berth.unstocked.size) {
+            berth.unstocked = still
+            store.markDirty()
+        }
     }
 
     private fun tickArming(level: ServerLevel, now: Long) {
