@@ -1,5 +1,7 @@
 package org.valkyrienskies.eureka.block
 
+import net.minecraft.world.item.Items
+import org.valkyrienskies.eureka.EurekaItems
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
@@ -274,6 +276,17 @@ class ShipwrightsBenchBlock : Block(
         hand: InteractionHand,
         hitResult: BlockHitResult
     ): InteractionResult {
+        // (12-13) With the bench taking offerings (shipwrightBenchOffering), a blueprint held out to it files its plans
+        // and a Heart of the Sea buys a shelf slot, no shipwright needed. The book itself is shipwrightBenchAccess.
+        if (EurekaConfig.SERVER.shipwrightBenchOffering &&
+            (stack.`is`(EurekaItems.BLUEPRINT.get()) || stack.`is`(Items.HEART_OF_THE_SEA))
+        ) {
+            if (level.isClientSide) return InteractionResult.SUCCESS
+            val serverLevel = level as? ServerLevel ?: return InteractionResult.PASS
+            val serverPlayer = player as? ServerPlayer ?: return InteractionResult.PASS
+            ShipwrightTalk.handToBench(serverLevel, serverPlayer, stack, anchorOf(pos, state))
+            return InteractionResult.CONSUME
+        }
         if (stack.item !is SpawnEggItem || !player.abilities.instabuild) {
             return InteractionResult.PASS // 1.21.1: the wrapper maps PASS to the default fall-through super would take
         }

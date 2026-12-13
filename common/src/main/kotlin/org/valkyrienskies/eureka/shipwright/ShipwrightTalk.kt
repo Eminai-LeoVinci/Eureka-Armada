@@ -42,12 +42,12 @@ object ShipwrightTalk {
         if (!isShipwright(villager)) return false
 
         if (stack.`is`(EurekaItems.BLUEPRINT.get())) {
-            Shipwright.file(level, player, stack, villager)
+            Shipwright.file(level, player, stack, villager.blockPosition())
             return true
         }
 
         if (stack.`is`(Items.HEART_OF_THE_SEA)) {
-            buyShelfSpace(level, player, villager, stack)
+            buyShelfSpace(level, player, villager.blockPosition(), stack)
             return true
         }
 
@@ -443,7 +443,7 @@ object ShipwrightTalk {
         }
 
         when (action) {
-            ShipwrightMenu.Action.PAY -> Shipwright.pay(level, player, plans)
+            ShipwrightMenu.Action.PAY -> Shipwright.pay(level, player, plans, atBench = counter is Counter.AtBench)
             ShipwrightMenu.Action.DELETE -> {
                 if (ledger.delete(player.uuid, shipName)) {
                     PathMessages.send(
@@ -862,10 +862,27 @@ object ShipwrightTalk {
         }
     }
 
+    /**
+     * (12-13) Something held out to the bench itself, with the bench taking offerings (shipwrightBenchOffering): a
+     * blueprint files its plans and a Heart of the Sea buys a shelf slot, the same as handing them to a shipwright.
+     * Returns whether the click was ours.
+     */
+    fun handToBench(level: ServerLevel, player: ServerPlayer, stack: ItemStack, anchor: BlockPos): Boolean {
+        if (stack.`is`(EurekaItems.BLUEPRINT.get())) {
+            Shipwright.file(level, player, stack, anchor)
+            return true
+        }
+        if (stack.`is`(Items.HEART_OF_THE_SEA)) {
+            buyShelfSpace(level, player, anchor, stack)
+            return true
+        }
+        return false
+    }
+
     private fun buyShelfSpace(
         level: ServerLevel,
         player: ServerPlayer,
-        villager: Villager,
+        at: BlockPos,
         stack: ItemStack
     ) {
         val ledger = ShipwrightLedger.get(level.server)
@@ -881,7 +898,7 @@ object ShipwrightTalk {
 
         if (!player.abilities.instabuild) stack.shrink(1)
         level.playSound(
-            null, villager.blockPosition(), SoundEvents.CONDUIT_ACTIVATE, SoundSource.NEUTRAL, 0.6f, 1.2f
+            null, at, SoundEvents.CONDUIT_ACTIVATE, SoundSource.NEUTRAL, 0.6f, 1.2f
         )
         PathMessages.send(
             player,
