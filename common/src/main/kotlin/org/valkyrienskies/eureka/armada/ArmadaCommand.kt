@@ -7,6 +7,7 @@ import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands.argument
 import net.minecraft.commands.Commands.literal
 import net.minecraft.network.chat.Component
+import net.minecraft.server.permissions.Permissions
 import org.joml.Quaterniond
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
@@ -45,8 +46,9 @@ object ArmadaCommand {
                 .then(literal("list").executes { list(it) })
                 // Fills/clears a ship's dry air by hand: sub air by the three walks below, or a boat's hull air.
                 // Neither makes a submarine (S15 box): her helm's Submarine box does, ticked before assembly.
+                // Operators only (0.1.3): clearing takes a submarine's dry air and her dive away, on any ship.
                 .then(
-                    literal("subair").then(
+                    literal("subair").requires { it.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) }.then(
                         argument("ship", ShipArgument.ships())
                             // Explicit modes rather than a bool: "enclosed" only claims air the outside can't
                             // reach, which under-fills an open-topped hull badly (31 cells where the interior
