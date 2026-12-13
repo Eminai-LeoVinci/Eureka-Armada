@@ -45,7 +45,12 @@ class PirateStore : SavedData() {
         /** gameTime deadline for site regeneration, or -1 while none is running. */
         var regenAt: Long = -1L,
         /** gameTime deadline for the crew respawn, or -1 while none is running. */
-        var crewRespawnAt: Long = -1L
+        var crewRespawnAt: Long = -1L,
+        /**
+         * (12-13) Chunks of this site's hull that were not loaded when she was adopted, so their chests and barrels
+         * were not stocked yet. Filled as each one loads, or all at once before she assembles.
+         */
+        var unstocked: LongArray = LongArray(0)
     )
 
     private val berths = LinkedHashMap<Long, Berth>()
@@ -84,6 +89,7 @@ class PirateStore : SavedData() {
             entry.putInt(STATE_KEY, berth.state)
             entry.putLong(REGEN_KEY, berth.regenAt)
             entry.putLong(RESPAWN_KEY, berth.crewRespawnAt)
+            if (berth.unstocked.isNotEmpty()) entry.putLongArray(UNSTOCKED_KEY, berth.unstocked)
             list.add(entry)
         }
         tag.put(BERTHS_KEY, list)
@@ -117,6 +123,7 @@ class PirateStore : SavedData() {
         private const val FROZEN_KEY = "frozen"
         private const val SHIP_KEY = "ship"
         private const val UNTIL_KEY = "until"
+        private const val UNSTOCKED_KEY = "unstocked"
 
         // 1.20.1 SavedData has no Factory type; the reader/maker pair goes straight into computeIfAbsent.
         /** This level's pirate sites, created on first use. */
@@ -139,7 +146,8 @@ class PirateStore : SavedData() {
                     sizeZ = size.getOrElse(2) { 16 },
                     state = entry.getIntOpt(STATE_KEY).orElse(BERTHED),
                     regenAt = entry.getLongOpt(REGEN_KEY).orElse(-1L),
-                    crewRespawnAt = entry.getLongOpt(RESPAWN_KEY).orElse(-1L)
+                    crewRespawnAt = entry.getLongOpt(RESPAWN_KEY).orElse(-1L),
+                    unstocked = entry.getLongArrayOpt(UNSTOCKED_KEY).orElse(LongArray(0))
                 )
             }
             for (element in tag.getListOpt(FROZEN_KEY).orElse(ListTag())) {
