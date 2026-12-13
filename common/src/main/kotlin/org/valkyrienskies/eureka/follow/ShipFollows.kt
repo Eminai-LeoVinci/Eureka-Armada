@@ -125,6 +125,29 @@ object ShipFollows {
             return
         }
 
+        // The leader has been bound into this ship's armada since the order (so the two are one welded vessel
+        // and the pursuit would chase itself), or a player's leader has become an armada's parent, whom only
+        // binding into her armada follows (the same refusal the order itself gives): the pursuit is over. She is
+        // still a free ship (or the armada's parent), so she stops like any other break-off rather than carrying on
+        // under a cruise latched before the order.
+        if (ArmadaGroup.sameVessel(level, ship, leader)) {
+            release(ship, stopShip = true)
+            ShipCrew.tell(
+                level, ship, "Pursuit ended -- '${ShipCrew.name(leader)}' is part of your armada now.",
+                PathMessages.Kind.WARN, PathMessages.Topic.FOLLOW_BINDING
+            )
+            return
+        }
+        if (follower.ownerId != null && leadsFleet(leader)) {
+            release(ship, stopShip = true)
+            ShipCrew.tell(
+                level, ship,
+                "Pursuit ended -- '${ShipCrew.name(leader)}' leads a fleet now. To sail with her, tick Armada Child at your helm.",
+                PathMessages.Kind.WARN, PathMessages.Topic.FOLLOW_BINDING
+            )
+            return
+        }
+
         // No blocks to measure yet. Early rather than stale, same as the helm above.
         val frame = FollowGeometry.frameOf(leader) ?: return
 
