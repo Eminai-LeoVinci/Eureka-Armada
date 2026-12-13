@@ -24,7 +24,7 @@ import com.github.imifou.jsonschema.module.addon.annotation.JsonSchema
  *  - `cannonball` -- the two-stage ammunition roll: weighted metal, then an `effectChance` shot at a
  *    weighted effect (explosive / incendiary / armor_piercing)
  *  - `blueprint`  -- blank drafting pages, with a `specialChance` that the roll is instead ONE
- *    pre-drafted ship from `blueprintTemplatePool`
+ *    pre-drafted ship from `commissionTemplatePool` (double chests only)
  * Weapons-rack entries may carry `enchantRandomly` (vanilla's own loot-enchant routine, end-city style,
  * `treasureAllowed` opening the treasure-and-curse list) or a fixed `enchantments` list (the Lure rod).
  */
@@ -86,14 +86,14 @@ object EurekaLootConfig {
         )
 
         @JsonSchema(
-            description = "Where a SPECIAL blueprint roll draws its ship from -- template names under " +
-                "data/vs_eureka/structures/, weighted like pirateHulls (name*weight, bare name = 1). " +
-                "EMPTY by default, which is not an oversight: a special blueprint hands the finder a " +
-                "civilianized copy of a real hull, so shipping one means shipping the hull it names, and " +
-                "a pool naming a template that is not there rolls nothing at all. The roll degrades to " +
-                "blank pages rather than being voided, so an empty pool costs a finder paper, not a prize."
+            description = "The ships a COMMISSION drafts from -- the special roll of a blueprint entry (its " +
+                "specialChance), which only happens in a DOUBLE CHEST on a pirate ship. Template names under " +
+                "data/vs_eureka/structures/, weighted (name*weight, bare name = 1), each handed over as a " +
+                "civilianized copy: no crew, plain wheel. " +
+                "EMPTY by default on 1.20.1. A name with no template is skipped, and with none left the roll gives " +
+                "blank pages, so an empty pool costs a finder paper, not a prize."
         )
-        var blueprintTemplatePool: List<String> = emptyList()
+        var commissionTemplatePool: List<String> = emptyList()
 
         @JsonSchema(
             description = "The display name a special pre-drafted blueprint carries, so the find reads " +

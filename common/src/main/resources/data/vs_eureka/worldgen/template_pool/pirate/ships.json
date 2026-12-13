@@ -4,29 +4,83 @@
     {
       "element": {
         "element_type": "minecraft:single_pool_element",
-        "location": "vs_eureka:pirate/pilpirsmall1",
+        "location": "vs_eureka:pirate/pillager-pirate-small1",
         "processors": "minecraft:empty",
         "projection": "rigid"
       },
-      "weight": 60
+      "weight": 100
     },
     {
       "element": {
         "element_type": "minecraft:single_pool_element",
-        "location": "vs_eureka:pirate/pilpirmedium1",
+        "location": "vs_eureka:pirate/pillager-pirate-small2",
         "processors": "minecraft:empty",
         "projection": "rigid"
       },
-      "weight": 35
+      "weight": 95
     },
     {
       "element": {
         "element_type": "minecraft:single_pool_element",
-        "location": "vs_eureka:pirate/pilpirlarge1",
+        "location": "vs_eureka:pirate/pillager-pirate-small3",
         "processors": "minecraft:empty",
         "projection": "rigid"
       },
-      "weight": 10
+      "weight": 90
+    },
+    {
+      "element": {
+        "element_type": "minecraft:single_pool_element",
+        "location": "vs_eureka:pirate/pillager-pirate-medium1",
+        "processors": "minecraft:empty",
+        "projection": "rigid"
+      },
+      "weight": 85
+    },
+    {
+      "element": {
+        "element_type": "minecraft:single_pool_element",
+        "location": "vs_eureka:pirate/pillager-pirate-medium2",
+        "processors": "minecraft:empty",
+        "projection": "rigid"
+      },
+      "weight": 81
+    },
+    {
+      "element": {
+        "element_type": "minecraft:single_pool_element",
+        "location": "vs_eureka:pirate/pillager-pirate-medium3",
+        "processors": "minecraft:empty",
+        "projection": "rigid"
+      },
+      "weight": 77
+    },
+    {
+      "element": {
+        "element_type": "minecraft:single_pool_element",
+        "location": "vs_eureka:pirate/pillager-pirate-large1",
+        "processors": "minecraft:empty",
+        "projection": "rigid"
+      },
+      "weight": 30
+    },
+    {
+      "element": {
+        "element_type": "minecraft:single_pool_element",
+        "location": "vs_eureka:pirate/pillager-pirate-large2",
+        "processors": "minecraft:empty",
+        "projection": "rigid"
+      },
+      "weight": 29
+    },
+    {
+      "element": {
+        "element_type": "minecraft:single_pool_element",
+        "location": "vs_eureka:pirate/pillager-pirate-large3",
+        "processors": "minecraft:empty",
+        "projection": "rigid"
+      },
+      "weight": 27
     }
   ]
 }

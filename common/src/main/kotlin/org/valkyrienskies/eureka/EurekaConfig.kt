@@ -2667,18 +2667,40 @@ object EurekaConfig {
         var pirateRegenPlayerClearRadius = 16.0
 
         @JsonSchema(
-            description = "The hulls a regenerating site draws from -- template names under " +
-                "data/vs_eureka/structures/, WEIGHTED: 'pirate/sloop*3' draws three times as often as " +
-                "'pirate/brig', and a bare name is weight 1. Keep names AND weights in step with the " +
-                "worldgen template_pool JSON (data/vs_eureka/worldgen/template_pool/pirate/ships.json), " +
-                "which vanilla reads separately for first generation. Default " +
-                "[pirate/pilpirsmall1*60, pirate/pilpirmedium1*35, pirate/pilpirlarge1*10]."
+            description = "How often each size of pirate ship turns up in SHALLOW oceans, as category*share. " +
+                "A hull's category is the word that ends its template name, right before its number " +
+                "(pirate/pillager-pirate-small2 is small, number 2). " +
+                "Shallow is every ocean except the deep and frozen ones. Default [small*100, medium*85, " +
+                "large*30]: smalls rule the shallows and larges are rare there."
         )
-        var pirateHulls: List<String> = listOf(
-            "pirate/pilpirsmall1*60",
-            "pirate/pilpirmedium1*35",
-            "pirate/pilpirlarge1*10"
+        var pirateShallowMix: List<String> = listOf("small*100", "medium*85", "large*30")
+
+        @JsonSchema(
+            description = "How often each size of pirate ship turns up in DEEP oceans (the biome tag " +
+                "vs_eureka:has_structure/pirate_ship_deep, frozen oceans excluded), as category*share. " +
+                "Default [small*80, medium*100, large*100]."
         )
+        var pirateDeepMix: List<String> = listOf("small*80", "medium*100", "large*100")
+
+        @JsonSchema(
+            description = "Each step down a category costs this percent of its first hull's chance. The " +
+                "number at the end of the template name is the step, 1 the easiest fight: with 5, " +
+                "pillager-pirate-small2 draws 95% as often as pillager-pirate-small1 and small3 90%. Default 5."
+        )
+        var pirateRankFalloffPercent = 5.0
+
+        @JsonSchema(
+            description = "Special pirate ships: template names that are not ranked and only appear in " +
+                "deep oceans, sharing pirateSpecialDeepChancePercent of the deep ships between them " +
+                "(name*weight splits that share, a bare name is weight 1). A name with no template is " +
+                "skipped. Default empty: 1.20.1 ships no special hull."
+        )
+        var pirateSpecialHulls: List<String> = emptyList()
+
+        @JsonSchema(
+            description = "Percent of the pirate ships in deep oceans that are special ships. Default 1."
+        )
+        var pirateSpecialDeepChancePercent = 1.0
 
         @JsonSchema(
             description = "Pirate ships fight back: guns with living mounted gunners solve real arcs and " +

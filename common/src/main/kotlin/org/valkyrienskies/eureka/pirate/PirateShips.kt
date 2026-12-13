@@ -24,7 +24,6 @@ import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import org.valkyrienskies.eureka.ship.ShipIntegrity
 import org.valkyrienskies.eureka.template.ShipTemplate
-import org.valkyrienskies.eureka.util.WeightedNames
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -1273,12 +1272,10 @@ object PirateShips {
             }
             if (tooClose) return "a player is too close to the site"
         }
-        // Weighted, not uniform: "pirate/sloop*3" outdraws "pirate/brig" three to one, a bare name is
-        // weight 1, and only names that actually resolve to a template are in the draw at all. Keep the
-        // weights in step with the worldgen template_pool JSON, which vanilla reads separately.
-        val name = WeightedNames.pick(EurekaConfig.SERVER.pirateHulls, level.random) {
-            ShipTemplate.find(level, it) != null
-        } ?: return "no pirateHulls entry resolves to a template"
+        // The same mix first generation used for this water (see PirateHullMix), among hulls that resolve to
+        // a template.
+        val name = PirateHullMix.pick(level, origin)
+            ?: return "no pirate hull for this water resolves to a template"
         val template = ShipTemplate.find(level, name)!!
         val size = template.size
         // First free Y over the water column -- the same seam the worldgen learned: the keel rides ON the
