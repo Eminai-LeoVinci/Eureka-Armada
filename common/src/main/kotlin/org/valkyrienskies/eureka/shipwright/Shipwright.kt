@@ -37,14 +37,14 @@ import org.valkyrienskies.eureka.template.ShipTemplate
 object Shipwright {
 
     /**
-     * File the blueprint in [stack] on the player's shelf, consuming the page. [clerk] is the shipwright it
-     * was handed to, and the page is heard turning where they stand.
+     * File the blueprint in [stack] on the player's shelf, consuming the page. [at] is where it was handed over
+     * (the shipwright, or the bench itself), and the page is heard turning there.
      *
      * The template is checked to still exist before anything is spent. A page from another world, or one whose
      * generated structure was cleared, describes a ship nobody can build -- and finding that out after the
      * blueprint is gone would be the worst possible moment.
      */
-    fun file(level: ServerLevel, player: ServerPlayer, stack: ItemStack, clerk: Villager): Boolean {
+    fun file(level: ServerLevel, player: ServerPlayer, stack: ItemStack, at: BlockPos): Boolean {
         val page = Blueprint.read(stack) ?: run {
             PathMessages.send(player, "That blueprint is blank.", PathMessages.Kind.WARN)
             return false
@@ -112,7 +112,7 @@ object Shipwright {
 
         // And a page turning in the shipwright's ledger, heard where the shipwright stands -- the way the
         // heart's chime is.
-        level.playSound(null, clerk.blockPosition(), SoundEvents.BOOK_PAGE_TURN, SoundSource.NEUTRAL, 1.0f, 1.0f)
+        level.playSound(null, at, SoundEvents.BOOK_PAGE_TURN, SoundSource.NEUTRAL, 1.0f, 1.0f)
         return true
     }
 
@@ -261,7 +261,7 @@ object Shipwright {
      * planks, which is not gameplay. Creative pays the whole bill outright, mirroring `EurekaAssembler.apply`'s
      * `instabuild` gate -- a creative player is not testing their logistics.
      */
-    fun pay(level: ServerLevel, player: ServerPlayer, plans: ShipwrightLedger.Plans): Int {
+    fun pay(level: ServerLevel, player: ServerPlayer, plans: ShipwrightLedger.Plans, atBench: Boolean = false): Int {
         val ledger = ShipwrightLedger.get(level.server)
 
         // The yard is paid before it takes a single plank. Everything below this block is the old
@@ -270,7 +270,8 @@ object Shipwright {
         // Re-quoted here rather than trusted off the wire -- the screen's figure was worked out when the
         // book opened, and the world's rates could have been reloaded since. Same rule as the dismantle.
         var settled: List<YardFee.Line> = emptyList()
-        if (!plans.feePaid) {
+        // (12-13) A build given at the bench, no shipwright behind it, charges no yard fee (the owner's rule).
+        if (!plans.feePaid && !atBench) {
             val fee = YardFee.quoteBuild(blocksOf(level, plans))
             val short = YardFee.shortfall(player, fee)
             if (short.isNotEmpty()) {
