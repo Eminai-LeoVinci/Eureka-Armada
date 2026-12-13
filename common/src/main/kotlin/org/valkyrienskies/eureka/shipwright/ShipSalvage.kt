@@ -12,6 +12,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.phys.AABB
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.eureka.armada.ArmadaBindings
 import org.valkyrienskies.eureka.crew.CrewMuster
 import org.valkyrienskies.eureka.crew.packedItems
 import org.valkyrienskies.eureka.crew.CrewStations
@@ -191,6 +192,9 @@ object ShipSalvage {
             )
         }
 
+        // (12-13) Out of any fleet first: a parent's children are let go, a child leaves her parent, and every
+        // joint goes before the hull does. Left bound, a fleet kept a member that no longer existed.
+        (ship as? LoadedServerShip)?.let { ArmadaBindings.releaseFromArmada(level, it) }
         ShipAssembler.deleteShipWithoutDrops(level, ship)
 
         // Let go of anyone the ship was carrying the instant it stops existing, or VS2 keeps towing them for

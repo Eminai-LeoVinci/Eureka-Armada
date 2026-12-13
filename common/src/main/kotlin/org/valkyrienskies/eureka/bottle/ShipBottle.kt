@@ -19,6 +19,7 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaItems
+import org.valkyrienskies.eureka.armada.ArmadaBindings
 import org.valkyrienskies.eureka.armada.ArmadaGroup
 import org.valkyrienskies.eureka.block.ShipHelmBlock
 import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
@@ -332,6 +333,9 @@ object ShipBottle {
             )
         }
 
+        // (12-13) Out of any fleet first: a parent's children are let go, a child leaves her parent, and every
+        // joint goes before the hull does. Left bound, a fleet kept a member that no longer existed.
+        (ship as? LoadedServerShip)?.let { ArmadaBindings.releaseFromArmada(level, it) }
         ShipAssembler.deleteShipWithoutDrops(level, ship)
 
         // Let go of anyone the ship was carrying, the instant it stops existing.
