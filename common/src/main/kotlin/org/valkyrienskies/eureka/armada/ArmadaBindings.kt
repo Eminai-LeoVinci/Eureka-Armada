@@ -57,6 +57,14 @@ object ArmadaBindings {
         if (childArmada.isChild) {
             return Component.literal("That ship is already bound to a parent -- unbind it first.")
         }
+        // (12-13) No fleets inside fleets: a parent that is herself a child, or a child that leads ships of her own,
+        // makes a chain the fleet cannot hold.
+        if (ArmadaShipControl.get(parent)?.isChild == true) {
+            return Component.literal("That ship sails in another fleet -- bind to her flagship instead.")
+        }
+        if (childArmada.childShipIds.isNotEmpty()) {
+            return Component.literal("That ship leads a fleet of her own -- release her ships first.")
+        }
         if (parent.velocity.length() > REST_VELOCITY_EPS || child.velocity.length() > REST_VELOCITY_EPS) {
             return Component.literal("Bring both ships to a stop before binding.")
         }
@@ -180,13 +188,23 @@ object ArmadaBindings {
         syncArmadaSettings(level)
         for (child in world.loadedShips) {
             val armada = ArmadaShipControl.get(child) ?: continue
+            // (12-13) A parent forgets children that no longer exist at all (deleted by a command, or bottled while
+            // she was not loaded). One that is only unloaded stays listed until it comes back.
+            if (armada.childShips.isNotEmpty()) armada.childShips.keys.removeIf { world.allShips.getById(it) == null }
             val parentId = armada.parentShipId ?: continue
             if (armada.hasWeld) continue // already welded, or the weld is on its way
             if (armada.weldGraceTicks > 0) { // a teleport is still landing -- see weldGraceTicks
                 armada.weldGraceTicks--
                 continue
             }
-            val parent = world.loadedShips.getById(parentId) ?: continue // parent not loaded yet; retry next tick
+            val parent = world.loadedShips.getById(parentId)
+            if (parent == null) {
+                // (12-13) A parent that no longer exists at all (bottled, salvaged or deleted while this child was not
+                // loaded) frees the child, or she would stay locked to nothing for good. One that is only unloaded is
+                // waited for, as before.
+                if (world.allShips.getById(parentId) == null) unbindChild(level, child)
+                continue
+            }
 
             // Pairs against whichever siblings have already reconciled; the ones that haven't will pair against
             // this child when their turn comes, so every pair is covered whatever order they load in.
