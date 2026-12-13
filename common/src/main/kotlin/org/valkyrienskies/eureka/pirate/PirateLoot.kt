@@ -17,6 +17,7 @@ import net.minecraft.world.level.block.entity.BarrelBlockEntity
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.entity.ChestBlockEntity
 import net.minecraft.world.level.block.state.properties.ChestType
+import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.phys.AABB
 import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.EurekaLootConfig
@@ -56,7 +57,22 @@ object PirateLoot {
      * same whether the box is sixteen blocks across or a hundred and sixty, so the box can simply be
      * the whole ship.
      */
-    fun stock(level: ServerLevel, box: AABB) {
+    fun stock(level: ServerLevel, box: AABB, ownTemplate: String? = null): LongArray = stockIn(level, box, null, ownTemplate)
+
+    /**
+     * (12-13) Stock only [chunks] of [box]: the chunks an earlier pass found unloaded, so a big ship's bow is filled
+     * once it loads instead of shipping empty. Returns the chunks still unloaded.
+     */
+    fun stockChunks(level: ServerLevel, box: AABB, chunks: LongArray, ownTemplate: String?): LongArray =
+        stockIn(level, box, chunks.toHashSet(), ownTemplate)
+
+    /**
+     * The sweep behind [stock] and [stockChunks]. [ownTemplate] is the hull these holds belong to, which a
+     * commission found aboard her never drafts. Returns every chunk of [box] that was not loaded (and so not
+     * stocked), for the caller to come back to.
+     */
+    private fun stockIn(level: ServerLevel, box: AABB, only: Set<Long>?, ownTemplate: String?): LongArray {
+        val missed = ArrayList<Long>()
         var filled = 0
         // DEV ONLY: chests filled and barrels came up empty, and one number for "containers" could not
         // tell whether the barrels were missed, skipped, or rolled nothing. Strip with the 6c sweep.
@@ -70,7 +86,13 @@ object PirateLoot {
             for (chunkZ in minChunkZ..maxChunkZ) {
                 // getChunkNow, never getChunk: a hull's own chunks are loaded when its wheel reports,
                 // and a miss here must never force-load a neighbour.
-                val chunk = level.chunkSource.getChunkNow(chunkX, chunkZ) ?: continue
+                val key = ChunkPos.asLong(chunkX, chunkZ)
+                if (only != null && key !in only) continue
+                val chunk = level.chunkSource.getChunkNow(chunkX, chunkZ)
+                if (chunk == null) {
+                    missed.add(key)
+                    continue
+                }
                 for (pos in chunk.blockEntities.keys) {
                     if (pos.x < box.minX || pos.x > box.maxX) continue
                     if (pos.y < box.minY || pos.y > box.maxY) continue
@@ -87,31 +109,35 @@ object PirateLoot {
                     if (type == ChestType.RIGHT) continue
                     if (type == ChestType.SINGLE) {
                         byKind.merge("single_chest", 1, Int::plus)
-                        fill(level, listOf(be), "single_chest")
+                        fill(level, listOf(be), "single_chest", ownTemplate)
                     } else {
                         byKind.merge("double_chest", 1, Int::plus)
                         val other = level.getBlockEntity(
                             pos.relative(ChestBlock.getConnectedDirection(be.blockState))
                         ) as? ChestBlockEntity
-                        fill(level, listOfNotNull(be, other), "double_chest")
+                        fill(level, listOfNotNull(be, other), "double_chest", ownTemplate)
                     }
                     filled++
                 }
                 is BarrelBlockEntity -> {
                     byKind.merge("barrel", 1, Int::plus)
-                    fill(level, listOf(be), "barrel")
+                    fill(level, listOf(be), "barrel", ownTemplate)
                     filled++
                 }
                 else -> Unit
             }
         }
+        return missed.toLongArray()
     }
+
+    /** (12-13) A commission may be rolled here; [ownTemplate] is the hull it must not draft. */
+    private class CommissionRoll(val ownTemplate: String?)
 
     /**
      * One container (a double chest arrives as its two halves): clear, roll, scatter. Clearing happens
      * even when every table is off -- an emptied hold is the configured outcome, not a skipped one.
      */
-    private fun fill(level: ServerLevel, parts: List<BaseContainerBlockEntity>, kind: String) {
+    private fun fill(level: ServerLevel, parts: List<BaseContainerBlockEntity>, kind: String, ownTemplate: String?) {
         if (parts.isEmpty()) return
         val cfg = EurekaLootConfig.LOOT
         val rules = cfg.containers[kind] ?: return
@@ -122,7 +148,7 @@ object PirateLoot {
             .mapNotNull { cfg.tables[it] }
             .flatten()
         // Commissions (a pre-drafted ship, the blueprint entry's special roll) only ever turn up in a double chest.
-        val commissions = kind == COMMISSION_CONTAINER
+        val commissions = if (kind == COMMISSION_CONTAINER) CommissionRoll(ownTemplate) else null
         val stacks = ArrayList<ItemStack>()
         if (pool.isNotEmpty() && rules.rollsMax > 0) {
             val rolls = level.random.nextIntBetweenInclusive(
@@ -154,7 +180,7 @@ object PirateLoot {
         level: ServerLevel,
         entry: LootEntry,
         depth: Int,
-        commissions: Boolean
+        commissions: CommissionRoll?
     ): List<ItemStack> = when (entry.type) {
         "table" -> {
             // Bounded: a table naming itself must cost a wasted roll, not the server.
@@ -219,10 +245,11 @@ object PirateLoot {
      * ONE commission: a ship pre-drafted from commissionTemplatePool. Outside a double chest the special roll is not
      * made at all, so a single chest or barrel always gets blank pages.
      */
-    private fun blueprints(level: ServerLevel, entry: LootEntry, commissions: Boolean): List<ItemStack> {
-        if (commissions && level.random.nextDouble() < entry.specialChance) {
+    private fun blueprints(level: ServerLevel, entry: LootEntry, commissions: CommissionRoll?): List<ItemStack> {
+        if (commissions != null && level.random.nextDouble() < entry.specialChance) {
             val cfg = EurekaLootConfig.LOOT
-            draftedBlueprint(level, cfg.commissionTemplatePool, cfg.specialBlueprintName)?.let { return listOf(it) }
+            draftedBlueprint(level, cfg.commissionTemplatePool, cfg.specialBlueprintName, commissions.ownTemplate)
+                ?.let { return listOf(it) }
             // The commission could not be drafted (no pool, template missing): fall through to blanks
             // rather than voiding a won roll.
         }
@@ -237,9 +264,11 @@ object PirateLoot {
      * incident. Used by the commission roll (commissionTemplatePool). Null when the list is empty or no template in
      * it will copy, and the roll then falls back to blank pages.
      */
-    private fun draftedBlueprint(level: ServerLevel, templates: List<String>, name: String): ItemStack? {
+    private fun draftedBlueprint(level: ServerLevel, templates: List<String>, name: String, exclude: String?): ItemStack? {
+        // (12-13) Never the ship it was found aboard: a blueprint of the hull you just took is no prize.
+        val own = exclude?.substringAfter(':')
         val source = WeightedNames.pick(templates, level.random) {
-            ShipTemplate.find(level, it) != null
+            it.substringAfter(':') != own && ShipTemplate.find(level, it) != null
         } ?: return null
         val civil = ShipTemplate.civilianize(level, source) ?: return null
         val page = Blueprint.draftFromTemplate(level, civil, name) ?: return null
