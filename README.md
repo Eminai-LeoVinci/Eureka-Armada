@@ -33,6 +33,8 @@ Everything is tunable from `config/vs_eureka_armada.json`, and the gunnery can b
 
 See the [**Releases**](https://github.com/Eminai-LeoVinci/Eureka-Armada/releases) page for the complete feature list.
 
+Curious what a setting or command does? Every config option, command, keybind and in-game setting for VS2 and Armada is explained in [**EVERYTHING_CONFIG&COMMANDS.md**](EVERYTHING_CONFIG%26COMMANDS.md).
+
 > [!NOTE]
 > Armada replaces Eureka! Ships! — don't run both. They share a mod id.
 
