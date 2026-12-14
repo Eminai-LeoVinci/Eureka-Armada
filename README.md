@@ -7,6 +7,8 @@ Original Eureka Ships: https://www.curseforge.com/minecraft/mc-mods/eureka-ships
 *MC 1.20.1 · 1.21.1 · 1.21.11 — Fabric only*
 Requires the matching **Valkyrien Skies 2** build. Armada replaces Eureka! Ships! — don't run both.
 
+Curious what a setting or command does? Every config option, command, keybind and in-game setting for VS2 and Armada is explained in [**EVERYTHING_CONFIG&COMMANDS.md**](EVERYTHING_CONFIG%26COMMANDS.md).
+
 ---
 
 ## New here? What Eureka is
@@ -312,6 +314,8 @@ Two worth knowing:
 - **`pirateHulls`** — which hulls generate and how often, weighted: `"pirate/pilpirsmall1*60"`.
 
 There are 38 message toggles if you'd rather the crew reported less.
+
+Every key, with its default and what it does, is listed in [EVERYTHING_CONFIG&COMMANDS.md](EVERYTHING_CONFIG%26COMMANDS.md).
 
 ---
 
