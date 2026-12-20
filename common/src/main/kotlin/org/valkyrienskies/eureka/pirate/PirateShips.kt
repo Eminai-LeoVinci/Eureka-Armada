@@ -103,7 +103,14 @@ object PirateShips {
     // negative, which made the cooldown check refuse every wake-up the manager ever attempted -- the
     // countdown expired, nothing assembled, and the zone quietly re-armed. Found in the first field test.
     private var lastAssemblyAt = -1L
+
+    // This level's own count of tick() calls, set from [levelTicks] at the top of every call, so everything the call does
+    // reads its level's cadence. (0.1.4) One shared counter bumped once per level per server tick served a level only the
+    // calls whose index fell on the cadence: with 2, 4, 5 or 10 levels the overworld's scans and crew watch never ran.
     private var tickCount = 0L
+
+    /** (0.1.4) tick() calls per level, keyed by dimension id. */
+    private val levelTicks = HashMap<String, Long>()
 
     // region reporting + adoption
 
@@ -278,7 +285,9 @@ object PirateShips {
     fun tick(level: ServerLevel) {
         val cfg = EurekaConfig.SERVER
         if (!cfg.pirateShipsEnabled) return
-        tickCount++
+        val dimension = level.dimension().location().toString()
+        tickCount = (levelTicks[dimension] ?: 0L) + 1L
+        levelTicks[dimension] = tickCount
         val now = level.gameTime
 
         // Boarders, EVERY tick: a body on the hull assembles the ship now, not on the next scan. The whole
@@ -2021,6 +2030,7 @@ object PirateShips {
         chases.clear()
         mendWarned.clear()
         vanished.clear()
+        levelTicks.clear()
         peacefulCrewTold.clear()
         lastAssemblyAt = -1L
         tickCount = 0

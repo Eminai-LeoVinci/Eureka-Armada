@@ -16,6 +16,7 @@ import net.minecraft.client.gui.components.AbstractButton
 import net.minecraft.client.gui.components.EditBox
 import org.valkyrienskies.eureka.fabric.ShipwrightNetworkingFabric
 import org.valkyrienskies.eureka.fabric.client.MaterialSort
+import org.valkyrienskies.eureka.gui.ScrollNotches
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmCheckbox
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmButton
 import org.valkyrienskies.eureka.shipwright.MaterialFamilies
@@ -1441,15 +1442,21 @@ class ShipwrightScreen private constructor(private var shelf: ShipwrightMenu.She
         return true
     }
 
+    /** (0.1.4) The wheel's fractions, carried: a controller's stick scrolls in small steps (ScrollNotches). */
+    private val wheelNotches = ScrollNotches()
+
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
+        val notches = wheelNotches.take(scrollY)
         // While the swap list is up the wheel belongs to it -- a family is long enough that scrolling the
         // card underneath instead would be the wrong answer every time.
         if (swapOpen) {
-            swapScroll = maxOf(0, swapScroll - scrollY.toInt())
-            rebuild()
+            if (notches != 0) {
+                swapScroll = maxOf(0, swapScroll - notches)
+                rebuild()
+            }
             return true
         }
-        scroll -= scrollY.toInt()
+        scroll -= notches
         clampScroll()
         return true
     }
