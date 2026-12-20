@@ -100,6 +100,12 @@ object FireBrigade {
         doused.clear()
     }
 
+    /**
+     * (0.1.4) Is [villager] on his way to a fire? His WALK_TARGET is this class's while he is, so VillagerTemptation
+     * leaves him alone.
+     */
+    fun isWorking(villager: UUID): Boolean = working.containsKey(villager)
+
     // region on their way
 
     /**
