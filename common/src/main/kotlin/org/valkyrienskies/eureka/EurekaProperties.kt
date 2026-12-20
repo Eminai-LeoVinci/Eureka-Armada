@@ -42,4 +42,18 @@ object EurekaProperties {
 
     /** Degrees above horizontal for an [ELEVATION] index. */
     fun elevationDegrees(index: Int): Double = (index - ELEVATION_LEVEL) * 5.0
+
+    /**
+     * (0.1.4) A cannon barrel's traverse, relative to the gun's facing: 0 swung left, [TRAVERSE_CENTRE] straight ahead,
+     * 2 swung right, [TRAVERSE_STEP] degrees each way. Left and right are the gunner's, sitting behind the gun.
+     * Relative, so rotating the gun keeps it; mirroring flips it. A gun from before this loads straight ahead.
+     */
+    val TRAVERSE: IntegerProperty = IntegerProperty.create("traverse", 0, 2)
+
+    const val TRAVERSE_CENTRE = 1
+
+    const val TRAVERSE_STEP = 22.5
+
+    /** Degrees the barrel is swung for a [TRAVERSE] index: positive to the gunner's right (clockwise from above). */
+    fun traverseDegrees(index: Int): Double = (index - TRAVERSE_CENTRE) * TRAVERSE_STEP
 }

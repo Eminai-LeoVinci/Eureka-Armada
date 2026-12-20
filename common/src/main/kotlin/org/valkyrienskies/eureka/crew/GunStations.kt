@@ -146,6 +146,8 @@ object GunStations {
         val villager = CrewMuster.findAnywhere(level.server, villagerId) ?: return false
         if (villager.level() !== level || !villager.isAlive) return false
         val behind = behindOf(level, gunPos) ?: return false
+        // (0.1.4) A player is manning it: refuse before anything moves, so nobody is stood on top of them.
+        if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gunPos)) return false
 
         // Re-stationing: free the old seat before the move, so its orphan can never hold a stale claim.
         villager.vehicle?.takeIf { DeckSeat.isGunSeat(it) }?.let { wake(it); it.kill() }
@@ -318,12 +320,22 @@ object GunStations {
         return Footing.Stand(surface)
     }
 
+    /**
+     * (0.1.4) The deck height a gunner stands on behind the gun at [gunPos] -- the same footing a villager is seated on
+     * -- or null when nobody can stand there (footingProblem says why). A player manning the gun sits here too.
+     */
+    fun standSurface(level: ServerLevel, gunPos: BlockPos): Double? =
+        (footingOf(level, gunPos) as? Footing.Stand)?.surfaceY
+
     /** The reason nobody can be stationed at the gun at [gunPos], or null when someone can. */
     fun footingProblem(level: ServerLevel, gunPos: BlockPos): String? =
         (footingOf(level, gunPos) as? Footing.Refused)?.reason
 
     private fun ensureMounted(level: ServerLevel, villager: Villager, gunPos: BlockPos): Boolean {
         val behind = behindOf(level, gunPos) ?: return false
+        // (0.1.4) A player is manning this gun: the villager is not seated on top of them. They take their seat again
+        // once the player gets up.
+        if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gunPos)) return false
         val riding = villager.vehicle
         val seating = seats[villager.uuid]
         if (seating != null && seating.gunPos == gunPos && !seating.seat.isRemoved && riding === seating.seat) {

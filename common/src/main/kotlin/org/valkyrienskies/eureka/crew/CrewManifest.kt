@@ -667,6 +667,12 @@ object CrewManifest {
             return
         }
 
+        if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gun.blockPos)) {
+            PathMessages.send(player, "A player is manning $label.", PathMessages.Kind.ERROR)
+            detailFor(level, player, station, villager)?.let { detailSender(player, it) }
+            return
+        }
+
         ledger.setStation(villager, gunPos, label)
         if (GunStations.stationNow(level, villager, gun.blockPos)) {
             PathMessages.send(player, "${berth.name} takes station at $label.", PathMessages.Kind.GOOD, PathMessages.Topic.GUNNERY_STATIONS)

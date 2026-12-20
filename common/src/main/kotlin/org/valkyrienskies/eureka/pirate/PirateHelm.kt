@@ -72,6 +72,19 @@ object PirateHelm {
         PathMessages.send(server, GUNS_MESSAGE, PathMessages.Kind.ERROR)
     }
 
+    /**
+     * (0.1.4) [denyGuns], at most once per [BREAK_DENY_WINDOW_MS] per player: for SHIFT + scroll at a pirate's gun
+     * (CannonMounts.layAt), where every notch of a spun wheel is another request.
+     */
+    fun denyGunsThrottled(player: Player?) {
+        val server = player as? ServerPlayer ?: return
+        val now = System.currentTimeMillis()
+        val last = lastGunDeny[server.uuid]
+        if (last != null && now - last < BREAK_DENY_WINDOW_MS) return
+        lastGunDeny[server.uuid] = now
+        PathMessages.send(server, GUNS_MESSAGE, PathMessages.Kind.ERROR)
+    }
+
     /** The same refusal, spoken by an engine. */
     fun denyEngines(player: Player?) {
         val server = player as? ServerPlayer ?: return
@@ -142,4 +155,5 @@ object PirateHelm {
     /** Wall-clock is deliberate here: this paces a HUD message for a human, not game logic. */
     private const val BREAK_DENY_WINDOW_MS = 5_000L
     private val lastBreakDeny = HashMap<UUID, Long>()
+    private val lastGunDeny = HashMap<UUID, Long>()
 }

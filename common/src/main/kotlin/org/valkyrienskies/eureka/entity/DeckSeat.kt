@@ -17,6 +17,7 @@ import net.minecraft.world.level.Level
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedShip
 import org.valkyrienskies.eureka.EurekaEntities
+import org.valkyrienskies.eureka.cannon.CannonSeat
 import org.valkyrienskies.eureka.crew.GunnerMounts
 import org.valkyrienskies.mod.common.entity.ShipMountedToData
 import org.valkyrienskies.mod.common.entity.ShipMountedToDataProvider
@@ -43,7 +44,8 @@ class DeckSeat(type: EntityType<DeckSeat>, level: Level) : Entity(type, level), 
     private var driveRelPos: Vector3d? = null
 
     /** A player who sat down gets the "press SHIFT" hint once; gunners get nothing. Server side only. */
-    private var promptPending = false
+    // (0.1.4) Settable from outside: a player manning a cannon (CannonMounts) gets the hint too.
+    var promptPending = false
 
     init {
         // Don't stop blocks being placed where the seat is, and don't collide with terrain.
@@ -121,7 +123,10 @@ class DeckSeat(type: EntityType<DeckSeat>, level: Level) : Entity(type, level), 
         val ship = level().shipObjectWorld.allShips.getById(anchor.first) as? LoadedShip ?: return null
         val rel = anchor.second
         // The anchor is the rider's feet, but the sitting model draws about half a block above its position.
-        return ShipMountedToData(ship, Vector3d(rel.x, rel.y - SEAT_RENDER_DROP, rel.z))
+        // (0.1.4) A gunner stands at his gun (CannonSeat): no drop, so his feet are on the deck and his eye at standing
+        // height. 1.21.1 takes the drop back off VS2's passenger seat in MixinCannonSeatStanding; this seat is Armada's.
+        val drop = if (CannonSeat.isCannonSeat(this)) 0.0 else SEAT_RENDER_DROP
+        return ShipMountedToData(ship, Vector3d(rel.x, rel.y - drop, rel.z))
     }
 
     override fun defineSynchedData() {

@@ -3,6 +3,8 @@
   "values": [
     "vs_eureka:cannon",
     "vs_eureka:cannon_barrel",
+    "vs_eureka:cannon_carriage_rear",
+    "vs_eureka:cannon_carriage_front",
     "#minecraft:wool_carpets",
     "#minecraft:flower_pots",
     "#minecraft:trapdoors",

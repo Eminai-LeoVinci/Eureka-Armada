@@ -42,6 +42,10 @@
   ],
   "client": [
     "client.MixinRaycastUtils",
+    "client.KeyMappingMapsAccessor",
+    "client.MixinKeyMappingCannonYield",
+    "client.MixinMouseHandlerCannon",
+    "client.MixinKeyboardHandlerCannon",
     "client.MixinClientCommandInternals",
     "client.MixinClientPacketListenerCommandMerge",
     "client.MixinHelmDpadClimb",

@@ -167,6 +167,8 @@ public class EurekaModFabric implements ModInitializer {
 
         // Register the S2C armada-bond snapshot payload (both sides need the codec).
         ArmadaNetworkingFabric.INSTANCE.registerCommon();
+        // (0.1.4) Players manning cannons: the gun controls, the gunner's HUD line and the ammo menu.
+        CannonNetworkingFabric.INSTANCE.registerCommon();
         // (0.1.4) The lingering ship potions' clouds: one small snapshot per level for the client to draw.
         MarineNetworkingFabric.INSTANCE.registerCommon();
 
@@ -179,6 +181,9 @@ public class EurekaModFabric implements ModInitializer {
         // Ship paths: the C2S hotkey action packet and the two S2C snapshots, plus the server-side handler.
         PathNetworkingFabric.INSTANCE.registerCommon();
         PathNetworkingFabric.INSTANCE.registerServer();
+        CannonNetworkingFabric.INSTANCE.registerServer();
+        // (0.1.4) Players manning cannons: seats that ended, guns that broke, and the gunners' HUD lines.
+        ServerTickEvents.END_SERVER_TICK.register(server -> org.valkyrienskies.eureka.cannon.CannonMounts.INSTANCE.tick(server));
 
         // Per server-world tick: (1) re-establish persisted armada bonds after a world reload -- the child-side
         // bind is saved on the ArmadaShipControl attachment, but the runtime weld that holds each child isn't, so
@@ -281,6 +286,7 @@ public class EurekaModFabric implements ModInitializer {
             GunStations.INSTANCE.reset();
             // Same shape of map, rebuilt from entity tags instead of a ledger.
             GunnerMounts.INSTANCE.reset();
+            org.valkyrienskies.eureka.cannon.CannonMounts.INSTANCE.reset();
             // Reports hold block-entity references and chases hold ship ids from the stopped server; the
             // helm reports rebuild everything within a tick of the next world loading.
             PirateShips.INSTANCE.reset();
@@ -345,6 +351,7 @@ public class EurekaModFabric implements ModInitializer {
             // ship-mounted camera so the formation doesn't shove the view). Child ships are real physics bodies
             // now, so VS renders and interpolates them natively -- no client-side render-follow needed.
             ArmadaNetworkingFabric.INSTANCE.registerClient();
+            CannonNetworkingFabric.INSTANCE.registerClient();
             // (0.1.4) The lingering ship potions' clouds, drawn by MarineCloudsClient once a client tick.
             MarineNetworkingFabric.INSTANCE.registerClient();
 
@@ -356,6 +363,8 @@ public class EurekaModFabric implements ModInitializer {
             PathHud.INSTANCE.register();
             // (N03)(halt) The helm keys: sway on the arrow keys, and H held at a helm to halt.
             org.valkyrienskies.eureka.fabric.client.HelmKeys.INSTANCE.register();
+            // (0.1.4) The gunner's controls at a manned cannon.
+            org.valkyrienskies.eureka.fabric.client.CannonClient.INSTANCE.register();
 
             // Ship influence border: /vs influence-border (blue wireframe), /vs expand-influence and
             // /vs contract-influence (move one face, saved to the config).

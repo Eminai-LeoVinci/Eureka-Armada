@@ -7,9 +7,11 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties.HOR
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4dc
 import org.joml.Vector3d
+import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -61,9 +63,21 @@ object CannonSolver {
      */
     class Bore internal constructor(
         val rear: BlockPos,
-        private val facing: Direction,
+        facing: Direction,
+        /** (0.1.4) The barrel's traverse index (EurekaProperties.TRAVERSE): the bore points where the barrel is swung. */
+        traverse: Int,
         private val shipToWorld: Matrix4dc?
     ) {
+        // The bore's level direction in the gun's own frame -- the one CannonFire fires along. See CannonAim.
+        private val fx: Double
+        private val fz: Double
+
+        init {
+            val axis = CannonAim.axis(facing, traverse)
+            fx = axis[0]
+            fz = axis[1]
+        }
+
         /** The muzzle at [pitchRadians] of elevation -- it rides the trunnion arc, so the lay MOVES it. */
         fun muzzleAt(pitchRadians: Double): Vec3 {
             val along = cos(pitchRadians)
@@ -71,9 +85,9 @@ object CannonSolver {
             val forward = CannonFire.TRUNNION_FORWARD + CannonFire.BORE_LENGTH * along
             val height = CannonFire.TRUNNION_HEIGHT + CannonFire.BORE_LENGTH * up
             return world(
-                rear.x + 0.5 + facing.stepX * forward,
+                rear.x + 0.5 + fx * forward,
                 rear.y + 0.5 + height,
-                rear.z + 0.5 + facing.stepZ * forward
+                rear.z + 0.5 + fz * forward
             )
         }
 
@@ -83,9 +97,9 @@ object CannonSolver {
         /** The bore's level azimuth, unit length -- or zero for a degenerate mounting, which [boreOf] rejects. */
         val direction: Vec3 = run {
             val ahead = world(
-                rear.x + 0.5 + facing.stepX * (CannonFire.TRUNNION_FORWARD + CannonFire.BORE_LENGTH + 1.0),
+                rear.x + 0.5 + fx * (CannonFire.TRUNNION_FORWARD + CannonFire.BORE_LENGTH + 1.0),
                 rear.y + 0.5 + CannonFire.TRUNNION_HEIGHT,
-                rear.z + 0.5 + facing.stepZ * (CannonFire.TRUNNION_FORWARD + CannonFire.BORE_LENGTH + 1.0)
+                rear.z + 0.5 + fz * (CannonFire.TRUNNION_FORWARD + CannonFire.BORE_LENGTH + 1.0)
             )
             val flat = Vec3(ahead.x - muzzle.x, 0.0, ahead.z - muzzle.z)
             val length = flat.length()
@@ -99,12 +113,17 @@ object CannonSolver {
         }
     }
 
-    /** The mounting of [gun], or null if that block is not a cannon pointing anywhere. */
-    fun boreOf(level: ServerLevel, gun: CannonBlockEntity): Bore? {
+    /**
+     * The mounting of [gun], or null if that block is not a cannon pointing anywhere. (0.1.4) [traverse] asks where she
+     * would point swung that way; by default, where she is swung now.
+     */
+    fun boreOf(level: ServerLevel, gun: CannonBlockEntity, traverse: Int = CannonAim.traverseOf(gun.blockState)): Bore? {
         val state = gun.blockState
         if (!state.hasProperty(HORIZONTAL_FACING)) return null
         val rear = gun.blockPos
-        val bore = Bore(rear, state.getValue(HORIZONTAL_FACING), level.getLoadedShipManagingPos(rear)?.shipToWorld)
+        val bore = Bore(
+            rear, state.getValue(HORIZONTAL_FACING), traverse, level.getLoadedShipManagingPos(rear)?.shipToWorld
+        )
         return if (bore.direction.lengthSqr() < 1.0e-12) null else bore
     }
 
@@ -115,8 +134,15 @@ object CannonSolver {
         val speed: Double,
         val flightTicks: Int,
         val muzzle: Vec3,
-        val azimuth: Vec3
-    )
+        val azimuth: Vec3,
+        /** (0.1.4) The traverse it was solved swung to, the level range to the point, and the bearing off the bore. */
+        val traverse: Int = EurekaProperties.TRAVERSE_CENTRE,
+        val range: Double = 0.0,
+        val cosBearing: Double = 1.0
+    ) {
+        /** (0.1.4) How far to the side of the point a ball along the bore passes at its range, in blocks. */
+        val lateralMiss: Double get() = range * sqrt(max(0.0, 1.0 - cosBearing * cosBearing))
+    }
 
     /**
      * Pitch and speed to carry a ball [horizontal] blocks out and [vertical] blocks up from the muzzle,
@@ -163,9 +189,11 @@ object CannonSolver {
         drag: Double,
         gravity: Double,
         maxSpeed: Double,
-        bearingToleranceDegrees: Double
+        bearingToleranceDegrees: Double,
+        traverse: Int? = null
     ): GunSolution? {
-        val mounting = boreOf(level, gun) ?: return null
+        val swing = traverse ?: CannonAim.traverseOf(gun.blockState)
+        val mounting = boreOf(level, gun, swing) ?: return null
         val muzzleLevel = mounting.muzzle
         val bore = mounting.direction
 
@@ -183,7 +211,9 @@ object CannonSolver {
             (target.x - muzzle.x) * (target.x - muzzle.x) + (target.z - muzzle.z) * (target.z - muzzle.z)
         )
         val refined = solve(drag, gravity, refinedRange, target.y - muzzle.y, maxSpeed) ?: first
-        return GunSolution(mounting.rear, refined.pitchDegrees, refined.speed, refined.flightTicks, muzzle, bore)
+        return GunSolution(
+            mounting.rear, refined.pitchDegrees, refined.speed, refined.flightTicks, muzzle, bore, swing, range, cosBearing
+        )
     }
 
     private fun pow(base: Double, n: Int): Double {

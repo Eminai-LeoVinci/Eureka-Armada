@@ -97,7 +97,9 @@ object HelmShift {
         val client = Minecraft.getInstance()
         if (pulseTail > 0) pulseTail--
         val seat = client.player?.vehicle as? ShipMountingEntity
-        if (seat == null || !atHelm(seat)) {
+        // (0.1.4) A manned cannon stands up on SHIFT's release too, the way a helm does (CannonClient). On 1.20.1 the
+        // gunner rides Armada's DeckSeat, not a VS2 seat, so the cannon is asked of whatever the player rides.
+        if (!(seat != null && atHelm(seat)) && !CannonClient.manning(client)) {
             if (pulse > 0) {
                 // A pulse cut short by the dismount still shows in the player's crouch, which is worked out from
                 // last tick's SHIFT, so the chord mask outlasts it by a tick or two (12-08 review).
