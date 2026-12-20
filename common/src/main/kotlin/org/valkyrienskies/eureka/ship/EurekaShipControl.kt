@@ -3006,6 +3006,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     @JsonIgnore @Volatile var fireAtWillNextScanAt = 0L
     @JsonIgnore @Volatile var fireAtWillNextShotAt = 0L
 
+    // (0.1.4) Guns this ship's crew swung under Fire at Will, interleaved [breech shipyard pos, traverse, ...], so exactly
+    // those swing back when the target is lost or the order ends, after a relog too. Saved. Game thread only.
+    var fireAtWillSwung: ArrayList<Long> = ArrayList()
+
     // The SHIFT+G wheel (crew/GunOrders). On Mark fires on the captain's G and only then. Neither it nor the name of
     // the captain who gave an order is saved: an order belongs to a captain aboard to give it, so the watch strikes
     // a reloaded Fire at Will, whose captain it cannot know, and a ship comes back at cease fire.
