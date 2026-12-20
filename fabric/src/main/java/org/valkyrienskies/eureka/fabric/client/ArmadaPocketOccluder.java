@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.loader.api.FabricLoader;
@@ -22,8 +23,17 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.KelpBlock;
+import net.minecraft.world.level.block.KelpPlantBlock;
+import net.minecraft.world.level.block.SeaPickleBlock;
+import net.minecraft.world.level.block.SeagrassBlock;
+import net.minecraft.world.level.block.TallSeagrassBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.material.FluidState;
 import org.joml.Matrix4dc;
 import org.joml.Matrix4f;
@@ -122,6 +132,50 @@ import org.valkyrienskies.mod.mixinducks.client.world.ClientChunkCacheDuck;
  * outside of, standing in line on a ray, are one span as well, so the sea between them can go where both are
  * see-through; and the shell makes every span one cell deeper. That is accepted.
  *
+ * <h2>The kelp pass (0.1.4)</h2>
+ * When the server's kelp mower is set to OCCLUDE ({@code kelpMower}, known here through {@link KelpMowerClient}),
+ * ships no longer cut the kelp and seagrass they pass through, and the client hides what stands inside a hull's
+ * dry air instead. Kelp, kelp_plant, seagrass, tall seagrass and sea pickles are all CUTOUT blocks of the world's
+ * chunk mesh, so the same per-pixel restore is run a second time each frame, around the world's cutout layer:
+ * <ol>
+ *   <li>{@link #beginWorldCutout}: right before the world's cutout terrain draws, SAVED takes the colour and
+ *       depth as they stand (the world's solid terrain, and the ship's solid blocks too unless Voxy holds
+ *       them back to the end of the layer), and FRONT, BACK and OWN BACK are drawn exactly as for the
+ *       water.</li>
+ *   <li>The world's cutout terrain draws as it normally would.</li>
+ *   <li>{@link #endWorldCutout}: the same full-screen restore. A pixel where a world cutout fragment landed
+ *       inside a pocket's span gets SAVED colour and depth back; every other pixel is left as it is.</li>
+ * </ol>
+ * The ship's OWN cutout blocks (ladders, lanterns, the wheel, a trapdoor) are never in the way: VS2 draws a
+ * ship's sections for a layer only after the world's lists for that layer. Without Sodium that is once
+ * {@code renderSectionLayer} has returned for the cutout layer, where the restore runs (the RETURN of that call);
+ * with Sodium it is at the command list's flush inside {@code RenderSectionManager.renderLayer}, which comes after
+ * the hook right behind the world's {@code ChunkRenderer.render}, and under Voxy at the end of the whole layer call.
+ * Either way the ship's cutout blocks draw after the restore, on top of the put-back pixels, and depth-test
+ * against them as they would have without the pass.
+ *
+ * <p>Where the first half runs. Without Sodium: the head of {@code renderSectionLayer} for
+ * {@code RenderType.cutout()}, with that call's own matrices and camera (vanilla's cutout_mipped layer, which
+ * holds grass blocks and leaves, has drawn before it and is not touched). With Sodium: the solid layer call
+ * draws Sodium's SOLID pass and then its CUTOUT pass (cutout and cutout_mipped together) as two
+ * {@code renderLayer} calls, and the first half runs right before the world's {@code ChunkRenderer.render} of the
+ * CUTOUT one ({@link #beforeSodiumPass}), with the matrices of that solid layer call
+ * ({@link #solidLayerStarts}) and the camera {@code renderLayer} was given.
+ *
+ * <p>Gate and cost. The pass only runs in OCCLUDE, with {@code submarineOccluder} on, without a shaderpack (and
+ * never in Iris's shadow pass), and only on frames where some ship's pocket reaches into a chunk section whose
+ * palette holds one of those plants ({@link #nearPlants}): a palette lookup per section, no block reads. A frame
+ * that passes the gate costs what a water frame costs: two copies, three boundary passes over meshes that already
+ * exist, one full-screen pass. No chunk is rebuilt, and the pass follows the ship's rendered pose exactly, bob
+ * and roll included. Under a shaderpack it stands down and the plants stay visible inside the hull: the colour
+ * there is the pack's own set of buffers, which this restore cannot put back. Fabulous graphics does not stop it:
+ * the cutout layer is drawn into the main target there too.
+ *
+ * <p>What it costs in looks. For the frame it runs, every world cutout block inside a pocket's span goes, not only
+ * the plants: coral, or grass and flowers inside a hull beached among kelp. A plant outside the hull seen through
+ * a window right behind one inside goes with it. Sodium's CUTOUT pass also holds cutout_mipped (leaves), which the
+ * vanilla path leaves alone. All accepted: the span is the hull's dry interior.
+ *
  * <p>Ported ideas from LGPL-3.0 Valkyrien Skies 2 into this GPL-3.0 project, which the LGPL expressly permits.
  */
 @Environment(EnvType.CLIENT)
@@ -182,6 +236,23 @@ public final class ArmadaPocketOccluder {
      * Whether Sodium draws the chunk layers. It decides where the restore runs: see {@link #endOfLayerCall}.
      */
     private static final boolean SODIUM_LOADED = FabricLoader.getInstance().isModLoaded("sodium");
+    /**
+     * (0.1.4) The kelp pass's ceiling on the chunk sections it asks per ship per frame (see {@link #nearPlants}).
+     * A pocket whose world box reaches more non-empty sections than this is taken to have plants about her: the
+     * pass then draws, rather than a long walk running every frame. 512 sections is a box some 128 blocks wide,
+     * long and deep, well past any hull's dry interior.
+     */
+    private static final int MAX_PLANT_SECTIONS = 512;
+    /**
+     * (0.1.4) The world blocks the kelp pass is for: kelp, kelp_plant, seagrass, tall seagrass and sea pickles,
+     * modded subclasses included. All of them are cutout blocks (ItemBlockRenderTypes). Asked of section palettes
+     * only, never of single blocks.
+     */
+    private static final Predicate<BlockState> HIDDEN_PLANT = state -> {
+        final Block block = state.getBlock();
+        return block instanceof KelpBlock || block instanceof KelpPlantBlock || block instanceof SeagrassBlock
+            || block instanceof TallSeagrassBlock || block instanceof SeaPickleBlock;
+    };
 
     /** Debug view: the restore pass paints the pixels it puts back bright green instead of the saved colour. */
     private static boolean debug = false;
@@ -233,6 +304,34 @@ public final class ArmadaPocketOccluder {
     private static boolean endErrorsChecked = false;
     private static boolean maskBeginErrorsChecked = false;
     private static boolean maskEndErrorsChecked = false;
+
+    // (0.1.4) The kelp pass (see "The kelp pass" in the class comment). It shares the meshes, the scratch textures
+    // and the main-target fields above with the water's restore, which only starts once it has finished, but keeps
+    // its own frame flag, latch and counters.
+    /** Set on the first failure of the kelp pass; on a latch of its own, so the water's restore carries on. */
+    private static boolean kelpBroken = false;
+    /** This frame's world cutout layer is drawing inside the kelp pass's bracket (endWorldCutout closes it). */
+    private static boolean cutoutFrameActive = false;
+    private static boolean kelpBeginErrorsChecked = false;
+    private static boolean kelpEndErrorsChecked = false;
+    private static long kelpFramesDrawn = 0;
+    private static long kelpFramesRestored = 0;
+    /** Kelp frames whose second half did not run in its place (with Sodium: the end hook did not fire). */
+    private static long kelpFramesMissedEnd = 0;
+    /** Solid layer calls in OCCLUDE in which Sodium's cutout pass was never seen by the first-half hook. */
+    private static long kelpHookMissing = 0;
+    private static int lastKelpShips = 0;
+    private static boolean warnedKelpMissedEnd = false;
+    private static boolean warnedKelpHook = false;
+    // With Sodium: the matrices of this frame's solid layer call, which draws Sodium's cutout pass as well, kept
+    // for the first half; whether they are this frame's; and whether its cutout pass reached the first-half hook.
+    private static final Matrix4f SODIUM_MODEL_VIEW = new Matrix4f();
+    private static final Matrix4f SODIUM_PROJECTION = new Matrix4f();
+    private static boolean sodiumMatricesValid = false;
+    private static boolean sodiumCutoutSeen = false;
+    /** Sodium's {@code DefaultTerrainRenderPasses.CUTOUT}, looked up once by name (no compile-time Sodium). */
+    private static Object sodiumCutoutPass = null;
+    private static boolean sodiumCutoutLookedUp = false;
 
     private static final class ShipMesh {
         /** The boundary on the GPU; null while the ship has no dry air, or has not been read yet. */
@@ -391,7 +490,21 @@ public final class ArmadaPocketOccluder {
             + " framesRestored=" + framesRestored
             + " framesMissedEnd=" + framesMissedEnd + " framesForeignTarget=" + framesForeignTarget
             + " shaderMask=" + (maskBroken ? "BROKEN" : EurekaConfig.CLIENT.getSubmarineShaderMask())
+            + " kelpHide=" + kelpState(shaderPack) + " kelpActive=" + lastKelpShips
+            + " kelpFramesDrawn=" + kelpFramesDrawn + " kelpFramesRestored=" + kelpFramesRestored
+            + " kelpMissedEnd=" + kelpFramesMissedEnd + " kelpHookMissing=" + kelpHookMissing
             + statusNote(shaderPack, withGeometry);
+    }
+
+    /** (0.1.4) What the kelp pass is doing, for {@code /vs sub-status}. */
+    private static String kelpState(final boolean shaderPack) {
+        if (kelpBroken) {
+            return "BROKEN";
+        }
+        if (!KelpMowerClient.getOcclude()) {
+            return "off(server " + KelpMowerClient.getMode() + ")";
+        }
+        return shaderPack ? "standsDown(shaderpack)" : "on";
     }
 
     /** Why nothing is being restored right now, if nothing is. */
@@ -452,7 +565,8 @@ public final class ArmadaPocketOccluder {
             return;
         }
         // Standing down, nothing consumes the pocket meshes, so the ships are not read either; the scans resume
-        // the moment something does.
+        // the moment something does. (0.1.4) Under Fabulous graphics the kelp pass can still use them, and then
+        // reads the ships itself (beginWorldCutout).
         final boolean shaderPack = SubAirClient.shaderPackInUse();
         if (!occluderLive(shaderPack)) {
             return;
@@ -471,7 +585,7 @@ public final class ArmadaPocketOccluder {
             if (shaderPack) {
                 beginMaskInner(level, modelView, projection, camX, camY, camZ);
             } else {
-                beginInner(level, modelView, projection, camX, camY, camZ);
+                beginInner(level, modelView, projection, camX, camY, camZ, false);
             }
         } catch (final Throwable t) {
             fail(t, shaderPack);
@@ -551,7 +665,7 @@ public final class ArmadaPocketOccluder {
             if (mask) {
                 endMaskInner();
             } else {
-                endInner();
+                endInner(false);
             }
         } catch (final Throwable t) {
             fail(t, mask);
@@ -600,13 +714,197 @@ public final class ArmadaPocketOccluder {
             : "Pocket occluder failed and has been disabled for this session", t);
     }
 
+    // region kelp pass hooks (0.1.4)
+
+    /**
+     * (0.1.4) The head of {@code LevelRenderer.renderSectionLayer} for the solid layer. With Sodium that one call
+     * draws Sodium's SOLID pass and then its CUTOUT pass, with these matrices; they are kept for
+     * {@link #beforeSodiumPass}, which has only the camera to hand. Without Sodium nothing happens here.
+     */
+    public static void solidLayerStarts(final Matrix4f modelView, final Matrix4f projection) {
+        if (!SODIUM_LOADED) {
+            return;
+        }
+        SODIUM_MODEL_VIEW.set(modelView);
+        SODIUM_PROJECTION.set(projection);
+        sodiumMatricesValid = true;
+        sodiumCutoutSeen = false;
+    }
+
+    /**
+     * (0.1.4) With Sodium: right before {@code RenderSectionManager.renderLayer} draws the world's lists for one
+     * pass ({@code pass} is its {@code TerrainRenderPass}, the camera its arguments). For the CUTOUT pass of this
+     * frame's solid layer call, the kelp pass's first half runs here: after the world's solid terrain (and the
+     * ship's, which VS2 drew at the SOLID pass's flush), before the world's cutout terrain.
+     */
+    public static void beforeSodiumPass(final Object pass, final double camX, final double camY, final double camZ) {
+        if (!sodiumMatricesValid || pass == null || pass != sodiumCutoutPass()) {
+            return;
+        }
+        sodiumCutoutSeen = true;
+        beginWorldCutout(SODIUM_MODEL_VIEW, SODIUM_PROJECTION, camX, camY, camZ);
+    }
+
+    /**
+     * (0.1.4) {@code renderSectionLayer} has returned for the solid layer. With Sodium the kelp pass's frame is
+     * over by now: a frame still open means the end hook never fired, so it is dropped and counted (nothing is
+     * restored after the ship's own cutout blocks have drawn). In OCCLUDE, a call in which Sodium's cutout pass
+     * never reached the first-half hook is counted too: a Sodium build that draws its layers differently, and
+     * the kelp inside a hull is then not hidden.
+     */
+    public static void solidLayerEnds() {
+        if (!SODIUM_LOADED) {
+            return;
+        }
+        sodiumMatricesValid = false;
+        if (cutoutFrameActive) {
+            cutoutFrameActive = false;
+            kelpFramesMissedEnd++;
+            if (!warnedKelpMissedEnd) {
+                warnedKelpMissedEnd = true;
+                LOGGER.warn("Pocket occluder: the hook after Sodium's world cutout lists did not fire, so the kelp "
+                    + "inside a hull is not being hidden (see /vs sub-status)");
+            }
+        }
+        if (!sodiumCutoutSeen && KelpMowerClient.getOcclude() && !kelpBroken) {
+            kelpHookMissing++;
+            if (!warnedKelpHook) {
+                warnedKelpHook = true;
+                LOGGER.warn("Pocket occluder: Sodium's cutout pass did not reach the kelp pass's hook, so the kelp "
+                    + "inside a hull is not being hidden with this Sodium (see /vs sub-status)");
+            }
+        }
+    }
+
+    /** (0.1.4) The head of {@code renderSectionLayer} for the cutout layer: the first half without Sodium. */
+    public static void cutoutLayerStarts(final Matrix4f modelView, final Matrix4f projection,
+        final double camX, final double camY, final double camZ) {
+        if (!SODIUM_LOADED) {
+            beginWorldCutout(modelView, projection, camX, camY, camZ);
+        }
+    }
+
+    /**
+     * (0.1.4) {@code renderSectionLayer} has returned for the cutout layer. Without Sodium that is the moment
+     * between the world's cutout terrain and the ship's own cutout sections, and the restore runs here. With
+     * Sodium the layer call drew nothing (its cutout pass ran inside the solid one).
+     */
+    public static void cutoutLayerEnds() {
+        if (!SODIUM_LOADED) {
+            endWorldCutout();
+        }
+    }
+
+    /**
+     * (0.1.4) Right before the world's cutout terrain draws: the first half of the kelp pass (see the class
+     * comment). {@code modelView} and {@code projection} are the matrices that layer is drawn with and
+     * {@code camX}, {@code camY}, {@code camZ} the camera position its sections are offset by.
+     */
+    public static void beginWorldCutout(final Matrix4f modelView, final Matrix4f projection,
+        final double camX, final double camY, final double camZ) {
+        cutoutFrameActive = false;
+        lastKelpShips = 0;
+        // Cheapest first: outside OCCLUDE (the usual case) this is one volatile read.
+        if (!KelpMowerClient.getOcclude() || kelpBroken || broken || !EurekaConfig.CLIENT.getSubmarineOccluder()) {
+            return;
+        }
+        final ClientLevel level = Minecraft.getInstance().level;
+        if (level == null) {
+            return;
+        }
+        if (lastLevel != level) {
+            clear();
+            lastLevel = level;
+        }
+        // Under a shaderpack the colour is the pack's own set of buffers: stand down, and the plants stay visible.
+        // Iris's shadow pass only exists with a pack, but is asked anyway: nothing here belongs in a shadow map.
+        if (SubAirClient.shaderPackInUse() || SubAirClient.renderingShadowPass()) {
+            return;
+        }
+        // The water's first half reads the ships' blocks every frame, a slice at a time. It stands down under
+        // Fabulous graphics, where this pass still runs, so here alone the reads are carried on (never twice a
+        // frame: the water's half then returns before its own reads).
+        if (Minecraft.useShaderTransparency() && !tickBroken) {
+            try {
+                tickPockets(level);
+            } catch (final Throwable t) {
+                tickBroken = true;
+                LOGGER.error("Pocket scan failed and has been disabled for this session", t);
+            }
+        }
+        try {
+            beginInner(level, modelView, projection, camX, camY, camZ, true);
+        } catch (final Throwable t) {
+            failKelp(t);
+        }
+    }
+
+    /**
+     * (0.1.4) Right after the world's cutout terrain drew, and before VS2 draws the ship's own cutout blocks: the
+     * kelp pass's restore. With Sodium this is called after the world's lists of every pass; only the one the
+     * first half ran for has a frame open.
+     */
+    public static void endWorldCutout() {
+        if (!cutoutFrameActive) {
+            return;
+        }
+        cutoutFrameActive = false;
+        try {
+            endInner(true);
+        } catch (final Throwable t) {
+            failKelp(t);
+        }
+    }
+
+    /**
+     * (0.1.4) The kelp pass failed: it is off for the session, on its own latch. The scratch textures go too
+     * (they are rebuilt the next time the water's restore needs them), so that whatever state the failure left
+     * them in cannot carry over into that pass; the pocket meshes stay.
+     */
+    private static void failKelp(final Throwable t) {
+        kelpBroken = true;
+        cutoutFrameActive = false;
+        lastKelpShips = 0;
+        try {
+            ArmadaPocketGl.releaseScratch();
+        } catch (final Throwable ignored) {
+            // already failing; the water's pass rebuilds or fails on its own
+        }
+        LOGGER.error("Pocket occluder's kelp pass failed and has been disabled for this session", t);
+    }
+
+    /**
+     * (0.1.4) Sodium's {@code DefaultTerrainRenderPasses.CUTOUT}, looked up by name the first time it is asked
+     * for (only ever from the Sodium hook, so Sodium is there); null if this Sodium has none.
+     */
+    private static Object sodiumCutoutPass() {
+        if (!sodiumCutoutLookedUp) {
+            sodiumCutoutLookedUp = true;
+            try {
+                sodiumCutoutPass = Class.forName(
+                        "net.caffeinemc.mods.sodium.client.render.chunk.terrain.DefaultTerrainRenderPasses")
+                    .getField("CUTOUT").get(null);
+            } catch (final Throwable t) {
+                LOGGER.warn("Pocket occluder: Sodium's cutout pass was not found, so the kelp inside a hull is not "
+                    + "hidden with this Sodium", t);
+            }
+        }
+        return sodiumCutoutPass;
+    }
+
+    // endregion
+
     /**
      * Which pockets straddle the surface this frame, where each is drawn, and which of them the camera is
      * inside of. {@code mask} is the shaderpack path, which also needs the slabs of sea level beside them.
-     * False = nothing to do.
+     * (0.1.4) {@code plants} is the kelp pass: the pockets taken are then those that reach into a chunk section
+     * holding kelp, seagrass or sea pickles ({@link #nearPlants}), whether the surface passes through them or not
+     * (a dived submarine in a kelp forest), and the water's own status fields are left alone. False = nothing to
+     * do.
      */
     private static boolean prepareFrame(final ClientLevel level, final Matrix4f modelView,
-        final Matrix4f projection, final double camX, final double camY, final double camZ, final boolean mask) {
+        final Matrix4f projection, final double camX, final double camY, final double camZ, final boolean mask,
+        final boolean plants) {
         FRAME_FRONT.clear();
         FRAME_BACK.clear();
         FRAME_OWN_BACK.clear();
@@ -629,7 +927,9 @@ public final class ArmadaPocketOccluder {
             // above the sea, or fully under it, is skipped -- and costs nothing.
             final ShipTransform xform = (ship instanceof final ClientShip cs)
                 ? cs.getRenderTransform() : ship.getTransform();
-            if (!straddlesSurface(level, xform.getShipToWorld(), mesh, scratch)) {
+            // (0.1.4) For the kelp pass: only a pocket with those plants about her has anything to undo.
+            if (plants ? !nearPlants(level, xform.getShipToWorld(), mesh, scratch)
+                : !straddlesSurface(level, xform.getShipToWorld(), mesh, scratch)) {
                 continue;
             }
             // Is the camera inside THIS pocket? Decided in the render pose the faces are drawn in. The ticked
@@ -683,6 +983,11 @@ public final class ArmadaPocketOccluder {
                 }
                 FRAME_SHIPS.add(mesh);
             }
+        }
+        if (plants) {
+            // (0.1.4) The kelp pass keeps its own count; mask is never set for it, so there are no slabs.
+            lastKelpShips = FRAME_BACK.size() + FRAME_OWN_BACK.size();
+            return lastKelpShips != 0;
         }
         lastActiveShips = FRAME_BACK.size() + FRAME_OWN_BACK.size();
         if (lastActiveShips == 0) {
@@ -752,16 +1057,20 @@ public final class ArmadaPocketOccluder {
         return touches || SubAir.dryKindAt(level, cell) != null;
     }
 
-    /** The first half of the per-pixel colour + depth restore described in the class comment. */
+    /**
+     * The first half of the per-pixel colour + depth restore described in the class comment. (0.1.4)
+     * {@code plants}: the kelp pass's first half, before the world's cutout layer, with its own gate, frame flag,
+     * error check and counters; the passes themselves are the same.
+     */
     private static void beginInner(final ClientLevel level, final Matrix4f modelView, final Matrix4f projection,
-        final double camX, final double camY, final double camZ) {
+        final double camX, final double camY, final double camZ, final boolean plants) {
         final RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
         final int width = main.width;
         final int height = main.height;
         if (!main.useDepth || width <= 0 || height <= 0) {
             return;
         }
-        if (!prepareFrame(level, modelView, projection, camX, camY, camZ, false)) {
+        if (!prepareFrame(level, modelView, projection, camX, camY, camZ, false, plants)) {
             return;
         }
         // What is saved and put back is the main target. If this layer is being drawn into anything else (some
@@ -770,7 +1079,7 @@ public final class ArmadaPocketOccluder {
             framesForeignTarget++;
             return;
         }
-        final boolean checkErrors = !beginErrorsChecked;
+        final boolean checkErrors = plants ? !kelpBeginErrorsChecked : !beginErrorsChecked;
         if (checkErrors) {
             ArmadaPocketGl.drainErrors();
         }
@@ -778,7 +1087,8 @@ public final class ArmadaPocketOccluder {
         ArmadaPocketGl.saveState();
         try {
             ArmadaPocketGl.ensureScratch(main.getColorTextureId(), main.getDepthTextureId(), width, height);
-            // 1. Remember colour and depth as they stand before the world's water draws.
+            // 1. Remember colour and depth as they stand before the world's water draws (the kelp pass: before
+            //    the world's cutout terrain draws).
             ArmadaPocketGl.snapshot(main.frameBufferId);
             // 2. The pocket spans per pixel: nearest boundary face into FRONT and the far side into BACK for
             //    the hulls the camera is outside of, the far side into OWN BACK for the one it is inside of.
@@ -791,48 +1101,68 @@ public final class ArmadaPocketOccluder {
         if (checkErrors) {
             // A driver that refuses the depth copy (the two formats did not come out identical) says so only
             // here. SAVED would then hold nothing worth putting back, so this is a failure, not a skipped frame.
-            beginErrorsChecked = true;
+            if (plants) {
+                kelpBeginErrorsChecked = true;
+            } else {
+                beginErrorsChecked = true;
+            }
             final int error = ArmadaPocketGl.takeError();
             if (error != 0) {
                 throw new IllegalStateException("GL error 0x" + Integer.toHexString(error)
-                    + " in the first pocket span passes (" + width + "x" + height + ")");
+                    + " in the first pocket span passes" + (plants ? " of the kelp pass" : "")
+                    + " (" + width + "x" + height + ")");
             }
         }
         frameFramebuffer = main.frameBufferId;
         frameWidth = width;
         frameHeight = height;
-        frameActive = true;
-        framesDrawn++;
+        if (plants) {
+            cutoutFrameActive = true;
+            kelpFramesDrawn++;
+        } else {
+            frameActive = true;
+            framesDrawn++;
+        }
     }
 
-    private static void endInner() {
+    /** The second half: the restore. (0.1.4) {@code plants}: the kelp pass's, after the world's cutout layer. */
+    private static void endInner(final boolean plants) {
         final RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
         // The main target was rebuilt between the two halves (a resize): what was saved no longer fits it.
         if (main.frameBufferId != frameFramebuffer || main.width != frameWidth || main.height != frameHeight) {
             return;
         }
-        final boolean checkErrors = !endErrorsChecked;
+        final boolean checkErrors = plants ? !kelpEndErrorsChecked : !endErrorsChecked;
         if (checkErrors) {
             ArmadaPocketGl.drainErrors();
         }
         ArmadaPocketGl.saveState();
         try {
-            // The depth as the translucent pass left it. Sampled by the restore shader, which cannot read the
-            // attachment it is writing.
+            // The depth as the translucent pass (the kelp pass: the cutout layer) left it. Sampled by the restore
+            // shader, which cannot read the attachment it is writing.
             ArmadaPocketGl.copyCurrentDepth(frameFramebuffer);
             ArmadaPocketGl.restore(frameFramebuffer, debug);
         } finally {
             ArmadaPocketGl.restoreState();
         }
         if (checkErrors) {
-            endErrorsChecked = true;
+            if (plants) {
+                kelpEndErrorsChecked = true;
+            } else {
+                endErrorsChecked = true;
+            }
             final int error = ArmadaPocketGl.takeError();
             if (error != 0) {
                 throw new IllegalStateException("GL error 0x" + Integer.toHexString(error)
-                    + " in the first pocket restore pass (" + frameWidth + "x" + frameHeight + ")");
+                    + " in the first pocket restore pass" + (plants ? " of the kelp pass" : "")
+                    + " (" + frameWidth + "x" + frameHeight + ")");
             }
         }
-        framesRestored++;
+        if (plants) {
+            kelpFramesRestored++;
+        } else {
+            framesRestored++;
+        }
     }
 
     /**
@@ -869,7 +1199,7 @@ public final class ArmadaPocketOccluder {
         if (!main.useDepth || width <= 0 || height <= 0) {
             return;
         }
-        if (!prepareFrame(level, modelView, projection, camX, camY, camZ, true)) {
+        if (!prepareFrame(level, modelView, projection, camX, camY, camZ, true, false)) {
             return;
         }
         final boolean checkErrors = !maskBeginErrorsChecked;
@@ -1088,6 +1418,74 @@ public final class ArmadaPocketOccluder {
             }
         }
         return Double.NaN;
+    }
+
+    /**
+     * (0.1.4) The kelp pass's gate: does this pocket reach into a world chunk section that holds kelp, seagrass
+     * or sea pickles ({@link #HIDDEN_PLANT})? The box is the pocket's ship-space box, grown by one cell where she
+     * has a shell (her span reaches that far), through her render pose: the world box of its eight corners,
+     * conservative for a rolled hull. Each section under it is asked through its palette
+     * ({@code LevelChunkSection.maybeHas}): no block is read, and a palette can only over-answer (a state taken
+     * away stays in it until the section is rewritten), which costs a pass that restores nothing, never a plant
+     * left showing. Sections all air, and chunks this client does not have, are passed over; nothing is loaded.
+     * Past {@link #MAX_PLANT_SECTIONS} sections that hold anything the answer is yes without looking further.
+     * Asked per ship per frame, so a fast ship never outruns it.
+     */
+    private static boolean nearPlants(final ClientLevel level, final Matrix4dc shipToWorld, final ShipMesh mesh,
+        final Vector3d scratch) {
+        final int grow = mesh.shell != null ? 1 : 0;
+        double minX = Double.MAX_VALUE;
+        double maxX = -Double.MAX_VALUE;
+        double minY = Double.MAX_VALUE;
+        double maxY = -Double.MAX_VALUE;
+        double minZ = Double.MAX_VALUE;
+        double maxZ = -Double.MAX_VALUE;
+        for (int corner = 0; corner < 8; corner++) {
+            shipToWorld.transformPosition(
+                (corner & 1) != 0 ? mesh.maxX + grow : mesh.minX - grow,
+                (corner & 2) != 0 ? mesh.maxY + grow : mesh.minY - grow,
+                (corner & 4) != 0 ? mesh.maxZ + grow : mesh.minZ - grow, scratch);
+            minX = Math.min(minX, scratch.x);
+            maxX = Math.max(maxX, scratch.x);
+            minY = Math.min(minY, scratch.y);
+            maxY = Math.max(maxY, scratch.y);
+            minZ = Math.min(minZ, scratch.z);
+            maxZ = Math.max(maxZ, scratch.z);
+        }
+        // Section coordinates; the world's sections run from getMinSection() up to getMaxSection(), exclusive
+        // (1.21.11 renames these to getMinSectionY()/getMaxSectionY(), inclusive).
+        final int sectionX0 = Mth.floor(minX) >> 4;
+        final int sectionX1 = Mth.floor(maxX) >> 4;
+        final int sectionZ0 = Mth.floor(minZ) >> 4;
+        final int sectionZ1 = Mth.floor(maxZ) >> 4;
+        final int sectionY0 = Math.max(level.getMinSection(), Mth.floor(minY) >> 4);
+        final int sectionY1 = Math.min(level.getMaxSection() - 1, Mth.floor(maxY) >> 4);
+        if (sectionY0 > sectionY1) {
+            return false;
+        }
+        // The same ceiling on the chunk columns walked, so a vast box cannot make the walk itself long.
+        if ((long) (sectionX1 - sectionX0 + 1) * (sectionZ1 - sectionZ0 + 1) > MAX_PLANT_SECTIONS) {
+            return true;
+        }
+        int asked = 0;
+        for (int sectionX = sectionX0; sectionX <= sectionX1; sectionX++) {
+            for (int sectionZ = sectionZ0; sectionZ <= sectionZ1; sectionZ++) {
+                final LevelChunk chunk = level.getChunkSource().getChunkNow(sectionX, sectionZ);
+                if (chunk == null) {
+                    continue;
+                }
+                for (int sectionY = sectionY0; sectionY <= sectionY1; sectionY++) {
+                    final LevelChunkSection section = chunk.getSection(chunk.getSectionIndexFromSectionY(sectionY));
+                    if (section.hasOnlyAir()) {
+                        continue;
+                    }
+                    if (++asked > MAX_PLANT_SECTIONS || section.maybeHas(HIDDEN_PLANT)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     // endregion
@@ -1445,6 +1843,9 @@ private static final Direction[] SIDES = Direction.values();
         frameMask = false;
         lastActiveShips = 0;
         lastLevelY = Double.NaN;
+        // (0.1.4) The kelp pass's frame goes with them (its counters and latch stay for /vs sub-status).
+        cutoutFrameActive = false;
+        lastKelpShips = 0;
         ArmadaPocketGl.releaseScratch();
         lastLevel = null;
     }

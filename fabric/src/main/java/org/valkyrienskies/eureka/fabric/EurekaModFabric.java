@@ -71,6 +71,7 @@ import org.valkyrienskies.eureka.pirate.PirateGunnery;
 import org.valkyrienskies.eureka.pirate.PirateShips;
 import org.valkyrienskies.eureka.ship.ShipFoundering;
 import org.valkyrienskies.eureka.ship.ShipMarine;
+import org.valkyrienskies.eureka.ship.ShipPlantMower;
 import org.valkyrienskies.eureka.ship.ShipWreck;
 import org.valkyrienskies.eureka.command.ShipTemplateCommand;
 import org.valkyrienskies.eureka.command.ShipWeightCommand;
@@ -147,6 +148,8 @@ public class EurekaModFabric implements ModInitializer {
         ArmadaNetworkingFabric.INSTANCE.registerCommon();
         // (0.1.4) Players manning cannons: the gun controls, the gunner's HUD line and the ammo menu.
         CannonNetworkingFabric.INSTANCE.registerCommon();
+        // (0.1.4) The server's kelp mower mode, for clients that hide kelp inside a ship's dry air (OCCLUDE).
+        KelpMowerNetworkingFabric.INSTANCE.registerCommon();
         // (0.1.4) The lingering ship potions' clouds: one small snapshot per level for the client to draw.
         MarineNetworkingFabric.INSTANCE.registerCommon();
 
@@ -162,6 +165,9 @@ public class EurekaModFabric implements ModInitializer {
         CannonNetworkingFabric.INSTANCE.registerServer();
         // (0.1.4) Players manning cannons: seats that ended, guns that broke, and the gunners' HUD lines.
         ServerTickEvents.END_SERVER_TICK.register(server -> org.valkyrienskies.eureka.cannon.CannonMounts.INSTANCE.tick(server));
+        // (0.1.4) Moving ships cut the kelp, cactus and sugar cane their hulls pass through (kelpMower). Once per server
+        // tick, over every loaded ship in every dimension; VS2's own mower is switched off (SERVER_STARTED below).
+        ServerTickEvents.END_SERVER_TICK.register(ShipPlantMower::tick);
 
         // Per server-world tick: (1) re-establish persisted armada bonds after a world reload -- the child-side
         // bind is saved on the ArmadaShipControl attachment, but the runtime weld that holds each child isn't, so
@@ -216,6 +222,10 @@ public class EurekaModFabric implements ModInitializer {
         // does, which is the one moment both are true. See PirateWorldgen.
         ServerLifecycleEvents.SERVER_STARTING.register(PirateWorldgen.INSTANCE::apply);
 
+        // (0.1.4) Armada runs the plant mower now, so the VS2 port's own one is switched off for the run: once VS2's
+        // server config has been read (it loads as the server starts), and again by the mower's tick after a reload.
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> ShipPlantMower.silenceVs2Mower());
+
         // A Ship Bottle still in the air when its thrower leaves goes straight into their inventory: from
         // MixinPlayerListBottlesHome for a player leaving, and from SERVER_STOPPING below for a shutdown, both on
         // the server thread and before the player is saved. Under a return cap of -1 (or for a player leaving
@@ -223,6 +233,8 @@ public class EurekaModFabric implements ModInitializer {
         // JOIN fires from inside PlayerList.placeNewPlayer, on the server thread.
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             BottleAnchors.wake(handler.player);
+            // (0.1.4) Tell the client the kelp mower mode, which decides whether it hides kelp inside dry air.
+            ShipPlantMower.sendMode(handler.player);
         });
 
         // Crewman overboard bookkeeping lives for one server session.
@@ -344,6 +356,8 @@ public class EurekaModFabric implements ModInitializer {
             // now, so VS renders and interpolates them natively -- no client-side render-follow needed.
             ArmadaNetworkingFabric.INSTANCE.registerClient();
             CannonNetworkingFabric.INSTANCE.registerClient();
+            // (0.1.4) The server's kelp mower mode, kept in KelpMowerClient.
+            KelpMowerNetworkingFabric.INSTANCE.registerClient();
             // (0.1.4) The lingering ship potions' clouds, drawn by MarineCloudsClient once a client tick.
             MarineNetworkingFabric.INSTANCE.registerClient();
 

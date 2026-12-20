@@ -15,6 +15,8 @@ import net.minecraft.network.chat.Component
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaConfigLoader
 import org.valkyrienskies.eureka.item.ChanceSpec
+import org.valkyrienskies.eureka.ship.KelpMowerMode
+import org.valkyrienskies.eureka.ship.ShipPlantMower
 import org.valkyrienskies.mod.common.config.VSGameConfig
 import org.valkyrienskies.mod.util.logger
 import kotlin.reflect.KMutableProperty0
@@ -46,7 +48,36 @@ object ArmadaTuningCommand {
                 .then(waves())
                 .then(shipwright())
                 .then(bottles())
+                .then(kelpMower())
         )
+    }
+
+    /**
+     * (0.1.4) /armada kelp-mower [on|off|occlude]: what a moving ship does to the plants her hull passes through
+     * ([ShipPlantMower], the kelpMower setting). on cuts kelp, cactus and sugar cane, off cuts nothing, occlude cuts
+     * cactus and sugar cane and leaves kelp and seagrass for clients to hide inside her dry air. Saved to the config,
+     * read by the mower on its next tick, and sent to every player at once, since clients draw the occlude mode.
+     */
+    private fun kelpMower(): LiteralArgumentBuilder<CommandSourceStack> {
+        val cfg = EurekaConfig.SERVER
+        fun shown(mode: KelpMowerMode) = when (mode) {
+            KelpMowerMode.ON -> "on (ships cut kelp, cactus and sugar cane)"
+            KelpMowerMode.OFF -> "off (ships cut no plants)"
+            KelpMowerMode.OCCLUDE -> "occlude (kelp and seagrass are hidden inside a ship's dry air, cactus and sugar cane are cut)"
+        }
+        val node = literal("kelp-mower")
+            .requires { gate(it) }
+            .executes { show(it, "kelp-mower", shown(cfg.kelpMower)) }
+        for (mode in KelpMowerMode.entries) {
+            node.then(
+                literal(mode.word).executes { ctx ->
+                    val result = store(ctx, "kelp-mower", { cfg.kelpMower = mode }, shown(mode))
+                    ShipPlantMower.broadcastMode(ctx.source.server)
+                    result
+                }
+            )
+        }
+        return node
     }
 
     /**

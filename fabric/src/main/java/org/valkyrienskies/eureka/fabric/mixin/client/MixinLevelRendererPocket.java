@@ -29,6 +29,16 @@ import org.valkyrienskies.eureka.fabric.client.SubFogClient;
  * call has returned for it, so the water comes off before the hull's glass goes on. With Sodium VS2 draws the
  * ship's sections INSIDE this call, and the restore runs from {@link MixinRenderSectionManagerPocket} instead;
  * RETURN then only checks that it did. {@code ArmadaPocketOccluder.endOfLayerCall} tells the two apart.
+ *
+ * <p>(0.1.4) The kelp pass (kelp and seagrass inside a hull's dry air, when the server's kelpMower is OCCLUDE)
+ * brackets the world's CUTOUT terrain the same way, from the same two handlers. Without Sodium: HEAD and RETURN
+ * of the call for {@code RenderType.cutout()}, which is where kelp, seagrass and sea pickles are drawn; VS2 draws
+ * the ship's own cutout sections after that call has returned, so they are not touched. With Sodium the cutout
+ * call draws nothing: Sodium draws its cutout pass inside the call for {@code RenderType.solid()}, so HEAD of that
+ * call only keeps its matrices for the first half (which runs inside Sodium's layer, see
+ * {@link MixinRenderSectionManagerPocket}) and RETURN of it checks that the pass's two halves both ran. The
+ * occluder's methods tell the two pipelines apart themselves. No new target: the same method, descriptor and
+ * points as before, only more layers looked at.
  */
 @Mixin(LevelRenderer.class)
 public abstract class MixinLevelRendererPocket {
@@ -40,6 +50,12 @@ public abstract class MixinLevelRendererPocket {
         if (renderType == RenderType.translucent()) {
             SubFogClient.surfaceFog(frustumMatrix, projectionMatrix, x, y, z);
             ArmadaPocketOccluder.beginWorldTranslucent(frustumMatrix, projectionMatrix, x, y, z);
+        } else if (renderType == RenderType.solid()) {
+            // (0.1.4) With Sodium this call also draws the cutout pass: keep its matrices for the kelp pass.
+            ArmadaPocketOccluder.solidLayerStarts(frustumMatrix, projectionMatrix);
+        } else if (renderType == RenderType.cutout()) {
+            // (0.1.4) Without Sodium: the kelp pass's first half, right before the world's cutout terrain.
+            ArmadaPocketOccluder.cutoutLayerStarts(frustumMatrix, projectionMatrix, x, y, z);
         }
     }
 
@@ -49,6 +65,12 @@ public abstract class MixinLevelRendererPocket {
         final Matrix4f frustumMatrix, final Matrix4f projectionMatrix, final CallbackInfo ci) {
         if (renderType == RenderType.translucent()) {
             ArmadaPocketOccluder.endOfLayerCall();
+        } else if (renderType == RenderType.solid()) {
+            // (0.1.4) With Sodium: the kelp pass's frame is over, or is dropped and counted.
+            ArmadaPocketOccluder.solidLayerEnds();
+        } else if (renderType == RenderType.cutout()) {
+            // (0.1.4) Without Sodium: the kelp pass's restore, before VS2 draws the ship's own cutout blocks.
+            ArmadaPocketOccluder.cutoutLayerEnds();
         }
     }
 }

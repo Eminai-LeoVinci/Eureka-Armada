@@ -1,6 +1,8 @@
 package org.valkyrienskies.eureka
 
+import com.fasterxml.jackson.annotation.JsonFormat
 import com.github.imifou.jsonschema.module.addon.annotation.JsonSchema
+import org.valkyrienskies.eureka.ship.KelpMowerMode
 
 object EurekaConfig {
     @JvmField
@@ -295,7 +297,9 @@ object EurekaConfig {
                 "dry interior is put back per pixel right after the world's water is drawn, with or without " +
                 "Sodium. Under a shaderpack only the depth mask below (submarineShaderMask) keeps the water " +
                 "out, and under Fabulous graphics it stands down: the sea still shows inside the hull at the " +
-                "waterline there. Default true."
+                "waterline there. (0.1.4) While the server's kelpMower is OCCLUDE it also hides the world's kelp, " +
+                "seagrass and sea pickles that stand inside a ship's dry air, with or without Sodium and under " +
+                "Fabulous graphics too, but not under a shaderpack, where they stay visible. Default true."
         )
         var submarineOccluder = true
 
@@ -3346,6 +3350,31 @@ object EurekaConfig {
         var pirateGunnerReturnSeconds = 15.0
         // endregion
 
+        // endregion
+
+        // region Ships and plants (0.1.4)
+        // What a ship does to the plants in her way. The mower (ShipPlantMower) moved into Armada from the VS2 port,
+        // whose own copy (shipsDestroyPlants in VS2's server config) Armada switches off while the game runs. The
+        // foliage switch is read by EurekaWeights, Armada's block-type provider to VS2's physics.
+
+        // The mode is read in any case (on, On, ON). Jackson 2.14 (the one VS2 bundles) reads enum values case-blind under
+        // ACCEPT_CASE_INSENSITIVE_PROPERTIES, not _VALUES (tested in a plain JVM 12-16); both are given, for later versions.
+        @field:JsonFormat(
+            with = [JsonFormat.Feature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, JsonFormat.Feature.ACCEPT_CASE_INSENSITIVE_VALUES]
+        )
+        @JsonSchema(
+            description = "What a moving ship does to the plants her hull passes through. ON: she cuts kelp, cactus " +
+                "and sugar cane away quietly, nothing dropped, and with them the rest of the plant above the cut " +
+                "(the rest of a kelp strand, a cactus, a stand of cane); what is below stays, and a kelp stump is " +
+                "given a tip that no longer grows. Kelp standing in her dry hold is cut too. OFF: ships cut no " +
+                "plants. OCCLUDE: kelp and seagrass are left standing, and each player's game hides the kelp, " +
+                "seagrass and sea pickles that stand inside her dry air (hull air or sub air) from view; outside " +
+                "her they show as usual. They are not hidden under a shaderpack, or for a player who has " +
+                "submarineOccluder switched off. Cactus and sugar cane are still cut. Seagrass is never cut. A parked " +
+                "ship cuts nothing. ON, OFF or OCCLUDE, in any case; any other value fails the file's load, like " +
+                "any typo. /armada kelp-mower changes it while playing. Default ON."
+        )
+        var kelpMower = KelpMowerMode.ON
         // endregion
 
         // Armada world collision is engine-resolved: a child is welded to its parent by a rigid VSFixedJoint and
