@@ -30,6 +30,8 @@ import org.valkyrienskies.eureka.crew.CrewRoll
 import org.valkyrienskies.eureka.crew.CrewOperations
 import org.valkyrienskies.eureka.crew.ShipStores
 import org.valkyrienskies.eureka.fabric.PathNetworkingFabric
+import org.valkyrienskies.eureka.gui.PadMenu
+import org.valkyrienskies.eureka.gui.PadMenus
 import org.valkyrienskies.eureka.gui.ScrollNotches
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmButton
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmIconButton
@@ -62,7 +64,7 @@ import kotlin.math.abs
  * widgets appear only on the card, where there is text to type and focus to manage.
  */
 @Environment(EnvType.CLIENT)
-class CrewManifestScreen private constructor(private var snapshot: CrewManifest.Snapshot) : Screen(TITLE) {
+class CrewManifestScreen private constructor(private var snapshot: CrewManifest.Snapshot) : Screen(TITLE), PadMenu {
 
     private var left = 0
     private var top = 0
@@ -884,6 +886,38 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         return true
     }
 
+    /**
+     * (0.1.4) The D-pad's up / down with Controlify installed (its cursor snap, which Armada's compat hands here first):
+     * scroll whatever list is in view, a row a press and repeating while held. That is the roster, a crew's articles,
+     * the crews list, the Operations body, or an open dropdown. A card with no dropdown open, and the fuel pop-up, have
+     * no list: false, and there the D-pad snaps the cursor between the buttons as usual.
+     */
+    override fun padScroll(notches: Int): Boolean {
+        val list = when {
+            openCard != null -> cardAmmoMenuOpen || stationMenuOpen
+            activeTab == Tab.OPERATIONS -> ammoMenuOpen || layerMenuFor >= 0 || !fuelPopupOpen
+            else -> true
+        }
+        if (!list) return false
+        mouseScrolled(0.0, 0.0, notches.toDouble())
+        return true
+    }
+
+    /**
+     * (0.1.4) The bumpers' step along Operations | Roster | Crews, wrapping both ways, the same road a click on the tab
+     * takes ([switchTab]). Only while the strip is on screen: under a card, a rename or an Operations pop-up the
+     * bumpers are inert, so backing out stays one gesture. A book opened on a wheel in the hand has only Crews.
+     */
+    override fun padTab(step: Int): Boolean {
+        if (openCard != null || renamingCrew || renamingOwnedCrew || opsMenuOpen()) return false
+        val tabs = if (snapshot.readOnly) listOf(Tab.CREWS) else listOf(Tab.OPERATIONS, Tab.ROSTER, Tab.CREWS)
+        val next = tabs[(tabs.indexOf(activeTab).coerceAtLeast(0) + step).mod(tabs.size)]
+        if (next == activeTab) return false
+        switchTab(next)
+        PadMenus.tabClick()
+        return true
+    }
+
     private fun clampOpsScroll() {
         opsScroll = opsScroll.coerceIn(0, (OPS_CONTENT_H - OPS_BODY_H).coerceAtLeast(0))
     }
@@ -899,18 +933,23 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
      * dropdown's free entries), painted through the exact same highlight the mouse hover uses. D-pad
      * RIGHT is the click on whatever is selected, and D-pad LEFT is the way back out (fold the dropdown,
      * leave the card -- which is also the lock-in gesture, exactly as Back is).
+     *
+     * (0.1.4) Once Armada's Controlify compat is hooked up none of this runs: Controlify owns the pad. Its free cursor works the book
+     * on every tab and the card (Armada's compat gives the book that cursor), its right stick is the wheel, and its
+     * tab buttons and D-pad up / down reach [padTab] and [padScroll] through the compat.
      */
     override fun tick() {
         super.tick()
-        // The bumpers walk the tab strip, exactly as they do on the helm menu -- but only while the strip
-        // is actually on screen: under a card or a popup they are inert, so backing out stays one gesture.
-        if (openCard == null && !renamingCrew && !opsMenuOpen()) {
-            if (ShipGamepad.bumperLeftPressed() || ShipGamepad.bumperRightPressed()) {
-                switchTab(if (activeTab == Tab.OPERATIONS) Tab.ROSTER else Tab.OPERATIONS)
+        if (!PadMenus.controlifyLoaded) {
+            // The bumpers walk the tab strip, exactly as they do on the helm menu: (0.1.4) R forward and L back
+            // over all three tabs. Inert under a card or a popup (padTab).
+            when {
+                ShipGamepad.bumperRightPressed() -> padTab(1)
+                ShipGamepad.bumperLeftPressed() -> padTab(-1)
             }
+            padStickScroll()
+            padNavigate()
         }
-        padScroll()
-        padNavigate()
         // The presses this screen answered must not double as deck actions the moment it closes.
         ShipGamepad.drainPresses()
     }
@@ -921,7 +960,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
     private var padVertHeld = 0
     private var stickHeld = 0
 
-    private fun padScroll() {
+    private fun padStickScroll() {
         val deflect = ShipGamepad.rightStickY()
         if (abs(deflect) < STICK_DEADZONE) {
             stickHeld = 0

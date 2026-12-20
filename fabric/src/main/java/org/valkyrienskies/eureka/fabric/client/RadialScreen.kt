@@ -6,10 +6,13 @@ import net.fabricmc.api.Environment
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.resources.language.I18n
 import net.minecraft.network.chat.Component
 import net.minecraft.util.FormattedCharSequence
 import org.lwjgl.glfw.GLFW
 import org.valkyrienskies.eureka.fabric.PathNetworkingFabric
+import org.valkyrienskies.eureka.fabric.client.pad.PadBridge
+import org.valkyrienskies.eureka.fabric.client.pad.WheelPad
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmTab
 import org.valkyrienskies.eureka.radial.RadialMenus
 import org.valkyrienskies.eureka.client.ShipGamepad
@@ -29,6 +32,12 @@ import kotlin.math.sqrt
  * one, so a small flick is enough and the edge of the wheel is no boundary. Click to choose, or keep the key down,
  * point, and let go. Esc, a right click or the key again closes it; a greyed option cannot be picked. An option
  * the server marks as the client's own (the Routes wheel's list and show/hide) is labelled and run by [RouteWheel].
+ *
+ * (0.1.4) A controller points too ([padTick]): either stick lights the option it points at, the D-pad lights the one
+ * in its direction (Left / Right again step round, Down again on the bottom lights the middle), a stick click lights
+ * the middle, and Controlify's select (Enter, here) chooses what is lit while its back button closes. The ship's
+ * orders ([RadialMenus.MASTER]) hands over in place: picking one of its four keeps it up, lit on the pick, until the
+ * chosen wheel arrives and takes its place, so there is no flash of the deck between the two.
  */
 @Environment(EnvType.CLIENT)
 class RadialScreen private constructor(private val menu: Menu) : Screen(Component.literal(menu.title)) {
@@ -41,6 +50,20 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
     private var hovered = NONE
     private var ticksOpen = 0
 
+    /** (0.1.4) What the pad has lit, kept while the stick rests; [NONE] until the pad points at something. */
+    private var padLit = NONE
+
+    /** (0.1.4) The pad was used last (the raw read; Controlify says so itself). The mouse moving takes it back. */
+    private var padUsed = false
+
+    /** (0.1.4) The stick has been back at rest since the wheel opened: a stick still pushed from the deck points nowhere. */
+    private var stickArmed = false
+
+    /** (0.1.4) The ship's orders chose [handedTo] and waits for that wheel to replace it, for [HAND_OVER_TICKS]. */
+    private var awaitingHandOver = false
+    private var handedTo = NONE
+    private var handOverTicks = 0
+
     /** The key the wheel came up on, and whether it is still down from the press that opened it. */
     private val openKey = PathKeybinds.keyCodeFor(menu.kind)
     private var held = openKey >= 0 && keyDown(openKey)
@@ -51,6 +74,12 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
         ticksOpen++
         // A pad's presses here are this wheel's, not deck orders once it closes.
         ShipGamepad.drainPresses()
+        if (awaitingHandOver) {
+            // Nothing came: the pick was refused or ran out of time. Back to the deck.
+            if (++handOverTicks > HAND_OVER_TICKS) onClose()
+            return
+        }
+        if (padTick()) return
         if (!held || keyDown(openKey)) return
         held = false
         // Let go after a deliberate hold and whatever it points at is the pick. A quick tap leaves the wheel open.
@@ -64,9 +93,20 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
     override fun render(graphics: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
         val cx = width / 2
         val cy = height / 2
-        hovered = pointAt(mouseX - cx, mouseY - cy).takeIf { usable(it) } ?: NONE
+        hovered = when {
+            awaitingHandOver -> handedTo
+            // (0.1.4) On the pad the mouse is ignored (Controlify parks it off screen): the pad's pick is what shows.
+            padMode() -> padLit.takeIf { usable(it) } ?: NONE
+            else -> pointAt(mouseX - cx, mouseY - cy).takeIf { usable(it) } ?: NONE
+        }
         drawWheel(graphics, cx, cy)
         drawLabels(graphics, cx, cy)
+    }
+
+    /** (0.1.4) The real mouse moved: it points again, until the pad is next used. */
+    override fun mouseMoved(mouseX: Double, mouseY: Double) {
+        padUsed = false
+        super.mouseMoved(mouseX, mouseY)
     }
 
     override fun mouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
@@ -75,6 +115,7 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
             return true
         }
         if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT) return false
+        if (awaitingHandOver) return true
         val at = pointAt((mouseX - width / 2.0).roundToInt(), (mouseY - height / 2.0).roundToInt())
         when {
             at == NONE -> onClose()
@@ -89,6 +130,15 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
             onClose()
             return true
         }
+        // (0.1.4) Enter chooses what is lit: Controlify's select button arrives as Enter, and a keyboard player can
+        // point with the mouse and press it too. Nothing lit, or greyed, does nothing.
+        if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
+            if (!awaitingHandOver && usable(hovered)) {
+                choose(hovered)
+                HelmShift.wheelClosedMidTick(Minecraft.getInstance())
+            }
+            return true
+        }
         return super.keyPressed(keyCode, scanCode, modifiers)
     }
 
@@ -98,9 +148,124 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
             val kind = menu.kind.toByte()
             PathNetworkingFabric.sendAction(PathNetworkingFabric.ACTION_RADIAL_PICK, kind, option.toByte())
         }
+        // (0.1.4) The ship's orders stays up, lit on the pick, until the wheel it asked for replaces it ([open]).
+        if (menu.kind == RadialMenus.MASTER && !own) {
+            awaitingHandOver = true
+            handedTo = option
+            handOverTicks = 0
+            hovered = option
+            return
+        }
         onClose()
         // After the wheel has closed, so a screen the pick opens (the Routes List) is not closed along with it.
         if (own) RouteWheel.pick(menu.kind, option)
+    }
+
+    /** (0.1.4) Pointing with the pad: in Controlify's controller mode, or since the pad was last used. */
+    private fun padMode(): Boolean = padUsed || PadBridge.backend.isController()
+
+    /**
+     * (0.1.4) One tick of the pad: the stick and the D-pad light an option ([padLit]); the raw read's select chooses it
+     * and its back closes (Controlify's own select and back arrive as Enter and as a close instead). The first tick's
+     * read belongs to the press that opened the wheel and is dropped. True when the wheel was chosen or closed.
+     */
+    private fun padTick(): Boolean {
+        val pad = PadBridge.backend.wheel() ?: return false
+        val tilt = sqrt(pad.x * pad.x + pad.y * pad.y)
+        if (ticksOpen <= 1) {
+            stickArmed = tilt < STICK_REST
+            return false
+        }
+        if (!stickArmed) {
+            if (tilt < STICK_REST) stickArmed = true
+        } else if (tilt >= STICK_POINT) {
+            // Pushed past half: the option it points at. Let go, and the last one pointed at stays lit.
+            padLit = sectorOf(pad.x.toDouble(), pad.y.toDouble())
+            padUsed = true
+        }
+        if (pad.dpad != 0) {
+            padLit = dpadPick(pad.dpad)
+            padUsed = true
+        }
+        if (pad.centre && menu.centre != null) {
+            padLit = RadialMenus.CENTRE
+            padUsed = true
+        }
+        if (pad.back) {
+            onClose()
+            return true
+        }
+        if (pad.select) {
+            padUsed = true
+            val lit = padLit.takeIf { usable(it) } ?: return false
+            choose(lit)
+            // Closed in the middle of the tick, as a hold-to-pick is.
+            HelmShift.wheelClosedMidTick(Minecraft.getInstance())
+            return true
+        }
+        return false
+    }
+
+    /**
+     * (0.1.4) What a D-pad press lights: the option nearest its direction. Pressed again, Right steps on clockwise and
+     * Left anticlockwise while the next option is still on that side of the wheel (so on the six-option Routes wheel
+     * Right lights the upper right, then the lower right, then the upper right again), and Down on the bottom option
+     * lights the middle button where there is one. Up always lights the top.
+     */
+    private fun dpadPick(direction: Int): Int {
+        val n = menu.options.size
+        if (n == 0) return NONE
+        val target = nearestSector(direction)
+        return when (direction) {
+            WheelPad.DPAD_DOWN -> if (padLit == target && menu.centre != null) RadialMenus.CENTRE else target
+            WheelPad.DPAD_RIGHT, WheelPad.DPAD_LEFT -> {
+                val side = if (direction == WheelPad.DPAD_RIGHT) 1 else -1
+                val next = ((padLit + side) % n + n) % n
+                if (padLit in 0 until n && sideOf(padLit) == side && sideOf(next) == side) next else target
+            }
+            else -> target
+        }
+    }
+
+    /** The option nearest a D-pad direction; a tie goes to the one nearer the top, then to the lower number. */
+    private fun nearestSector(direction: Int): Int {
+        val n = menu.options.size
+        val want = when (direction) {
+            WheelPad.DPAD_RIGHT -> PI / 2
+            WheelPad.DPAD_DOWN -> PI
+            WheelPad.DPAD_LEFT -> 3 * PI / 2
+            else -> 0.0
+        }
+        var best = 0
+        var bestOff = Double.MAX_VALUE
+        var bestTop = Double.MAX_VALUE
+        for (i in 0 until n) {
+            val angle = i * 2 * PI / n
+            val off = angularGap(angle, want)
+            val top = angularGap(angle, 0.0)
+            if (off < bestOff - TIE || (abs(off - bestOff) <= TIE && top < bestTop - TIE)) {
+                best = i
+                bestOff = off
+                bestTop = top
+            }
+        }
+        return best
+    }
+
+    /** Which side of the wheel an option sits on: 1 right, -1 left, 0 straight up or down. */
+    private fun sideOf(option: Int): Int {
+        val angle = option * 2 * PI / menu.options.size
+        return when {
+            angle > TIE && angle < PI - TIE -> 1
+            angle > PI + TIE && angle < 2 * PI - TIE -> -1
+            else -> 0
+        }
+    }
+
+    private fun angularGap(a: Double, b: Double): Double {
+        var d = abs(a - b) % (2 * PI)
+        if (d > PI) d = 2 * PI - d
+        return d
     }
 
     private fun usable(option: Int): Boolean = when (option) {
@@ -217,7 +382,23 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
             val y = cy - OUTER - 14 - (title.size - 1 - k) * TITLE_LINE
             graphics.drawCenteredString(font, line, cx, y, if (k == 0) TEXT else HINT_TEXT)
         }
-        graphics.drawCenteredString(font, HINT, cx, cy + OUTER + 6, HINT_TEXT)
+        // (0.1.4) On the pad, the pad's own hint, with Controlify's glyphs for its select and back buttons.
+        val hint: Component = when {
+            awaitingHandOver -> Component.empty()
+            padMode() -> padHint()
+            else -> Component.literal(HINT)
+        }
+        graphics.drawCenteredString(font, hint, cx, cy + OUTER + 6, HINT_TEXT)
+    }
+
+    private fun padHint(): Component {
+        val select = PadBridge.backend.selectGlyph()
+        val back = PadBridge.backend.backGlyph()
+        return if (select != null && back != null) {
+            Component.translatable("gui.vs_eureka.radial.hint_pad", select, back)
+        } else {
+            Component.translatable("gui.vs_eureka.radial.hint_pad_raw")
+        }
     }
 
     /**
@@ -278,6 +459,16 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
         private const val HOLD_PICK_TICKS = 4
         private const val HINT = "Click to choose  -  Esc to close"
 
+        /** (0.1.4) A stick pushed this far points; under [STICK_REST] it is at rest. */
+        private const val STICK_POINT = 0.5f
+        private const val STICK_REST = 0.3f
+
+        /** (0.1.4) How long the ship's orders waits for the wheel it asked for: a second. */
+        private const val HAND_OVER_TICKS = 20
+
+        /** (0.1.4) Two angles this close are a tie (radians). */
+        private const val TIE = 1e-6
+
         private const val TEXT = 0xFFFFFFFF.toInt()
         private const val DIM_TEXT = 0xFF9A9A9A.toInt()
         private const val HINT_TEXT = 0xFFBDBDBD.toInt()
@@ -287,7 +478,10 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
         private const val BLACK = 0xFF000000.toInt()
         private const val WHITE = 0xFFFFFFFF.toInt()
 
-        /** The server's answer to a wheel request. Never opens over another screen: whatever is up wins. */
+        /**
+         * The server's answer to a wheel request. Never opens over another screen, whatever is up wins, but for
+         * (0.1.4) the ship's orders waiting to hand over to the wheel it asked for.
+         */
         fun open(data: ByteArray) {
             val menu = try {
                 decode(data)
@@ -295,7 +489,9 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
                 return
             }
             val minecraft = Minecraft.getInstance()
-            if (minecraft.screen != null || minecraft.player == null) return
+            val up = minecraft.screen
+            if (minecraft.player == null) return
+            if (up != null && !(up is RadialScreen && up.awaitingHandOver)) return
             HelmShift.chord()
             minecraft.setScreen(RadialScreen(menu))
         }
@@ -303,16 +499,26 @@ class RadialScreen private constructor(private val menu: Menu) : Screen(Componen
         private fun decode(data: ByteArray): Menu = DataInputStream(ByteArrayInputStream(data)).use { input ->
             val kind = input.readByte().toInt()
             val theme = input.readByte().toInt()
-            val title = input.readUTF()
+            val title = input.readUTF().split('\n').joinToString("\n") { localize(it) }
             val options = List(input.readByte().toInt()) { readOption(input) }
             val centre = if (input.readBoolean()) readOption(input) else null
             Menu(kind, theme, title, options, centre)
         }
 
         private fun readOption(input: DataInputStream): Option {
-            val label = input.readUTF()
+            val label = localize(input.readUTF())
             val flags = input.readByte().toInt()
             return Option(label, (flags and 1) != 0, (flags and 2) != 0, (flags and 4) != 0)
+        }
+
+        /**
+         * (0.1.4) A line the server sent as a lang key (RadialMenus.ARG before each argument), in the player's
+         * language; any other line (a ship's name, the older wheels' own words) as it came.
+         */
+        private fun localize(line: String): String {
+            val parts = line.split(RadialMenus.ARG)
+            if (!I18n.exists(parts[0])) return line.replace(RadialMenus.ARG, ' ')
+            return I18n.get(parts[0], *parts.drop(1).toTypedArray())
         }
 
         /** The helm menu's own accents: boat blue, airship brass, submarine. */

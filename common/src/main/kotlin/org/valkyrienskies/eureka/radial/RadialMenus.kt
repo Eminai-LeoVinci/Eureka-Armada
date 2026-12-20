@@ -1,11 +1,13 @@
 package org.valkyrienskies.eureka.radial
 
+import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.npc.Villager
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.armada.ArmadaGroup
+import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.crew.CrewCall
 import org.valkyrienskies.eureka.crew.GunOrders
 import org.valkyrienskies.eureka.crew.ShipCrews
@@ -17,6 +19,7 @@ import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.path.PathMode
 import org.valkyrienskies.eureka.path.ShipPaths
 import org.valkyrienskies.eureka.ship.EurekaShipControl
+import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.shipObjectWorld
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -30,6 +33,9 @@ import java.util.concurrent.ConcurrentHashMap
  * that can see what the crosshair is on, and it remembers what that was: the wheel acts on the ship or villager
  * under the crosshair when the key went down, however far it has moved by the time an option is picked. The client
  * draws what it is sent, coloured for the ship underfoot, and sends back an option number and nothing more.
+ *
+ * (0.1.4) A controller's crouch + D-pad Right on a ship opens a fifth, the ship's orders ([MASTER]): its four options
+ * open the other four wheels, each on what the crosshair was on when the button was first pressed.
  */
 object RadialMenus {
     const val FOLLOW = 0
@@ -38,6 +44,23 @@ object RadialMenus {
 
     /** The Routes wheel (N21, the user's 12-07 design): SHIFT+R. */
     const val ROUTES = 3
+
+    /**
+     * (0.1.4) The ship's orders: the wheel of wheels a controller opens with crouch + D-pad Right on a ship. Its four
+     * options sit where the crouched D-pad already pointed (Up follow, Right routes, Down the gun order, Left the crew),
+     * clockwise from the top. No keyboard key: SHIFT+F, G, C and R open their wheels directly.
+     */
+    const val MASTER = 4
+    const val MASTER_FOLLOW = 0
+    const val MASTER_ROUTES = 1
+    const val MASTER_GUNS = 2
+    const val MASTER_CREW = 3
+
+    /**
+     * (0.1.4) A wheel's text may be a lang key: the client draws its translation, with any arguments after this
+     * separator. Text that is not a key (a ship's name, the older wheels' own words) is drawn as it is.
+     */
+    const val ARG = '\u0001'
 
     /** The option number of the button in the middle of a wheel. */
     const val CENTRE = 15
@@ -80,7 +103,23 @@ object RadialMenus {
         /** The Routes wheel only: the route its Playback and Follow act on, or 0. */
         val routeTarget: Long = 0L,
         /** The Routes wheel only: whether it offered Cancel Route (a recording was running) or Record Route. */
-        val recording: Boolean = false
+        val recording: Boolean = false,
+        /** (0.1.4) The orders wheel only: what the crosshair was on when it was asked for. */
+        val memo: Memo? = null
+    )
+
+    /**
+     * (0.1.4) What the orders wheel saw at the first press, for the wheel picked from it: the same rays the four wheels
+     * cast, taken once, so Follow acts on the ship looked at when the button went down however the view has moved by
+     * the pick. [followName] is kept because a ship that unloads can no longer be named.
+     */
+    private class Memo(
+        val followShip: Long,
+        val followName: String,
+        val villager: UUID?,
+        val callTarget: UUID?,
+        val helmPos: BlockPos?,
+        val route: Long
     )
 
     /** [client]: drawn and run by the client itself, never picked back to the server (the Routes wheel's own two). */
@@ -99,6 +138,7 @@ object RadialMenus {
             FIRE -> openFire(level, player)
             CREW -> openCrew(level, player)
             ROUTES -> openRoutes(level, player, preferredRoute)
+            MASTER -> openMaster(level, player, preferredRoute)
         }
     }
 
@@ -110,6 +150,7 @@ object RadialMenus {
             FIRE -> pickFire(level, player, held, option)
             CREW -> pickCrew(level, player, held, option)
             ROUTES -> pickRoutes(level, player, held, option)
+            MASTER -> pickMaster(level, player, held, option)
         }
     }
 
@@ -133,10 +174,23 @@ object RadialMenus {
 
     // region follow (SHIFT+F)
 
-    private fun openFollow(level: ServerLevel, player: ServerPlayer) {
+    /**
+     * [memo] and [until]: (0.1.4) opened from the orders wheel, it follows the ship sighted at that wheel's first press
+     * and keeps that press's time limit. Without them (SHIFT+F, crouch + D-pad Up) it looks where the crosshair is now.
+     */
+    private fun openFollow(
+        level: ServerLevel, player: ServerPlayer, memo: Memo? = null, until: Long = level.gameTime + PENDING_TICKS
+    ) {
         val world = level.shipObjectWorld
         val own = ShipCrew.standingOn(player)?.let { world.loadedShips.getById(it) }
-        val target = own?.let { ShipFollows.sightedFrom(level, player, it) }
+        val locked = memo?.followShip ?: 0L
+        val target = when {
+            own == null -> null
+            // (0.1.4) Gone from the loaded ships, or into another dimension, since the press: lost, not re-aimed.
+            locked != 0L -> world.loadedShips.getById(locked)?.takeIf { it.chunkClaimDimension == level.dimensionId }
+            else -> ShipFollows.sightedFrom(level, player, own)
+        }
+        val lost = own != null && locked != 0L && target == null
         val same = own != null && target != null && ArmadaGroup.sameVessel(level, own, target)
         // (12-13) A fleet's parent is joined, not followed.
         val fleetParent = !same && target != null && ShipFollows.leadsFleet(target)
@@ -144,6 +198,9 @@ object RadialMenus {
         val follower = own?.let { ShipFollows.followerFor(it.id) }
         val title = when {
             own == null -> "Stand on a ship to follow another"
+            lost -> "gui.vs_eureka.radial.follow.lost$ARG${memo!!.followName}\ngui.vs_eureka.radial.follow.lost_hint"
+            // (0.1.4) From the orders wheel (the pad's crouch + D-pad Right) a keyboard chord is no help.
+            target == null && memo != null -> "gui.vs_eureka.radial.master.no_sighting\ngui.vs_eureka.radial.follow.lost_hint"
             target == null -> "No ship in sight\nLook at a ship, then SHIFT+F"
             same -> "That's your own vessel"
             fleetParent -> "'${ShipCrew.name(target!!)}' leads a fleet\nTick Armada Child at your helm to join"
@@ -156,7 +213,7 @@ object RadialMenus {
                     follower.mode == mode
             )
         }
-        pending[player.uuid] = Pending(FOLLOW, sighted?.id ?: 0L, null, level.gameTime + PENDING_TICKS)
+        pending[player.uuid] = Pending(FOLLOW, sighted?.id ?: 0L, null, until)
         send(player, FOLLOW, themeOf(own ?: target), title, options, Option("Break off", follower != null))
     }
 
@@ -178,13 +235,14 @@ object RadialMenus {
 
     // region guns (SHIFT+G)
 
-    private fun openFire(level: ServerLevel, player: ServerPlayer) {
+    /** [until]: (0.1.4) the orders wheel's time limit, when opened from it. */
+    private fun openFire(level: ServerLevel, player: ServerPlayer, until: Long = level.gameTime + PENDING_TICKS) {
         val ship = GunOrders.shipFor(level, player)
         val control = ship?.getAttachment(EurekaShipControl::class.java)
         val current = control?.let { GunOrders.current(it) } ?: -1
         val options = GunOrders.LABELS.mapIndexed { i, label -> Option(label, control != null, i == current) }
         val title = if (ship == null) "Stand aboard to order the guns" else "${ShipCrew.name(ship)}'s guns"
-        pending[player.uuid] = Pending(FIRE, ship?.id ?: 0L, null, level.gameTime + PENDING_TICKS)
+        pending[player.uuid] = Pending(FIRE, ship?.id ?: 0L, null, until)
         send(player, FIRE, themeOf(ship), title, options, null)
     }
 
@@ -203,7 +261,10 @@ object RadialMenus {
 
     // region routes (SHIFT+R)
 
-    private fun openRoutes(level: ServerLevel, player: ServerPlayer, preferred: Long) {
+    /** [until]: (0.1.4) the orders wheel's time limit, when opened from it. */
+    private fun openRoutes(
+        level: ServerLevel, player: ServerPlayer, preferred: Long, until: Long = level.gameTime + PENDING_TICKS
+    ) {
         val view = ShipPaths.wheelView(level, player, preferred)
         val route = view.route
         val ship = ShipCrews.shipUnderOf(level, player)
@@ -224,7 +285,7 @@ object RadialMenus {
             else -> route.name
         }
         pending[player.uuid] = Pending(
-            ROUTES, ship?.id ?: 0L, null, level.gameTime + PENDING_TICKS,
+            ROUTES, ship?.id ?: 0L, null, until,
             routeTarget = route?.id ?: 0L, recording = view.recording
         )
         send(player, ROUTES, themeOf(ship), title, options, null)
@@ -251,15 +312,29 @@ object RadialMenus {
 
     // region crew (SHIFT+C)
 
-    private fun openCrew(level: ServerLevel, player: ServerPlayer) {
+    /**
+     * [memo] and [until]: (0.1.4) opened from the orders wheel, the helm, villager and crewman are the ones under the
+     * crosshair at that wheel's first press, and the press's time limit holds.
+     */
+    private fun openCrew(
+        level: ServerLevel, player: ServerPlayer, memo: Memo? = null, until: Long = level.gameTime + PENDING_TICKS
+    ) {
         // A wheel under the crosshair is still its articles, as SHIFT+C has always opened them.
-        val helm = ShipCrews.helmInSight(level, player)
+        val helm = if (memo != null) {
+            memo.helmPos?.let { level.getBlockEntity(it) as? ShipHelmBlockEntity }
+        } else {
+            ShipCrews.helmInSight(level, player)
+        }
         if (helm != null) {
             ShipCrews.openArticlesAt(level, player, helm)
             return
         }
-        val villager = ShipCrews.villagerInSight(level, player)
-        val callTarget = ShipCrews.crewInSight(level, player, CALL_REACH)
+        val villager = if (memo != null) livingVillager(level, memo.villager) else ShipCrews.villagerInSight(level, player)
+        val callTarget = if (memo != null) {
+            livingVillager(level, memo.callTarget)
+        } else {
+            ShipCrews.crewInSight(level, player, CALL_REACH)
+        }
         val ship = ShipCrews.shipUnderOf(level, player)
         val signed = villager != null && ShipCrews.isSignedOn(level, villager)
         val mine = villager != null && ShipCrews.isCaptainsCrew(level, villager, player.uuid)
@@ -274,10 +349,12 @@ object RadialMenus {
             )
         )
         val title = villager?.name?.string ?: ship?.let { ShipCrew.name(it) } ?: "Crew orders"
-        pending[player.uuid] =
-            Pending(CREW, ship?.id ?: 0L, villager?.uuid, level.gameTime + PENDING_TICKS, callTarget?.uuid)
+        pending[player.uuid] = Pending(CREW, ship?.id ?: 0L, villager?.uuid, until, callTarget?.uuid)
         send(player, CREW, themeOf(ship), title, options, Option("Markers", ship != null))
     }
+
+    private fun livingVillager(level: ServerLevel, uuid: UUID?): Villager? =
+        uuid?.let { level.getEntity(it) as? Villager }?.takeIf { it.isAlive }
 
     private fun pickCrew(level: ServerLevel, player: ServerPlayer, held: Pending, option: Int) {
         val villager = held.villager?.let { level.getEntity(it) as? Villager }?.takeIf { it.isAlive }
@@ -309,6 +386,57 @@ object RadialMenus {
                 held.callTarget?.let { level.getEntity(it) as? Villager }?.takeIf { it.isAlive } ?: villager
             )
             CENTRE -> ShipCrews.markCrew(level, player)
+        }
+    }
+
+    // endregion
+
+    // region the ship's orders (0.1.4, a controller's crouch + D-pad Right on a ship)
+
+    /**
+     * The wheel of wheels. Everything the four wheels look at is looked at NOW, at the first press, and kept with
+     * the wheel ([Memo]) for the one picked from it, along with this press's time limit: Follow then acts on the ship
+     * sighted here even after she has sailed off the crosshair, for up to [PENDING_TICKS] from this press. Follow is
+     * grey off a ship, Guns when there is no ship to order. Line 2 of the title says what the press caught.
+     */
+    private fun openMaster(level: ServerLevel, player: ServerPlayer, preferredRoute: Long) {
+        val world = level.shipObjectWorld
+        val own = ShipCrew.standingOn(player)?.let { world.loadedShips.getById(it) }
+        // Her own vessel is no sighting: the Follow wheel looks again and says so.
+        val sighted = own?.let { deck ->
+            ShipFollows.sightedFrom(level, player, deck)?.takeIf { !ArmadaGroup.sameVessel(level, deck, it) }
+        }
+        val memo = Memo(
+            followShip = sighted?.id ?: 0L,
+            followName = sighted?.let { ShipCrew.name(it) } ?: "",
+            villager = ShipCrews.villagerInSight(level, player)?.uuid,
+            callTarget = ShipCrews.crewInSight(level, player, CALL_REACH)?.uuid,
+            helmPos = ShipCrews.helmInSight(level, player)?.blockPos,
+            route = preferredRoute
+        )
+        val following = own != null && ShipFollows.followerFor(own.id) != null
+        val flying = ShipPaths.wheelView(level, player, preferredRoute).mode != null
+        val options = listOf(
+            Option("gui.vs_eureka.radial.master.follow", own != null, active = following),
+            Option("gui.vs_eureka.radial.master.routes", true, active = flying),
+            Option("gui.vs_eureka.radial.master.guns", GunOrders.shipFor(level, player) != null),
+            Option("gui.vs_eureka.radial.master.crew", true)
+        )
+        val name = own?.let { ShipCrew.name(it) } ?: "gui.vs_eureka.radial.master.title"
+        val caught = sighted?.let { "gui.vs_eureka.radial.master.sighted$ARG${memo.followName}" }
+            ?: "gui.vs_eureka.radial.master.no_sighting"
+        pending[player.uuid] = Pending(MASTER, own?.id ?: 0L, null, level.gameTime + PENDING_TICKS, memo = memo)
+        send(player, MASTER, themeOf(own), "$name\n$caught", options, null)
+    }
+
+    /** Opens the wheel picked, on what the orders wheel saw, inside the orders wheel's time limit. */
+    private fun pickMaster(level: ServerLevel, player: ServerPlayer, held: Pending, option: Int) {
+        val memo = held.memo ?: return
+        when (option) {
+            MASTER_FOLLOW -> openFollow(level, player, memo, held.until)
+            MASTER_ROUTES -> openRoutes(level, player, memo.route, held.until)
+            MASTER_GUNS -> openFire(level, player, held.until)
+            MASTER_CREW -> openCrew(level, player, memo, held.until)
         }
     }
 
