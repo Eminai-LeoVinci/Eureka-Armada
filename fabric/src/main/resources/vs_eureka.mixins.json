@@ -50,7 +50,8 @@
     "client.MixinEntityRendererCrewNameTag",
     "client.MixinMobRendererCrewNameTag",
     "client.MixinKeyboardInputHelmShift",
-    "client.MixinLocalPlayerShiftAccess"
+    "client.MixinLocalPlayerShiftAccess",
+    "client.MixinGuiHotbarShipName"
   ],
   "injectors": {
     "defaultRequire": 1

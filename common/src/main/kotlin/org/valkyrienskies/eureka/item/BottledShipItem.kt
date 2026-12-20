@@ -30,6 +30,8 @@ import java.util.function.Consumer
  * The flight is [ThrownShipBottle]; everything that can actually go wrong (no room, a missing template, a hull
  * that will not assemble) goes wrong at the landing, and a refusal sends the bottle back to the thrower with
  * the ship still inside it.
+ *
+ * (0.1.4) A Splash Ship Bottle that takes a ship becomes this same item: one Bottled Ship, one look (owner, 12-18).
  */
 class BottledShipItem(properties: Properties) : Item(properties) {
 
@@ -75,7 +77,8 @@ class BottledShipItem(properties: Properties) : Item(properties) {
     ) {
         val name = ShipBottle.shipNameOf(stack)
         if (name != null) {
-            adder.add(Component.literal(name).withStyle(ChatFormatting.AQUA))
+            // (0.1.4) The same line shows under the item name above the hotbar (ShipBottle.nameLine).
+            adder.add(ShipBottle.nameLine(name))
         } else {
             adder.add(
                 Component.translatable("item.vs_eureka.bottled_ship.empty")
