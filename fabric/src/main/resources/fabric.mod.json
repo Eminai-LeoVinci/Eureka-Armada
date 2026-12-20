@@ -39,15 +39,22 @@
     ],
     "fabric-datagen": [
       "org.valkyrienskies.eureka.fabric.EurekaDataGenerator"
+    ],
+    "controlify": [
+      "org.valkyrienskies.eureka.fabric.client.compat.controlify.ArmadaControlify"
     ]
   },
   "mixins": [
     "vs_eureka-common.mixins.json",
-    "vs_eureka.mixins.json"
+    "vs_eureka.mixins.json",
+    "vs_eureka-controlify.mixins.json"
   ],
   "depends": {
     "minecraft": "1.21.1",
     "valkyrienskies": ">=${vs2_version}",
     "fabricloader": ">=0.14.21"
+  },
+  "suggests": {
+    "controlify": ">=3.0.0"
   }
 }

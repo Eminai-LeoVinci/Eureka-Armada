@@ -23,6 +23,50 @@ configurations {
             developmentFabric.extendsFrom common
 }
 
+repositories {
+    // (0.1.4) Controlify's maven, for the compile-only dependency below; nothing else is fetched from it.
+    maven {
+        url = "https://maven.isxander.dev/releases"
+        content { includeGroup "dev.isxander" }
+    }
+}
+
+// (0.1.4) The jar Loom compiles Armada against, for Controlify. Controlify 3.0.1 is built with Loom 1.14, and this
+// Loom (1.9) refuses that and cannot read its "classTweaker v1" access file. Neither matters for compiling against its
+// API, so this copy drops the access file's entry from fabric.mod.json and the Loom version from the manifest, and
+// otherwise holds the maven jar's files unchanged. Made once, at configuration, into build/controlify/.
+configurations {
+    controlifyJar { transitive = false }
+}
+
+def controlifyCompileJar = { ->
+    def out = layout.buildDirectory.file("controlify/controlify-3.0.1+lts+1.21.1-fabric-compile.jar").get().asFile
+    if (out.exists()) return out
+    def source = configurations.controlifyJar.singleFile
+    out.parentFile.mkdirs()
+    def tmp = new File(out.path + ".tmp")
+    new java.util.zip.ZipFile(source).withCloseable { zip ->
+        new java.util.zip.ZipOutputStream(new FileOutputStream(tmp)).withCloseable { zos ->
+            zip.entries().each { entry ->
+                byte[] bytes = zip.getInputStream(entry).bytes
+                if (entry.name == "fabric.mod.json") {
+                    def json = new groovy.json.JsonSlurper().parse(bytes)
+                    json.remove("accessWidener")
+                    bytes = groovy.json.JsonOutput.toJson(json).getBytes("UTF-8")
+                } else if (entry.name == "META-INF/MANIFEST.MF") {
+                    def lines = new String(bytes, "UTF-8").readLines().findAll { !it.startsWith("Fabric-Loom-Version:") }
+                    bytes = (lines.join("\r\n") + "\r\n").getBytes("UTF-8")
+                }
+                zos.putNextEntry(new java.util.zip.ZipEntry(entry.name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+    }
+    if (!tmp.renameTo(out)) throw new GradleException("Could not write " + out)
+    return out
+}
+
 dependencies {
     include(implementation(annotationProcessor("io.github.llamalad7:mixinextras-fabric:$mixin_extras_version")))
 
@@ -36,6 +80,12 @@ dependencies {
 
     // Remove the next line if you don't want to depend on the API
     modApi("org.valkyrienskies:valkyrienskies-1-21-1-fabric:${rootProject.vs2_version}")
+
+    // (0.1.4) Controlify, compile-only: Armada's pad controls talk to its API when it is installed (the "controlify"
+    // entrypoint, and a mixin config of its own gated on it). Never bundled and never required at runtime. Fetched
+    // from Controlify's maven, then handed to Loom as the copy made above.
+    controlifyJar("dev.isxander:controlify:3.0.1+lts+1.21.1-fabric") { transitive = false }
+    modCompileOnly files(controlifyCompileJar())
 
     common(project(path: ":common", configuration: "namedElements")) { transitive false }
     shadowCommon(project(path: ":common", configuration: "transformProductionFabric")) { transitive false }

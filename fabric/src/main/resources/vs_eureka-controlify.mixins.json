@@ -1,0 +1,14 @@
+{
+  "required": false,
+  "package": "org.valkyrienskies.eureka.fabric.client.compat.controlify.mixin",
+  "plugin": "org.valkyrienskies.eureka.fabric.client.compat.controlify.ControlifyMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "MixinInputBindingImplGunSilence",
+    "MixinVirtualMouseHandlerPadScroll"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  },
+  "minVersion": "0.8"
+}
