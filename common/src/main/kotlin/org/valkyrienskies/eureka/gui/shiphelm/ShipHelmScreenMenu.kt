@@ -256,6 +256,8 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
                 if (p.floater) f = f or 2
                 if (p.balloon) f = f or 4
                 if (p.balloonReplaceAll) f = f or 8
+                // (0.1.4) The Auto-Shipwright fitted her balloons: the balloon box reads Fit Sails (a property of the ship).
+                if (blockEntity?.fittedSailsShown == true) f = f or 16
                 return f
             }
             override fun set(value: Int) { syncedAssembler = value }
@@ -541,6 +543,8 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     val assemblerFloater: Boolean get() = syncedAssembler and 2 != 0
     val assemblerBalloon: Boolean get() = syncedAssembler and 4 != 0
     val assemblerReplaceAll: Boolean get() = syncedAssembler and 8 != 0
+    // (0.1.4) Her balloons were fitted by the Auto-Shipwright, so the balloon box is Fit Sails, Replace All forced on.
+    val assemblerSails: Boolean get() = syncedAssembler and 16 != 0
     // "now +N%" per row; FIT_PERCENT_NONE when there's nothing to compare (no ship / no recommendation).
     val floaterFitPercent: Int get() = blockEntity?.floaterFitPercent ?: syncedFloaterFit
     val balloonFitPercent: Int get() = blockEntity?.balloonFitPercent ?: syncedBalloonFit
