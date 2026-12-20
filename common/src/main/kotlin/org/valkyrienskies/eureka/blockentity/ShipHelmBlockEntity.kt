@@ -1417,7 +1417,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         knownBlocks: Set<BlockPos>? = null,
         holdEntities: Boolean = true,
         asBoat: Boolean = false,
-        liftBy: Double = 0.0
+        liftBy: Double = 0.0,
+        onBuilt: ((EurekaShipControl) -> Unit)? = null
     ) {
         val level = level as ServerLevel
 
@@ -1715,6 +1716,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // (0.1.4) She is the assembling player's (owner, 12-18): this is also how a bottle's releaser and a
             // Shipwright's customer come to own her. A pirate assembles herself with nobody, and stays nobody's.
             if (player != null) control.ownedBy(player)
+            // (0.1.4) What the caller restores on her new body -- a bottle's marine effects (ShipBottle.release).
+            onBuilt?.invoke(control)
             // One station per ship, and a written record of where it landed. This wheel flagged itself
             // before the relocation; the wheels that did NOT win keep old flags forever unless somebody
             // clears them, and stale flags mis-rank every later sweep and template score. Deferred the

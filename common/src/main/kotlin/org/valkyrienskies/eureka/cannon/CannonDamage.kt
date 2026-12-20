@@ -2,16 +2,20 @@ package org.valkyrienskies.eureka.cannon
 
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.BaseFireBlock
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.gameevent.GameEvent
+import org.joml.Vector3d
 import org.valkyrienskies.eureka.EurekaConfig
+import org.valkyrienskies.eureka.EurekaPotions
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.eureka.ship.BreakCause
 import org.valkyrienskies.eureka.ship.ShipCombat
+import org.valkyrienskies.eureka.ship.ShipMarine
 import kotlin.math.floor
 
 /**
@@ -67,6 +71,9 @@ object CannonDamage {
     private fun punchHull(level: ServerLevel, origin: BlockPos, rolled: Int, effects: Int): Int {
         if (rolled <= 0) return 0
         ShipCombat.markHit(level, origin)
+        // (0.1.4) Marine Defense spares some of her blocks; a hit that breaks nothing was still a hit (marked above).
+        val count = defended(level, origin, rolled)
+        if (count <= 0) return 0
 
         val taken = ArrayList<BlockPos>(count)
         val seen = HashSet<BlockPos>()
@@ -138,6 +145,9 @@ object CannonDamage {
     private fun burstHull(level: ServerLevel, origin: BlockPos, rolled: Int, effects: Int): Int {
         if (rolled <= 0) return 0
         ShipCombat.markHit(level, origin)
+        // (0.1.4) Marine Defense spares some of her blocks; a hit that breaks nothing was still a hit (marked above).
+        val count = defended(level, origin, rolled)
+        if (count <= 0) return 0
 
         val radius = blastRadius(count)
         val reach = radius * radius
@@ -259,8 +269,30 @@ object CannonDamage {
      */
     fun kindle(level: ServerLevel, origin: BlockPos, count: Int) = BreakCause.asHostile { kindleHull(level, origin, count) }
 
+    /**
+     * (0.1.4, owner 12-18) [rolled] less what Cannon Resistance spares a ship at [origin] (ShipMarine.cannonSpare: 4
+     * blocks, 6 at level II), never below none. A spared hit shows a puff of the potion's green where it landed.
+     */
+    private fun defended(level: ServerLevel, origin: BlockPos, rolled: Int): Int {
+        val spare = ShipMarine.cannonSpare(level, origin)
+        if (spare <= 0) return rolled
+        level.getShipManagingPos(origin)?.let { ship ->
+            val at = ship.shipToWorld.transformPosition(Vector3d(origin.x + 0.5, origin.y + 0.5, origin.z + 0.5))
+            ShipMarine.coloured(level, EurekaPotions.MarineEffect.CANNON_RESISTANCE.color, at.x, at.y, at.z, 12, 0.4, 0.4, 0.4)
+        }
+        return (rolled - spare).coerceAtLeast(0)
+    }
+
     private fun kindleHull(level: ServerLevel, origin: BlockPos, count: Int) {
         if (count <= 0) return
+        // (0.1.4) A ship under Marine Fire Resistance doesn't catch: the round only smokes. Her fire hooks would put out
+        // every fire set here anyway (MixinFireBlockMarine); this spares the flicker, and the hull-fire hit, which the
+        // impact itself has already marked.
+        ShipMarine.fireProofShip(level, origin)?.let { ship ->
+            val at = ship.shipToWorld.transformPosition(Vector3d(origin.x + 0.5, origin.y + 0.5, origin.z + 0.5))
+            level.sendParticles(ParticleTypes.SMOKE, at.x, at.y, at.z, 8, 0.4, 0.4, 0.4, 0.02)
+            return
+        }
         ShipCombat.markHit(level, origin)
 
         var lit = 0

@@ -760,6 +760,26 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             speedHalt = value.halt
         }
 
+    // (0.1.4) Marine potions on her (EurekaPotions, ShipMarine): the game time each ship effect ends, 0 for none. Saved, so
+    // an effect outlives a restart; an older save reads 0. A new dose keeps the later of the two ends. Game time is the
+    // same in every dimension and only moves forward. Server thread only (her tick, the fire and freeze hooks), and
+    // written straight into the fields by the save, so nothing may rely on a setter.
+    @JsonProperty("marineThawUntil") var marineThawUntil = 0L
+    @JsonProperty("marineFireUntil") var marineFireUntil = 0L
+
+    // (0.1.4) Whether a lingering ship potion's cloud rides her (MarineClouds: her outline on the water and her trail)
+    // for as long as that effect lasts. Set when one lands on her, cleared by ShipMarine's index once the effect has run
+    // out. Saved with the ends above, so her cloud comes back after a restart; an older save reads false.
+    @JsonProperty("marineThawCloud") var marineThawCloud = false
+    @JsonProperty("marineFireCloud") var marineFireCloud = false
+
+    // (0.1.4, owner 12-18) Marine Defense on her (ShipMarine.cannonSpare): when Cannon Resistance ends, its level (1 or 2,
+    // read as 1 when an end is set with no level) and whether its lingering cloud rides her. An older save reads 0 / 0 /
+    // false: none.
+    @JsonProperty("marineDefenseUntil") var marineDefenseUntil = 0L
+    @JsonProperty("marineDefenseLevel") var marineDefenseLevel = 0
+    @JsonProperty("marineDefenseCloud") var marineDefenseCloud = false
+
     // (0.1.4) Whose ship she is (owner, 12-18): the player who last assembled her at a wheel -- a bottle's release and a
     // Shipwright's hull both come out through that assembly -- or who claimed her as a pirate prize. Only her owner can
     // mark or take her with a bottle (ShipBottle.notHers); null, a hull saved before owners or a pirate's, is anyone's,
