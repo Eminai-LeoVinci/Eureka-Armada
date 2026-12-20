@@ -3,6 +3,7 @@ package org.valkyrienskies.eureka.bottle
 import org.valkyrienskies.eureka.util.nbt.*
 
 import java.util.UUID
+import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.core.component.DataComponents
@@ -30,6 +31,7 @@ import org.valkyrienskies.eureka.crew.CrewMuster
 import org.valkyrienskies.eureka.crew.CrewStations
 import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.pirate.PirateHelm
+import org.valkyrienskies.eureka.ship.EurekaShipControl
 import org.valkyrienskies.eureka.template.PlacementCheck
 import org.valkyrienskies.eureka.template.ShipTemplate
 import org.valkyrienskies.mod.common.assembly.ShipAssembler as VSShipAssembler
@@ -73,6 +75,24 @@ object ShipBottle {
     // How far into the sea a keel let out on water sits, in blocks. See releaseOnWater.
     private const val KEEL_DEPTH = 0.5
 
+    /**
+     * (0.1.4) Owner, 12-18: "it should capture any ship that is the player's. Ships owned by other players can't be
+     * captured and will reject." True, after telling [player] whose she is, when [ship] has an owner on record and it is
+     * someone else. A ship with none (saved before owners, or a pirate's) is anyone's. No exception for operators, the
+     * single-player world or a LAN host: they are players like any other here.
+     */
+    fun notHers(level: ServerLevel, player: ServerPlayer, ship: LoadedServerShip): Boolean {
+        val control = ship.getAttachment(EurekaShipControl::class.java) ?: return false
+        val owner = control.ownerOrNull() ?: return false
+        if (owner == player.uuid) return false
+        val whose = level.server.playerList.getPlayer(owner)?.gameProfile?.name ?: control.ownerName ?: owner.toString()
+        val name = CrewStations.stationOf(level, ship)?.helmName?.string ?: ship.slug?.replace('-', ' ') ?: "unnamed ship"
+        player.displayClientMessage(
+            Component.translatable("info.vs_eureka.bottle.not_yours", name, whose).withStyle(ChatFormatting.YELLOW), true
+        )
+        return true
+    }
+
     /** Templates written by a bottle are named for nothing else, so a player cannot collide with one by hand. */
     private fun templateNameFor(id: UUID) = "bottled/${id.toString().replace("-", "")}"
 
@@ -93,6 +113,8 @@ object ShipBottle {
             PathMessages.send(player, "That wheel is not part of an assembled ship.", PathMessages.Kind.WARN)
             return false
         }
+        // (0.1.4) Only her owner marks her.
+        if (notHers(level, player, ship)) return false
         val helmEntity = level.getBlockEntity(helm) as? ShipHelmBlockEntity ?: run {
             PathMessages.send(player, "That wheel is broken -- it has no workings.", PathMessages.Kind.WARN)
             return false
@@ -143,22 +165,38 @@ object ShipBottle {
      * own (a balloon or a tender bonded to her) marks the vessel it belongs to.
      */
     fun markShip(level: ServerLevel, player: ServerPlayer, pos: BlockPos, stack: ItemStack): Boolean {
-        val clicked = level.getLoadedShipManagingPos(pos) as? LoadedServerShip ?: return false
+        if (level.getLoadedShipManagingPos(pos) !is LoadedServerShip) return false
+        val wheel = captureWheel(level, player, pos, "mark") ?: return true
+        mark(level, player, wheel, stack)
+        return true
+    }
+
+    /**
+     * (0.1.4) The wheel a bottle goes through to take the ship [pos] is part of -- her crew station, any wheel aboard a
+     * hull without one, or the vessel's wheel for a wheel-less hull welded to her -- or null after telling [player] why
+     * not. Null without a word when [pos] is on no assembled ship at all.
+     *
+     * Marking ([markShip]) and a Splash Ship Bottle's hit both come through here, so the two can never disagree about
+     * which ship a block belongs to, or which ships a bottle may not have. [doing] is the verb the refusal uses.
+     */
+    fun captureWheel(level: ServerLevel, player: ServerPlayer, pos: BlockPos, doing: String): BlockPos? {
+        val clicked = level.getLoadedShipManagingPos(pos) as? LoadedServerShip ?: return null
         val wheel = wheelOf(level, clicked)
             ?: ArmadaGroup.rootOf(level, clicked).takeIf { it.id != clicked.id }?.let { wheelOf(level, it) }
         if (wheel == null) {
-            PathMessages.send(player, "That ship has no wheel -- a bottle needs one to mark her.", PathMessages.Kind.WARN)
-            return true
+            PathMessages.send(player, "That ship has no wheel -- a bottle needs one to $doing her.", PathMessages.Kind.WARN)
+            return null
         }
-        // mark() gates the wheel; this gates the whole ship. A raider is pirate everywhere, and her planking
-        // must not be the way round the door on her wheel.
+        // mark() and take() gate the wheel; this gates the whole ship. A raider is pirate everywhere, and her
+        // planking must not be the way round the door on her wheel.
         val ship = CrewStations.shipOf(level, wheel)
         if (ship != null && PirateHelm.shipHasPirateWheel(level, ship)) {
             PirateHelm.deny(player)
-            return true
+            return null
         }
-        mark(level, player, wheel.blockPos, stack)
-        return true
+        // (0.1.4) And only her owner's bottle: the ship whose wheel it is, a welded hull's vessel for a wheel-less one.
+        if (ship != null && notHers(level, player, ship)) return null
+        return wheel.blockPos
     }
 
     /** The wheel a bottle marked anywhere on [ship] is bound to: her crew station, or else any wheel aboard. */
@@ -258,6 +296,8 @@ object ShipBottle {
             PathMessages.send(player, "That wheel is not part of an assembled ship.", PathMessages.Kind.WARN)
             return null
         }
+        // (0.1.4) The deferred owner door too: a bottle marked by her owner and thrown by someone else takes nothing.
+        if (notHers(level, player, ship)) return null
         // The display name, exactly as mark() takes it -- see the comment there. Read while the ship still
         // exists: capture is about to delete her.
         val shipName = CrewStations.stationOf(level, ship)?.helmName?.string

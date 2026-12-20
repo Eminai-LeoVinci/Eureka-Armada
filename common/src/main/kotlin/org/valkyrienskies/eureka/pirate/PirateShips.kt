@@ -1232,6 +1232,20 @@ object PirateShips {
                         level, loaded, "The vessel answers to a new wheel -- she is yours.",
                         PathMessages.Topic.PIRATES_CONQUEST
                     )
+                    // (0.1.4) Her owner is the conqueror (owner, 12-18): whoever placed the wheel is aboard, so the
+                    // player aboard nearest her middle, or else the nearest within reach of her.
+                    if (control.ownerUuid == null) {
+                        val box = loaded.worldAABB
+                        val mx = (box.minX() + box.maxX()) * 0.5
+                        val my = (box.minY() + box.maxY()) * 0.5
+                        val mz = (box.minZ() + box.maxZ()) * 0.5
+                        val captor = ShipCrew.aboard(level, loaded).minByOrNull { it.distanceToSqr(mx, my, mz) }
+                            ?: level.getNearestPlayer(mx, my, mz, 32.0, false)
+                        if (captor != null) {
+                            control.ownedBy(captor)
+                            logger.info("ship {} claimed by {}", loaded.slug ?: shipId, captor.gameProfile.name)
+                        }
+                    }
                     logger.debug("ship {} claimed", shipId)
                     continue
                 }
