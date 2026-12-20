@@ -6,6 +6,7 @@ import net.minecraft.world.InteractionResult
 import net.minecraft.world.SimpleMenuProvider
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.BlockItem
+import net.minecraft.world.item.context.BlockPlaceContext
 import net.minecraft.world.item.context.UseOnContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
@@ -34,13 +35,31 @@ import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmScreenMenu
 class ShipHelmBlockItem(block: Block, properties: Properties) : BlockItem(block, properties) {
 
     // Aimed at a block. Sneaking reads the wheel; anything else is an ordinary placement, so vanilla's own
-    // placement path -- state, collision, the pirate veto in getStateForPlacement -- is left entirely alone.
+    // placement path -- state, collision, the pirate veto and (0.1.4) the helm cap in getStateForPlacement -- is left
+    // entirely alone.
     override fun useOn(context: UseOnContext): InteractionResult {
         val player = context.player
         if (player != null && player.isSecondaryUseActive) {
             return read(context.level, player, context.hand)
         }
         return super.useOn(context)
+    }
+
+    /**
+     * (0.1.4) A placement the server refused, with the stack sent back to the client.
+     *
+     * A client that predicted the placement has already taken the wheel off its stack, and the server never says
+     * otherwise: the refused placement sends the two block updates that roll the ghost back, but nothing for the
+     * inventory, whose stack the server never changed. The helm cap refuses on the client first, so this is only the
+     * safety net for a client whose view disagreed (a chunk not yet received, a wheel just broken) -- and it mends the
+     * server-only pirate gate the same way. Harmless on any other refusal: it sends what the server already has.
+     */
+    override fun place(context: BlockPlaceContext): InteractionResult {
+        val result = super.place(context)
+        if (result is InteractionResult.Fail && !context.level.isClientSide) {
+            (context.player as? ServerPlayer)?.inventoryMenu?.sendAllDataToRemote()
+        }
+        return result
     }
 
     // Aimed at nothing. There is no placement to fall through to, but the gesture has to mean the same thing

@@ -12,6 +12,7 @@ import org.valkyrienskies.eureka.armada.ArmadaShipControl
 import org.valkyrienskies.eureka.blockentity.EngineBlockEntity
 import org.valkyrienskies.eureka.block.ShipHelmBlock
 import org.valkyrienskies.eureka.path.PathMessages
+import org.valkyrienskies.eureka.ship.HelmCap
 import org.valkyrienskies.eureka.template.ShipTemplate
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
@@ -273,6 +274,11 @@ object ShipwrightYard {
                     "${outcome.remaining} still wanting more materials.",
                 PathMessages.Kind.GOOD, PathMessages.Topic.REPAIR_PARTIAL
             )
+        }
+        // (0.1.4) The helms the plans wanted back and the helm cap kept off (ShipRepair.assess). In chat, so it is
+        // still there to read once the shipwright's screen is shut.
+        if (assessment.helmsWithheld > 0) {
+            player.displayClientMessage(HelmCap.repairNote(assessment.helmsWithheld), false)
         }
         return true
     }

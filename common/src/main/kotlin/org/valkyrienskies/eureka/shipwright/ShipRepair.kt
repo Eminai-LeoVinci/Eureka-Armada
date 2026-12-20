@@ -12,7 +12,9 @@ import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
+import org.valkyrienskies.eureka.block.ShipHelmBlock
 import org.valkyrienskies.eureka.cannon.GunLabels
+import org.valkyrienskies.eureka.ship.HelmCap
 import org.valkyrienskies.eureka.template.BillOfMaterials
 import org.valkyrienskies.eureka.template.ShipTemplate
 import org.valkyrienskies.mod.common.dimensionId
@@ -114,7 +116,12 @@ object ShipRepair {
         val match: Float,
         val missing: Map<Item, Int>,
         /** Shipyard positions that need writing, with the state to write. Empty unless [accepted]. */
-        val repairs: List<Repair>
+        val repairs: List<Repair>,
+        /**
+         * (0.1.4) Helms the plans call for that this repair will not put back, because she would carry more than the
+         * helm cap allows (HelmCap). Left out of the match, the bill and [repairs], like a block struck off the plans.
+         */
+        val helmsWithheld: Int = 0
     ) {
         val accepted: Boolean get() = fits && match >= matchThreshold
         val sound: Boolean get() = accepted && missing.isEmpty()
@@ -325,6 +332,12 @@ object ShipRepair {
         val missing = LinkedHashMap<Item, Int>()
         val repairs = ArrayList<Repair>()
         val alteration = plans.alteration
+        // (0.1.4) The helm cap (HelmCap): a repair puts helms back only while she has room for them. Counted off the
+        // wheels standing now, so a helm the captain set somewhere else since the damage counts too, and only once the
+        // plans want a helm back (-1 until then): most repairs never ask. Unreadable reads as full, so nothing is added
+        // blind.
+        var helmRoom = -1
+        var helmsWithheld = 0
 
         val cursor = BlockPos.MutableBlockPos()
         for (palette in template.palettes) {
@@ -378,6 +391,22 @@ object ShipRepair {
                     continue
                 }
 
+                // (0.1.4) A helm that would ADD one to her, with no room left, is left off like a struck block: not
+                // counted, so the match does not suffer for it, and not billed. A helm where another wheel already
+                // stands (another wood) is a swap, not an addition, and takes no room.
+                if (wantedState.block is ShipHelmBlock && standing.block !is ShipHelmBlock) {
+                    if (helmRoom < 0) {
+                        val aboard = HelmCap.helmsOn(level, ship) ?: HelmCap.MAX_HELMS_PER_SHIP
+                        helmRoom = (HelmCap.MAX_HELMS_PER_SHIP - aboard).coerceAtLeast(0)
+                    }
+                    if (helmRoom == 0) {
+                        wanted--
+                        helmsWithheld++
+                        continue
+                    }
+                    helmRoom--
+                }
+
                 repairs.add(Repair(cursor.immutable(), wantedState, family))
                 val item = if (swap is Alteration.Any) swap.representative else itemFor(wantedState)
                 if (item != null) missing[item] = (missing[item] ?: 0) + 1
@@ -385,7 +414,7 @@ object ShipRepair {
         }
 
         val match = if (wanted == 0) 1.0f else correct.toFloat() / wanted.toFloat()
-        return Assessment(fits, nameMatches, match, missing, repairs)
+        return Assessment(fits, nameMatches, match, missing, repairs, helmsWithheld)
     }
 
     /**

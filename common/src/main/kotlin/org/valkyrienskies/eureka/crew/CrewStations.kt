@@ -12,7 +12,7 @@ import org.valkyrienskies.mod.util.logger
 /**
  * Which wheel holds a ship's articles, and how to find it from either end.
  *
- * A ship may carry as many helms as its builder likes. Every one of them steers, every one of them is a
+ * A ship may carry up to three helms (0.1.4, HelmCap). Every one of them steers, every one of them is a
  * villager job site -- and exactly ONE of them holds the crew. That is the point of the rule: bolting on a
  * second wheel must not buy a second set of berths.
  *

@@ -15,6 +15,7 @@ import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.blueprint.Blueprint
 import org.valkyrienskies.eureka.bottle.ShipBottle
 import org.valkyrienskies.eureka.path.PathMessages
+import org.valkyrienskies.eureka.ship.HelmCap
 import org.valkyrienskies.eureka.template.BillOfMaterials
 import org.valkyrienskies.eureka.template.PlacementCheck
 import org.valkyrienskies.eureka.template.ShipManifest
@@ -370,7 +371,7 @@ object Shipwright {
             return false
         }
 
-        if (!lay(level, player, plans, corner)) return false
+        val helms = lay(level, player, plans, corner) ?: return false
 
         ShipwrightLedger.get(level.server).spendMaterials(plans)
         PathMessages.send(
@@ -378,6 +379,12 @@ object Shipwright {
             "'${plans.shipName}' is built and waiting -- assemble it at its wheel.",
             PathMessages.Kind.GOOD, PathMessages.Topic.SHIPWRIGHT_DELIVERY
         )
+        // (0.1.4) The helm cap (HelmCap). Built all the same: she stands as loose blocks, the captain can take the
+        // extra wheels off (they drop as items, so nothing paid for is lost) and her assembly is what refuses. Said
+        // in chat, where it is still there to read once the shipwright's screen is shut.
+        if (helms > HelmCap.MAX_HELMS_PER_SHIP) {
+            player.displayClientMessage(HelmCap.buildWarning(plans.shipName, helms), false)
+        }
         return true
     }
 
@@ -396,32 +403,36 @@ object Shipwright {
      * would show up on a ship built by somebody who never altered anything. The copy is thrown away the
      * moment the hull is standing, by DELETE rather than `forget`: forgetting only drops the in-memory
      * copy and the file stays on disk forever, one per build.
+     *
+     * (0.1.4) Answers with the helms she was laid with, for the helm cap's warning, or null if she was not laid.
      */
     private fun lay(
         level: ServerLevel,
         player: ServerPlayer,
         plans: ShipwrightLedger.Plans,
         corner: BlockPos
-    ): Boolean {
+    ): Int? {
         val working = "altered/${UUID.randomUUID().toString().replace("-", "")}"
         try {
             if (!ShipTemplate.copy(level, plans.template, working)) {
                 PathMessages.send(player, "The altered plans could not be drawn up.", PathMessages.Kind.ERROR)
-                return false
+                return null
             }
             if (!ShipAlterations.rewrite(level, working, plans.alteration, plans.deliveries)) {
                 PathMessages.send(player, "The alterations could not be applied.", PathMessages.Kind.ERROR)
-                return false
+                return null
             }
             if (!ShipTemplate.emptyContents(level, working)) {
                 PathMessages.send(player, "The plans could not be drawn up.", PathMessages.Kind.ERROR)
-                return false
+                return null
             }
+            // (0.1.4) Counted off the working copy, after the alterations: a wheel the captain struck off is not laid.
+            val helms = ShipTemplate.find(level, working)?.let { HelmCap.helmsIn(it) } ?: 0
             if (ShipTemplate.place(level, working, corner) !is ShipTemplate.Placed) {
                 PathMessages.send(player, "The ship could not be built.", PathMessages.Kind.ERROR)
-                return false
+                return null
             }
-            return true
+            return helms
         } finally {
             // Whether it went up or fell over on the way, the working copy is scrap either way. delete
             // drops it from the manager AND takes the .nbt off disk; forget would only do the first, and
@@ -501,6 +512,16 @@ object Shipwright {
         if (!ShipTemplate.emptyContents(level, bottleTemplate)) {
             ShipTemplate.delete(level, bottleTemplate)
             PathMessages.send(player, "The ship would not go in the bottle.", PathMessages.Kind.ERROR)
+            return false
+        }
+
+        // (0.1.4) The helm cap (HelmCap), before anything is spent. A bottle lets her out already assembled, as the
+        // existing ship it holds, so plans with too many wheels would come out a brand-new ship over the cap. Built
+        // instead, she stands as loose blocks and the extra wheels can come off before her assembly (see build).
+        val bottledHelms = ShipTemplate.find(level, bottleTemplate)?.let { HelmCap.helmsIn(it) } ?: 0
+        if (bottledHelms > HelmCap.MAX_HELMS_PER_SHIP) {
+            ShipTemplate.delete(level, bottleTemplate)
+            player.displayClientMessage(HelmCap.bottleRefusal(plans.shipName, bottledHelms), false)
             return false
         }
 
