@@ -1650,7 +1650,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         knownBlocks: Set<BlockPos>? = null,
         holdEntities: Boolean = true,
         asBoat: Boolean = false,
-        liftBy: Double = 0.0
+        liftBy: Double = 0.0,
+        onBuilt: ((EurekaShipControl) -> Unit)? = null
     ) {
         val level = level as ServerLevel
 
@@ -2005,6 +2006,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // (0.1.4) She is the assembling player's (owner, 12-18): this is also how a bottle's releaser and a
             // Shipwright's customer come to own her. A pirate assembles herself with nobody, and stays nobody's.
             if (player != null) control.ownedBy(player)
+            // (0.1.4) What the caller restores on her new body -- a bottle's marine effects (ShipBottle.release).
+            onBuilt?.invoke(control)
 
             // The dry interior. Every hull gets one, read off her own shape (SubAir.fillHull): the air the sea
             // cannot reach without climbing over her walls. A boat gets hull air, in her sealed rooms and in

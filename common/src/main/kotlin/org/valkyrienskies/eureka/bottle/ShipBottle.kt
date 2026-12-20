@@ -73,6 +73,16 @@ object ShipBottle {
     // How far into the sea a keel let out on water sits, in blocks. See releaseOnWater.
     private const val KEEL_DEPTH = 0.5
 
+    // (0.1.4) Her marine effects, kept through the bottle (owner, 12-18): each effect's REMAINING ticks at the capture
+    // and whether its cloud rode her. The clock stops while she is bottled; release starts it again from now.
+    private const val MARINE_THAW_KEY = "vs_eureka:marine_thaw_left"
+    private const val MARINE_FIRE_KEY = "vs_eureka:marine_fire_left"
+    private const val MARINE_THAW_CLOUD_KEY = "vs_eureka:marine_thaw_cloud"
+    private const val MARINE_FIRE_CLOUD_KEY = "vs_eureka:marine_fire_cloud"
+    private const val MARINE_DEFENSE_KEY = "vs_eureka:marine_defense_left"
+    private const val MARINE_DEFENSE_LEVEL_KEY = "vs_eureka:marine_defense_level"
+    private const val MARINE_DEFENSE_CLOUD_KEY = "vs_eureka:marine_defense_cloud"
+
     /**
      * (0.1.4) Owner, 12-18: "it should capture any ship that is the player's. Ships owned by other players can't be
      * captured and will reject." True, after telling [player] whose she is, when [ship] has an owner on record and it is
@@ -271,7 +281,8 @@ object ShipBottle {
      * Take the ship this wheel steers and hand back the bottle holding it, or null if it could not be taken.
      *
      * @return the Bottled Ship stack. The caller decides where it goes -- a thrown bottle drops it, and
-     * anything taking a ship by hand would put it straight in the inventory.
+     * anything taking a ship by hand would put it straight in the inventory. (0.1.4) A Splash Ship Bottle's capture
+     * makes the same Bottled Ship (owner, 12-18), and her marine effects go into it ([bottleOf]).
      */
     // Order is not negotiable: the template must be safely on disk before the hull is destroyed. A capture
     // that failed after deletion would trade somebody's ship for an empty bottle.
@@ -301,6 +312,8 @@ object ShipBottle {
         val shipName = CrewStations.stationOf(level, ship)?.helmName?.string
             ?: ship.slug?.replace('-', ' ')
             ?: "unnamed ship"
+        // (0.1.4) Her marine effects as they stand, read while she still exists.
+        val marine = MarineLeft.of(ship.getAttachment(EurekaShipControl::class.java), level.gameTime)
 
         val templateName = templateNameFor(UUID.randomUUID())
         val capturedEntities = when (val outcome = ShipTemplate.capture(level, ship, templateName, keepShipName = true)) {
@@ -405,7 +418,7 @@ object ShipBottle {
             entity.fallDistance = 0.0
         }
 
-        val bottled = bottleOf(templateName, shipName)
+        val bottled = bottleOf(templateName, shipName, marine)
         PathMessages.send(player, "'$shipName' is in the bottle.", PathMessages.Kind.GOOD, PathMessages.Topic.BOTTLE_CAPTURE)
         // The crew's fate is said out loud, not just logged. Silence here once meant eighty villagers falling
         // out of the sky with nobody the wiser until the death messages started; a captain who bottles a
@@ -607,7 +620,11 @@ object ShipBottle {
             shipNameOf(stack)?.takeIf { it.isNotBlank() }?.let { captured ->
                 helmEntity.setHelmName(Component.literal(captured))
             }
-            helmEntity.assemble(player, placed, holdEntities = false, asBoat = asBoat, liftBy = lift)
+            // (0.1.4) Her marine effects come back with her, their clocks restarted from the moment she is built.
+            val marine = marineOf(stack)
+            helmEntity.assemble(player, placed, holdEntities = false, asBoat = asBoat, liftBy = lift) { control ->
+                marine?.restore(control, level.gameTime)
+            }
             // Said out loud on purpose: a hull resting on the ground looks exactly like a pile of blocks, so
             // "it came out" and "it came out as a ship" are indistinguishable without being told which.
             PathMessages.send(player, "$shipName is afloat again.", PathMessages.Kind.GOOD, PathMessages.Topic.BOTTLE_RELEASE)
@@ -713,13 +730,86 @@ object ShipBottle {
         player.setItemInHand(hand, if (left > 0) stack.copyWithCount(left) else ItemStack.EMPTY)
     }
 
-    fun bottleOf(templateName: String, shipName: String): ItemStack {
+    /** (0.1.4) [marine] is what was left of her marine effects at the capture, kept in the bottle; null for none. */
+    fun bottleOf(templateName: String, shipName: String, marine: MarineLeft? = null): ItemStack {
         val bottled = ItemStack(EurekaItems.BOTTLED_SHIP.get())
         val tag = CompoundTag()
         tag.putString(TEMPLATE_KEY, templateName)
         tag.putString(SHIP_NAME_KEY, shipName)
+        if (marine != null) {
+            if (marine.thaw > 0L) tag.putLong(MARINE_THAW_KEY, marine.thaw)
+            if (marine.fire > 0L) tag.putLong(MARINE_FIRE_KEY, marine.fire)
+            if (marine.thawCloud) tag.putBoolean(MARINE_THAW_CLOUD_KEY, true)
+            if (marine.fireCloud) tag.putBoolean(MARINE_FIRE_CLOUD_KEY, true)
+            if (marine.defense > 0L) {
+                tag.putLong(MARINE_DEFENSE_KEY, marine.defense)
+                tag.putInt(MARINE_DEFENSE_LEVEL_KEY, marine.defenseLevel)
+            }
+            if (marine.defenseCloud) tag.putBoolean(MARINE_DEFENSE_CLOUD_KEY, true)
+        }
         bottled.set(DataComponents.CUSTOM_DATA, CustomData.of(tag))
         return bottled
+    }
+
+    /** (0.1.4) The marine effects a Bottled Ship keeps, or null when it keeps none. */
+    private fun marineOf(stack: ItemStack): MarineLeft? {
+        val tag = stack.get(DataComponents.CUSTOM_DATA)?.copyTag() ?: return null
+        val left = MarineLeft(
+            tag.getLong(MARINE_THAW_KEY).orElse(0L),
+            tag.getLong(MARINE_FIRE_KEY).orElse(0L),
+            tag.getBooleanOr(MARINE_THAW_CLOUD_KEY, false),
+            tag.getBooleanOr(MARINE_FIRE_CLOUD_KEY, false),
+            tag.getLong(MARINE_DEFENSE_KEY).orElse(0L),
+            tag.getIntOr(MARINE_DEFENSE_LEVEL_KEY, 1),
+            tag.getBooleanOr(MARINE_DEFENSE_CLOUD_KEY, false)
+        )
+        return left.takeIf { it.thaw > 0L || it.fire > 0L || it.defense > 0L }
+    }
+
+    /**
+     * (0.1.4) What was left of a ship's marine effects when she was bottled: the ticks each had to run (0 for none) and
+     * whether its lingering cloud rode her. Restored on her new body as now + what was left (owner, 12-18: bottling
+     * her no longer strips her potions).
+     */
+    class MarineLeft(
+        val thaw: Long, val fire: Long, val thawCloud: Boolean, val fireCloud: Boolean,
+        // (0.1.4, owner 12-18) Marine Defense: its ticks left, its level (1 or 2) and its cloud.
+        val defense: Long = 0L, val defenseLevel: Int = 1, val defenseCloud: Boolean = false
+    ) {
+        fun restore(control: EurekaShipControl, now: Long) {
+            if (thaw > 0L) {
+                control.marineThawUntil = maxOf(control.marineThawUntil, now + thaw)
+                control.marineThawCloud = control.marineThawCloud || thawCloud
+            }
+            if (fire > 0L) {
+                control.marineFireUntil = maxOf(control.marineFireUntil, now + fire)
+                control.marineFireCloud = control.marineFireCloud || fireCloud
+            }
+            if (defense > 0L) {
+                val strength = defenseLevel.coerceIn(1, 2)
+                val had = if (control.marineDefenseUntil > now) control.marineDefenseLevel.coerceIn(1, 2) else 0
+                if (strength > had || (strength == had && now + defense > control.marineDefenseUntil)) {
+                    control.marineDefenseUntil = now + defense
+                    control.marineDefenseLevel = strength
+                }
+                control.marineDefenseCloud = control.marineDefenseCloud || defenseCloud
+            }
+        }
+
+        companion object {
+            /** Hers at [now], or null when she has none running. */
+            fun of(control: EurekaShipControl?, now: Long): MarineLeft? {
+                control ?: return null
+                val thaw = (control.marineThawUntil - now).coerceAtLeast(0L)
+                val fire = (control.marineFireUntil - now).coerceAtLeast(0L)
+                val defense = (control.marineDefenseUntil - now).coerceAtLeast(0L)
+                if (thaw == 0L && fire == 0L && defense == 0L) return null
+                return MarineLeft(
+                    thaw, fire, thaw > 0L && control.marineThawCloud, fire > 0L && control.marineFireCloud,
+                    defense, control.marineDefenseLevel.coerceIn(1, 2), defense > 0L && control.marineDefenseCloud
+                )
+            }
+        }
     }
 
     fun templateOf(stack: ItemStack): String? {
