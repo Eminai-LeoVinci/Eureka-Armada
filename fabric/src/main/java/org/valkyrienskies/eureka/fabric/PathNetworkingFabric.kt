@@ -410,7 +410,8 @@ object PathNetworkingFabric {
 
     /**
      * SHIFT+F, SHIFT+G, SHIFT+C or SHIFT+R: ask for a wheel. One more byte says which (RadialMenus.FOLLOW, FIRE,
-     * CREW, ROUTES). The Routes wheel may add 8 bytes: the route picked in the Routes List, absent for the nearest.
+     * CREW, ROUTES, or (0.1.4) MASTER, the pad's ship orders). The Routes wheel may add 8 bytes: the route picked in
+     * the Routes List, absent for the nearest; so may the ship's orders, for the Routes wheel picked from it.
      */
     const val ACTION_RADIAL_OPEN: Byte = 10
 
