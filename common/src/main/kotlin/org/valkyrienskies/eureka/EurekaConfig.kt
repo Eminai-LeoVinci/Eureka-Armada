@@ -3267,6 +3267,36 @@ object EurekaConfig {
                 "actually reach the shoot range. 1.0 is vanilla. Default 1.5."
         )
         var pirateCrewProjectileSpeedMultiplier = 1.5
+
+        @JsonSchema(
+            description = "(0.1.4) Pirate gunners leave their cannons when a player fights them: each gunner rolls how " +
+                "many hits he takes, from this to pirateGunnerDismountMaxHits, then steps off his gun to fight as one of " +
+                "her crew, and the gun falls silent. Any melee hit from a player counts, wherever the player stands. A " +
+                "ranged hit (an arrow, a crossbow bolt, a trident, a potion, TNT the player lit, a gun's shot) counts " +
+                "only while the player who made it is inside her influence border AND touching her: standing on her, " +
+                "seated aboard, carried by her after a jump, or with his body against her side, rail or ladder. " +
+                "Shooting her gunners from your own ship alongside never takes them off their guns, though it still " +
+                "hurts and kills them. Only players' hits that do damage count; pets, snowballs and eggs do not. " +
+                "Default 1."
+        )
+        var pirateGunnerDismountMinHits = 1
+
+        @JsonSchema(
+            description = "(0.1.4) The most hits a pirate gunner takes before he leaves his cannon (see " +
+                "pirateGunnerDismountMinHits; a minimum above this is held to it). 0 keeps every gunner at his gun " +
+                "whatever hits him, as in 0.1.3. Default 2."
+        )
+        var pirateGunnerDismountMaxHits = 2
+
+        @JsonSchema(
+            description = "(0.1.4) How long a pirate gunner who left his cannon stays away from it, in seconds, counted " +
+                "from the last moment any player touched her or landed a hit on him that would have counted: he stays " +
+                "off his gun for as long as anyone is aboard, and goes back once she has been clear this long. If his " +
+                "gun was shot away or a mate took it, he takes another free gun aboard or stays on deck as crew; if " +
+                "her pirate wheel is gone, he never goes back. A restart, or the area unloading, puts every gunner " +
+                "back at his gun. -1 keeps him away until then. Default 15.0."
+        )
+        var pirateGunnerReturnSeconds = 15.0
         // endregion
 
         // endregion

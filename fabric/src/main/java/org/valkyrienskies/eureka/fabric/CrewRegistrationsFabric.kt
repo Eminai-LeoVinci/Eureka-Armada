@@ -23,7 +23,10 @@ import org.valkyrienskies.eureka.crew.CrewLedger
 import org.valkyrienskies.eureka.crew.CrewMarkers
 import org.valkyrienskies.eureka.crew.CrewProfession
 import org.valkyrienskies.eureka.crew.CrewTrades
+import org.valkyrienskies.eureka.crew.GunnerMounts
+import org.valkyrienskies.eureka.pirate.PirateGunnerDismount
 import org.valkyrienskies.eureka.shipwright.ShipwrightProfession
+import net.minecraft.world.entity.Mob
 
 /**
  * The three halves of the crew system that need Fabric API, and therefore cannot live in :common (which has
@@ -106,6 +109,26 @@ object CrewRegistrationsFabric {
 
         registerTombstoneSweep()
         registerDeathAndConversion()
+        registerGunnerHits()
+    }
+
+    /**
+     * (0.1.4) Pirate gunners leave their guns when a player fights them ([PirateGunnerDismount] decides who and when).
+     *
+     * AFTER_DAMAGE fires at the end of a hit that landed and did not kill, so a hit vanilla refused inside the target's
+     * hurt cooldown never arrives here, and neither does a killing blow, which needs no dismount. It fires for every
+     * hit on every living thing, which is why the filter in front is two cheap checks and nothing more.
+     */
+    private fun registerGunnerHits() {
+        ServerLivingEntityEvents.AFTER_DAMAGE.register { entity, source, baseDamageTaken, damageTaken, blocked ->
+            if (entity is Mob && GunnerMounts.GUNNER_TAG in entity.tags) {
+                PirateGunnerDismount.onHurt(entity, source, maxOf(baseDamageTaken, damageTaken), blocked)
+            }
+        }
+        // A dead gunner's count or away clock is dropped at once; the reconcile's prune would catch it within a second.
+        ServerLivingEntityEvents.AFTER_DEATH.register { entity, _ ->
+            if (entity is Mob && GunnerMounts.GUNNER_TAG in entity.tags) PirateGunnerDismount.forget(entity.uuid)
+        }
     }
 
     /**
