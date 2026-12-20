@@ -133,6 +133,9 @@ object PathHud {
     }
 
     private fun render(graphics: GuiGraphics, @Suppress("UNUSED_PARAMETER") delta: DeltaTracker) {
+        // (0.1.4) The rows the hotbar's item name took this frame while it shows a ship's name under it (HotbarShipName),
+        // taken before anything can return, so a band is never left over for a later frame.
+        val shipNamePair = HotbarShipName.takePair()
         val mc = Minecraft.getInstance()
         if (mc.options.hideGui || mc.player == null) return
 
@@ -147,7 +150,25 @@ object PathHud {
 
         val font = mc.font
         val centreX = graphics.guiWidth() / 2
-        var y = graphics.guiHeight() - BOTTOM_MARGIN
+        val guiHeight = graphics.guiHeight()
+
+        // (0.1.4) The gunner's line has a place of its own, just above the hotbar and whatever bars sit on it; the
+        // countdown takes that place, or the place one gap above it while the gunner's line shows. Both worked out
+        // before the stack, which must start above them.
+        val gunnerAt = if (gunnerLine != null) slimY(mc, guiHeight, true, countdownLine != null, shipNamePair) else null
+        val countdownAt = if (countdownLine != null) {
+            val base = slimY(mc, guiHeight, gunnerLine != null, true, shipNamePair)
+            if (gunnerLine != null) base - GUNNER_GAP else base
+        } else {
+            null
+        }
+
+        // (0.1.4) The stack's bottom row sits at BOTTOM_MARGIN, unless a slim line was lifted into it -- over the
+        // ship's name under the hotbar's item name, or above the action bar's band under tall rows of hearts -- when the
+        // whole stack starts a line clear above the highest slim line instead, so neither prints over the other.
+        var y = guiHeight - BOTTOM_MARGIN
+        val slimTop = if (gunnerAt != null && countdownAt != null) min(gunnerAt, countdownAt) else gunnerAt ?: countdownAt
+        if (slimTop != null) y = min(y, slimTop - 2 - LINE_HEIGHT)
 
         // (halt) At the very bottom of the group, small and faint, clear of the action bar and the item name; the lines
         // above make room for it while it shows.
@@ -174,6 +195,23 @@ object PathHud {
             drawLine(graphics, font, entry.text, centreX, y, entry.argb, alpha)
             y -= LINE_HEIGHT
         }
+    }
+
+    /**
+     * (0.1.4) The top of the gunner's line, [gunner] and [countdown] saying which of the two lines show: [gunnerY],
+     * unless the hotbar's item name is showing a ship's name under it ([pair], the rows those two lines take) and one of
+     * them would land in it. The blue line takes vanilla's item-name spot, just above the armour row, which is where
+     * gunnerY puts this pair in armoured survival (and the countdown above the gunner's line in creative); then both go
+     * to the spot gunnerY already keeps above the action bar, and come back down when the name fades. That spot is in the
+     * stack's bottom row, so render() starts the stack above it while it is used.
+     */
+    private fun slimY(mc: Minecraft, guiHeight: Int, gunner: Boolean, countdown: Boolean, pair: IntRange?): Int {
+        val base = gunnerY(mc, guiHeight)
+        if (pair == null) return base
+        // A slim line's backdrop runs from 2 above its top to about 7 below it.
+        fun lands(top: Int) = top - 2 <= pair.last && top + 7 > pair.first
+        val clash = (gunner && lands(base)) || (countdown && lands(if (gunner) base - GUNNER_GAP else base))
+        return if (clash) guiHeight - ACTION_BAR_TOP - 9 else base
     }
 
     private fun drawLine(

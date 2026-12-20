@@ -57,7 +57,8 @@
     "client.MixinIllagerGunnerPose",
     "client.MixinVillagerGunnerPose",
     "client.MixinNameTagBackdrop",
-    "client.MixinKeyboardInputHelmShift"
+    "client.MixinKeyboardInputHelmShift",
+    "client.MixinGuiHotbarShipName"
   ],
   "injectors": {
     "defaultRequire": 1

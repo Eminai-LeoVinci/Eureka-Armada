@@ -737,6 +737,12 @@ object ShipBottle {
         return if (' ' !in stored && '-' in stored) stored.replace('-', ' ') else stored
     }
 
+    /**
+     * (0.1.4) The blue ship-name line a filled bottle shows: its tooltip's line, and the line under the item name above
+     * the hotbar when it is picked (the Fabric client's HotbarShipName). One builder, so the two cannot drift apart.
+     */
+    fun nameLine(name: String): Component = Component.literal(name).withStyle(ChatFormatting.AQUA)
+
     /** The block flag placement uses, kept here so release and the debug command cannot drift apart. */
     const val PLACE_FLAGS = Block.UPDATE_CLIENTS
 
