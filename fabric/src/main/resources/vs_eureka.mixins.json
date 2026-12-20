@@ -38,7 +38,8 @@
     "MixinPlayerBreakCause",
     "MixinPistonMoveCause",
     "MixinExplosionHostileCause",
-    "MixinFireBurnHostileCause"
+    "MixinFireBurnHostileCause",
+    "MixinLivingEntityGunnerHits"
   ],
   "client": [
     "client.MixinRaycastUtils",

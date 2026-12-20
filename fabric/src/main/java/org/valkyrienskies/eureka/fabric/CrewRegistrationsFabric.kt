@@ -23,7 +23,10 @@ import org.valkyrienskies.eureka.crew.CrewLedger
 import org.valkyrienskies.eureka.crew.CrewMarkers
 import org.valkyrienskies.eureka.crew.CrewProfession
 import org.valkyrienskies.eureka.crew.CrewTrades
+import org.valkyrienskies.eureka.crew.GunnerMounts
+import org.valkyrienskies.eureka.pirate.PirateGunnerDismount
 import org.valkyrienskies.eureka.shipwright.ShipwrightProfession
+import net.minecraft.world.entity.Mob
 
 /**
  * The three halves of the crew system that need Fabric API, and therefore cannot live in :common (which has
@@ -106,6 +109,21 @@ object CrewRegistrationsFabric {
 
         registerTombstoneSweep()
         registerDeathAndConversion()
+        registerGunnerHits()
+    }
+
+    /**
+     * (0.1.4) Pirate gunners leave their guns when a player fights them ([PirateGunnerDismount] decides who and when).
+     *
+     * The hit itself: 1.21.x takes Fabric's AFTER_DAMAGE, which Fabric API 0.92.6 does not have, so on 1.20.1 the
+     * landed, non-killing hit reaches PirateGunnerDismount.onHurt from MixinLivingEntityGunnerHits (LivingEntity.hurt,
+     * RETURN). Only the death half is an event here.
+     */
+    private fun registerGunnerHits() {
+        // A dead gunner's count or away clock is dropped at once; the reconcile's prune would catch it within a second.
+        ServerLivingEntityEvents.AFTER_DEATH.register { entity, _ ->
+            if (entity is Mob && GunnerMounts.GUNNER_TAG in entity.tags) PirateGunnerDismount.forget(entity.uuid)
+        }
     }
 
     /**

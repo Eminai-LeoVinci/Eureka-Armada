@@ -16,6 +16,7 @@ import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.eureka.cannon.ShipGuns
 import org.valkyrienskies.eureka.follow.ShipCrew
+import org.valkyrienskies.eureka.pirate.PirateGunnerDismount
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.pirate.PirateShips
 import org.valkyrienskies.mod.common.dimensionId
@@ -56,6 +57,9 @@ import java.util.UUID
  * buys three things at once: no render mod can give a riding pose to a mob that is not riding; the feet
  * land exactly on the deck with no per-species attachment arithmetic; and the mount survives a relog with
  * nothing to persist, because the anchor is recomputed from the tags rather than restored.
+ *
+ * (0.1.4) A pirate gunner can also be fought off his gun for a while: [standOff] lets him go with his papers kept,
+ * and [handle] asks [PirateGunnerDismount] when he goes back. See there for the rules.
  */
 object GunnerMounts {
 
@@ -87,7 +91,11 @@ object GunnerMounts {
     }
 
     /** Server stopped: the world's entities went with it; only the map survives to be wrong. */
-    fun reset() = posts.clear()
+    fun reset() {
+        posts.clear()
+        // (0.1.4) Who is off his gun, and the hit counts: keyed by the same stopped server's uuids.
+        PirateGunnerDismount.reset()
+    }
 
     /** Is this entity a bound gun crew? The one question template capture asks. */
     fun isGunner(entity: Entity): Boolean = entity is Mob && GUNNER_TAG in entity.tags
@@ -100,6 +108,42 @@ object GunnerMounts {
             if (mob.isAlive) return mob
         }
         return null
+    }
+
+    /**
+     * (0.1.4) Whether a living mob gunner bound to the gun at [gunRear] is aboard [ship], posted or not: a gunner that has
+     * just loaded is not posted until the next reconcile, and a player must not take its gun in that second.
+     */
+    fun gunnerBoundAboard(level: ServerLevel, ship: LoadedServerShip, gunRear: BlockPos): Boolean {
+        if (gunnerAt(level, gunRear) != null) return true
+        val hull = ship.worldAABB
+        val box = AABB(
+            hull.minX() - 2.0, hull.minY() - 2.0, hull.minZ() - 2.0,
+            hull.maxX() + 2.0, hull.maxY() + 2.0, hull.maxZ() + 2.0
+        )
+        val tag = gunTagOf(gunRear)
+        return level.getEntitiesOfClass(Mob::class.java, box) { it.isAlive && tag in it.tags }.isNotEmpty()
+    }
+
+    /**
+     * (0.1.4) The loaded ship whose gun [mob] is posted at, or null when he is not posted in this level: off his gun,
+     * asleep on a dormant hull, or not a gunner at all.
+     */
+    fun postedShip(level: ServerLevel, mob: Mob): LoadedServerShip? {
+        val post = posts[mob.uuid] ?: return null
+        if (post.dimension != level.dimensionId) return null
+        return level.getLoadedShipManagingPos(post.gunPos) as? LoadedServerShip
+    }
+
+    /**
+     * (0.1.4) Take [mob] off his post with his papers KEPT, unlike [release]: his gun falls silent this tick, he gets
+     * his brain and his weight back, and both tags stay on him, so the posting is remembered for when he goes back
+     * ([PirateGunnerDismount] decides that, through [handle]).
+     */
+    fun standOff(mob: Mob) {
+        posts.remove(mob.uuid)
+        mob.isNoAi = false
+        mob.isNoGravity = false
     }
 
     /**
@@ -148,7 +192,8 @@ object GunnerMounts {
     /**
      * Cut a mob loose: papers struck, its own brain and its own weight handed back. The two legitimate
      * doors -- disassembly and a destroyed gun -- both arrive here via [reconcile]; nothing else releases
-     * a gunner.
+     * a gunner. (0.1.4) A pirate gunner fought off his gun is NOT released, only stood off ([standOff]); he
+     * arrives here only if her pirate wheel goes while he is away.
      */
     @Suppress("UNUSED_PARAMETER")
     fun release(level: ServerLevel, mob: Mob, reason: String) {
@@ -156,6 +201,8 @@ object GunnerMounts {
         // two legitimate doors above are named at the call site, and a caller that has to say WHY it is
         // cutting a gunner loose is a caller that has thought about whether it should.
         posts.remove(mob.uuid)
+        // (0.1.4) Without papers he can never go back, so nothing about him going back is kept either.
+        PirateGunnerDismount.forget(mob.uuid)
         for (tag in mob.tags.filter { it == GUNNER_TAG || it.startsWith(GUN_TAG_PREFIX) }.toList()) {
             mob.removeTag(tag)
         }
@@ -219,9 +266,27 @@ object GunnerMounts {
             if (GUNNER_TAG !in mob.tags || !mob.isAlive) continue
             handle(level, mob)
         }
+        // (0.1.4) Forget this level's gunners that died or unloaded while off their guns or part-way there: one that
+        // loads again is re-posted below like any gunner after a relog.
+        PirateGunnerDismount.prune(level)
     }
 
     private fun handle(level: ServerLevel, mob: Mob) {
+        // (0.1.4) A pirate gunner fought off his gun fights as crew until PirateGunnerDismount sends him back. Asked
+        // first: he has papers and no post, which every path below reads as "re-post him now".
+        if (PirateGunnerDismount.isAway(mob)) {
+            when (PirateGunnerDismount.tickAway(level, mob)) {
+                PirateGunnerDismount.Verdict.STAY -> return
+                PirateGunnerDismount.Verdict.RELEASE -> {
+                    release(level, mob, "her pirate wheel is gone")
+                    return
+                }
+                // On through the paths below: his own gun if it is still there and free, else another free gun
+                // aboard, else he stands down into the deck crew -- the same rules as any gunner whose post was lost.
+                PirateGunnerDismount.Verdict.RETURN -> {}
+            }
+        }
+
         val assigned = gunPosOf(mob)
         val posted = posts[mob.uuid]
 
