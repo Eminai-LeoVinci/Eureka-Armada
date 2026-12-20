@@ -418,6 +418,20 @@ object EurekaConfig {
         )
         var submarineShaderMask = true
 
+        // (0.1.4) Ship lamp light on nearby mobs: fabric's MixinEntityRendererShipLampLight, after the VS2 port's
+        // entity_ship_light hook (which lights only what stands inside a ship's box).
+        @JsonSchema(
+            description = "(0.1.4) Mobs swimming or walking near a ship take the light of her lamps: a fish, squid or " +
+                "drowned beside a lit submarine, or a mob passing a lantern-hung hull, is drawn lit instead of dark. " +
+                "The light is read from her own blocks, so it fades over the same up to 15 blocks a lamp's light " +
+                "does, her hull shades it as it shades her deck, and her glass lets it out. Mobs, players, dropped " +
+                "items and other entities take it; the seabed and plants stay dark, as does every other world " +
+                "block. Looks only, on this computer: mob spawning and plant growth still see the world's own light. " +
+                "Off, only what stands inside her block box takes her light, as before. Cheap: one light read per " +
+                "nearby ship for each mob on screen. Default true."
+        )
+        var shipLampsLightMobs = true
+
         // (0.1.4) Ship influence. On 1.21.x the six influenceExtend faces live in VS2's valkyrienskies_client.json; this
         // switch is Armada's, read by ShipInfluence (and so by the VS2 port's carry test and border wireframe, through
         // MixinEntityDraggerDynamicInfluence and MixinShipInfluenceBorderRenderer). 1.20.1 keeps the faces here.
