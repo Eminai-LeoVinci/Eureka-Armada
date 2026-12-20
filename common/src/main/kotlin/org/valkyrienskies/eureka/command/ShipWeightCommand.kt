@@ -31,9 +31,10 @@ import org.valkyrienskies.mod.common.command.arguments.ShipArgument
  * balloons * (massPerBalloon * g * balloonLiftMultiplier) >= mass * g, but climbing needs surplus lift
  * over that, so the count is the hover count scaled by (1 + assemblerBalloonAscendRate / g) -- matching
  * what EurekaAssembler builds. The floater thresholds come
- * from how EurekaShipControl.physTick feeds floaters into the core buoyantFactor: 1.0 is NEUTRAL
- * (a floaterless ship sinks regardless of what it's built from -- hull density does not decide
- * floating in VS), and each unpowered floater ADDS min(floaterBuoyantFactorPerKg / mass,
+ * from how EurekaShipControl.physTick feeds floaters into the core buoyantFactor, which scales the water her
+ * solid blocks displace -- so wood, at half the density of water, floats her on its own, and (0.1.4) once an
+ * assembly has measured her blocks (BuoyancyMath.FloatPlan) the counts below are only what they fall short of.
+ * Before that, the old mass-only counts: each unpowered floater ADDS min(floaterBuoyantFactorPerKg / mass,
  * 15 * maxFloaterBuoyantFactor). The ship settles where the still-submerged hull fraction balances
  * its weight, so the FACTOR sets the RIDE HEIGHT: added factor 1.0 (= mass /
  * floaterBuoyantFactorPerKg floaters, Eureka's per-kg design point) only STOPS THE SINKING -- the
@@ -95,19 +96,31 @@ object ShipWeightCommand {
                 )
                 return 0
             }
-            val afloat = BuoyancyMath.afloatFloaters(mass)
-            val dry = maxOf(BuoyancyMath.recommendedFloaters(mass), afloat)
+            // (0.1.4) Once a 0.1.4 assembly has measured her blocks, what they float her on is counted first
+            // (BuoyancyMath.FloatPlan): afloat is what keeps her deck dry, dry what sets her at the Auto-Shipwright's waterline.
+            val floatVolume = control?.floatVolume ?: -1.0
+            val floodVolume = control?.floodVolume ?: -1.0
+            val afloat = if (floodVolume > 0.0) BuoyancyMath.floatersToStayAfloat(mass, floodVolume)
+            else BuoyancyMath.afloatFloaters(mass)
+            val dry = if (floatVolume > 0.0) maxOf(1, BuoyancyMath.floatersForVolume(mass, floatVolume), afloat)
+            else maxOf(BuoyancyMath.recommendedFloaters(mass), afloat)
             val units = control?.floaters ?: 0
             val effective = units / 15.0 // placed floaters in unpowered-equivalents
 
             msg.append(newline())
             msg.append(
-                Component.literal("Floaters to stay afloat: ${fmtInt(afloat)} -- rides low, interior may flood")
+                Component.literal(
+                    if (floodVolume > 0.0) "Floaters to keep her deck dry: ${fmtInt(afloat)} -- her own blocks carry the rest"
+                    else "Floaters to stay afloat: ${fmtInt(afloat)} -- rides low, interior may flood"
+                )
                     .withStyle(ChatFormatting.AQUA)
             )
             msg.append(newline())
             msg.append(
-                Component.literal("Floaters to ride high and dry: ${fmtInt(dry)}")
+                Component.literal(
+                    if (floatVolume > 0.0) "Floaters for the Auto-Shipwright's waterline: ${fmtInt(dry)}"
+                    else "Floaters to ride high and dry: ${fmtInt(dry)}"
+                )
                     .withStyle(ChatFormatting.AQUA)
             )
 

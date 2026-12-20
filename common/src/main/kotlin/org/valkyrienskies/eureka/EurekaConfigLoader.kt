@@ -315,7 +315,10 @@ object EurekaConfigLoader {
             // the first numbers (200, 120, 280) from a test build move too.
             DefaultsChange(10, server(EurekaConfig.Server::followBreakRange, old = 200.0)),
             DefaultsChange(10, server(EurekaConfig.Server::followBreakDepth, old = 120.0)),
-            DefaultsChange(10, server(EurekaConfig.Server::followBreakHeight, old = 280.0))
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakHeight, old = 280.0)),
+            // 0.1.4 (12-14): the Auto-Shipwright's waterline from 30% to 50% of her side, calibrated on the hand-tuned
+            // pirate hulls. Only on 1.21.1 so far; the other trees take this number as an empty DefaultsChange(11).
+            DefaultsChange(11, server(EurekaConfig.Server::assemblerFloaterDraftShare, old = 0.3)),
         )
     }
 

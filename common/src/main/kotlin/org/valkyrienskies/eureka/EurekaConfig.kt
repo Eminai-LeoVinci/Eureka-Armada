@@ -1289,6 +1289,23 @@ object EurekaConfig {
         var assemblerBalloonAscendRate = 2.0
 
         @JsonSchema(
+            description = "(0.1.4) Eureka Auto-Shipwright: how far up her freeboard (the height above her keel where water " +
+                "would come aboard) the floater fill sets a ship's waterline, 0.05 to 1. Her own blocks' lift is counted " +
+                "first -- planks, stairs and slabs float, at half the density of water -- and floaters only make up " +
+                "what they fall short of, so a light wooden hull takes few or none. 0.5 puts the waterline halfway up " +
+                "her side (from her keel), which is where the pirate ships were hand-tuned to sit with their hull air " +
+                "showing; higher sits her deeper on fewer floaters. Hull air keeps the hold dry either way. Default 0.5."
+        )
+        var assemblerFloaterDraftShare = 0.5
+
+        @JsonSchema(
+            description = "(0.1.4) Eureka Auto-Shipwright: how much more lift than her waterline strictly needs the floater " +
+                "fill adds, as a share of what her floaters must add: 0.1 is 10% more. The helm's + % box adds its own " +
+                "share on top, for one assembly. Default 0.1."
+        )
+        var assemblerFloaterMargin = 0.1
+
+        @JsonSchema(
             description = "Eureka Auto-Shipwright: ordered block ids the 'floater' auto-fill replaces, in priority order " +
                 "(planks first -- oak..pale_oak -- then logs/stripped/bark). Add modded wood ids here to make them " +
                 "convertible. Wooden slabs are intentionally excluded (a double slab is not a plank)."

@@ -3,6 +3,7 @@ package org.valkyrienskies.eureka.util
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.level.BlockGetter
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
 import kotlin.math.ceil
@@ -52,12 +53,38 @@ object HullFreeboard {
     /** Her freeboard in blocks above the underside of her keel, or null with no blocks or too big to scan. */
     fun scan(level: ServerLevel, ship: LoadedServerShip): Double? {
         val aabb = ship.shipAABB ?: return null
-        val x0 = aabb.minX() - 1
-        val z0 = aabb.minZ() - 1
-        val sx = aabb.maxX() - aabb.minX() + 3
-        val sz = aabb.maxZ() - aabb.minZ() + 3
-        val y0 = aabb.minY()
-        val layers = min(aabb.maxY() - y0 + 1, MAX_LAYERS)
+        return scanBox(level, aabb.minX(), aabb.minY(), aabb.minZ(), aabb.maxX(), aabb.maxY(), aabb.maxZ()) { pos ->
+            level.hasChunkAt(pos) && !level.getBlockState(pos).isAir
+        }
+    }
+
+    /**
+     * (0.1.4) The same for a hull not yet assembled: the world-space block set the helm is about to build her from, so
+     * only her own blocks count as hull -- not the terrain or the water beside her. The Auto-Shipwright sets her
+     * waterline against this (BuoyancyMath.planFor).
+     */
+    fun scanPositions(level: BlockGetter, positions: Set<BlockPos>): Double? {
+        if (positions.isEmpty()) return null
+        var x0 = Int.MAX_VALUE; var y0 = Int.MAX_VALUE; var z0 = Int.MAX_VALUE
+        var x1 = Int.MIN_VALUE; var y1 = Int.MIN_VALUE; var z1 = Int.MIN_VALUE
+        for (p in positions) {
+            if (p.x < x0) x0 = p.x; if (p.y < y0) y0 = p.y; if (p.z < z0) z0 = p.z
+            if (p.x > x1) x1 = p.x; if (p.y > y1) y1 = p.y; if (p.z > z1) z1 = p.z
+        }
+        return scanBox(level, x0, y0, z0, x1, y1, z1) { pos -> pos in positions && !level.getBlockState(pos).isAir }
+    }
+
+    private fun scanBox(
+        level: BlockGetter,
+        minX: Int, minY: Int, minZ: Int, maxX: Int, maxY: Int, maxZ: Int,
+        isHull: (BlockPos) -> Boolean
+    ): Double? {
+        val x0 = minX - 1
+        val z0 = minZ - 1
+        val sx = maxX - minX + 3
+        val sz = maxZ - minZ + 3
+        val y0 = minY
+        val layers = min(maxY - y0 + 1, MAX_LAYERS)
         if (layers <= 0 || sx <= 2 || sz <= 2) return null
         val area = sx * sz
         if (area.toLong() * (layers + 1) > MAX_CELLS) return null
@@ -92,9 +119,15 @@ object HullFreeboard {
 
         // One layer past the last one read, all air, so the top of her highest layer meets the open sky.
         for (dy in 0..layers) {
+            // (0.1.4) Columns she first reaches in this layer, counted into her footprint for the open-deck test below: a
+            // keel line a block longer than the floor on it (a skeg) has its ends open to the sky, and against only the
+            // keel's own columns they read as a deck.
+            var newColumns = 0
             for (i in 0 until sx) for (k in 0 until sz) {
                 pos.set(x0 + i, y0 + dy, z0 + k)
-                solid[i * sz + k] = dy < layers && level.hasChunkAt(pos) && !level.getBlockState(pos).isAir
+                val c = i * sz + k
+                solid[c] = dy < layers && isHull(pos)
+                if (solid[c] && !started[c]) newColumns++
             }
             // Flood this layer from its rim, which lies outside her footprint.
             outside.fill(false)
@@ -131,7 +164,7 @@ object HullFreeboard {
             if (breach) return wetAt
             if (open > 0) {
                 if (firstOpen.isNaN()) firstOpen = wetAt
-                if (open >= max(1, ceil(footprint * DECK_SHARE).toInt())) return wetAt
+                if (open >= max(1, ceil((footprint + newColumns) * DECK_SHARE).toInt())) return wetAt
             }
             for (c in 0 until area) {
                 if (solid[c] && !started[c]) {
@@ -152,7 +185,7 @@ object HullFreeboard {
      * (N19/N20 review) How high, 0 to 1, the block at [pos] fills its cell for water lying on it: its collision
      * shape's top, so a bottom slab 0.5, a carpet 1/16, a fence 1 (not its 1.5); 0 for one with no collision.
      */
-    private fun topOf(level: ServerLevel, pos: BlockPos): Double {
+    private fun topOf(level: BlockGetter, pos: BlockPos): Double {
         val shape = level.getBlockState(pos).getCollisionShape(level, pos)
         return if (shape.isEmpty) 0.0 else shape.max(Direction.Axis.Y).coerceIn(0.0, 1.0)
     }

@@ -160,6 +160,11 @@ private const val DIVE_TUNING_KEY = "vs_eureka:dive_tuning"
 // ordinary wheel leaves no trace, and a wheel saved before the box reads unticked.
 private const val FLIGHT_LOCK_KEY = "vs_eureka:flight_lock"
 
+// (0.1.4) Re-measuring her float: at least this many blocks' change (or a tenth), and never over more cells than this.
+private const val FLOAT_REMEASURE_MIN = 8
+private const val FLOAT_REMEASURE_MAX_CELLS = 600_000L
+private const val FLOAT_REMEASURE_STAGGER = 20L
+
 // (S15 box) The wheel's Submarine box (ShipHelmBlockEntity.submarineMark). Written only when ticked, so an ordinary
 // wheel leaves no trace, and a wheel saved before the box -- a bottle filled before it, say -- reads unticked.
 private const val SUBMARINE_KEY = "vs_eureka:submarine"
@@ -425,10 +430,14 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     // showing it: a hull that flies well at +30% tells you what to type into the box next time you build one
     // like it. -1000 is the sentinel for "nothing to compare" (no ship, or no recommendation), which the
     // helm draws as "--"; it sits far outside any real reading and inside a DataSlot's 16 bits.
-    val floaterFitPercent: Int get() = fitPercent(
-        (control?.floaters ?: 0) / 15,
-        BuoyancyMath::recommendedFloaters
-    )
+    val floaterFitPercent: Int get() {
+        // (0.1.4) Against the floaters her measured waterline calls for (at least one, as the Auto-Shipwright fits), once
+        // a 0.1.4 assembly has measured her blocks; before that, the old mass-only count.
+        val volume = control?.floatVolume ?: -1.0
+        return if (volume > 0.0) fitPercent((control?.floaters ?: 0) / 15) { mass ->
+            maxOf(1, BuoyancyMath.floatersForVolume(mass, volume))
+        } else fitPercent((control?.floaters ?: 0) / 15, BuoyancyMath::recommendedFloaters)
+    }
     val balloonFitPercent: Int get() = fitPercent(
         control?.balloons ?: 0,
         BuoyancyMath::recommendedBalloons
@@ -594,6 +603,32 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         if (locked == flightLockCopy) return
         flightLockCopy = locked
         setChanged()
+    }
+
+    /**
+     * (0.1.4) Measure what her own blocks float her on again (BuoyancyMath.FloatPlan), off her blocks in the shipyard.
+     * Skipped for a hull too big to read in one go; she keeps what she was measured at.
+     */
+    private fun remeasureFloat(level: ServerLevel, ship: LoadedServerShip, control: EurekaShipControl, blocks: Int) {
+        val box = ship.shipAABB ?: return
+        // Every chunk she stands in loaded first, or a part still loading reads as air and the fragment's float would
+        // stand until a tenth of her changed: not yet, then -- the next try comes round on its own.
+        // The chunks VS2 holds for her (every block of hers lies in one); a column of her box outside them is empty.
+        var ready = true
+        ship.activeChunksSet.forEach { cx, cz -> if (!level.hasChunk(cx, cz)) ready = false }
+        if (!ready) return
+        control.floatBlocks = blocks
+        val cells = (box.maxX() - box.minX() + 1).toLong() * (box.maxY() - box.minY() + 1) * (box.maxZ() - box.minZ() + 1)
+        if (cells <= 0L || cells > FLOAT_REMEASURE_MAX_CELLS) return
+        val positions = HashSet<BlockPos>()
+        val pos = BlockPos.MutableBlockPos()
+        for (x in box.minX()..box.maxX()) for (y in box.minY()..box.maxY()) for (z in box.minZ()..box.maxZ()) {
+            pos.set(x, y, z)
+            if (level.hasChunkAt(pos) && !level.getBlockState(pos).isAir) positions.add(pos.immutable())
+        }
+        val plan = BuoyancyMath.planFor(level, positions) ?: return
+        control.floatVolume = plan.volume
+        control.floodVolume = plan.floodVolume
     }
 
     /**
@@ -1393,6 +1428,18 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             if (blockState.getValue(EurekaProperties.MARK) != HelmMark.NORMAL && curControl.pirateHelms <= 0) {
                 curControl.pirateHelms = 1
             }
+            // (0.1.4) Her float measured again once she is built onto or shot away by a tenth -- or, a hull from before
+            // 0.1.4, measured now -- so the helm's readout, Dynamic and her flight-off float keep up with her.
+            if (curControl.blocksCounted) {
+                val measuredAt = curControl.floatBlocks
+                val blocksNow = curControl.currentBlocks
+                // Staggered by ship, so a world of old hulls loading at once is not measured all on one tick.
+                if ((measuredAt < 0 || kotlin.math.abs(blocksNow - measuredAt) > maxOf(FLOAT_REMEASURE_MIN, measuredAt / 10)) &&
+                    sLevel.gameTime % FLOAT_REMEASURE_STAGGER == Math.floorMod(curShip.id, FLOAT_REMEASURE_STAGGER)
+                ) {
+                    remeasureFloat(sLevel, curShip, curControl, blocksNow)
+                }
+            }
             // ~36 fluid reads per helm per sample, so only every 4th tick, staggered by block position so a
             // fleet of helms doesn't all sample on the same one. The hysteresis downstream (wet on contact,
             // dry only on a full clear -- see EurekaShipControl) absorbs a verdict up to 0.2s stale.
@@ -1800,6 +1847,10 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             sealRefusal = null
         }
 
+        // (0.1.4) What her own blocks float her on, measured before anything is swapped (a swap trades a full block for a
+        // full block, so it changes her weight, not her volume). The Auto-Shipwright fits against it, and she keeps it.
+        val floatPlan = BuoyancyMath.planFor(level, blockPositions)
+
         // Eureka Auto-Shipwright: if this player has floater/balloon auto-fill on, replace hull blocks with the
         // floaters/balloons the ship needs (gated on inventory) BEFORE the ship is built. A shortfall aborts
         // the whole assembly -- no ship, no world changes -- with a chat message the player can re-read.
@@ -1810,7 +1861,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
                     level, player, blockPositions, prefs.floater, prefs.balloon,
                     existingFloaters = floaterCount / 15, existingBalloons = balloonCount,
                     floaterBonusPercent = prefs.floaterBonusPercent, balloonBonusPercent = prefs.balloonBonusPercent,
-                    balloonReplaceAll = prefs.balloonReplaceAll
+                    balloonReplaceAll = prefs.balloonReplaceAll, plan = floatPlan,
                 )
             ) {
                 is EurekaAssembler.Cancelled -> {
@@ -1931,6 +1982,10 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             control.blocksCounted = true
             // (0.1.4) No damage yet, on the weighted model, measured against the bands she was built to.
             ShipIntegrity.stampAssembly(control, damageBandMinY, damageBandHeight)
+            // (0.1.4) What her own blocks float her on (BuoyancyMath.FloatPlan), for every reader of her float.
+            control.floatVolume = floatPlan?.volume ?: -1.0
+            control.floodVolume = floatPlan?.floodVolume ?: -1.0
+            control.floatBlocks = if (floatPlan != null) blockCount else -1
             control.crewStationPos = crewStation
             control.turnTuning = turnTuningAtAssembly
             control.swayTuning = swayTuningAtAssembly

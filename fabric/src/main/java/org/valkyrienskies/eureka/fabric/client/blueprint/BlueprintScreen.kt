@@ -212,7 +212,8 @@ class BlueprintScreen private constructor(private val page: Blueprint.Page) : Sc
         small(
             guiGraphics,
             Component.literal(
-                "${fmtKg(page.mass)}  -  ${BuoyancyMath.recommendedFloaters(page.mass)} floaters" +
+                // (0.1.4) The count the server worked out off her blocks at drafting; a page drawn before has only her mass.
+                "${fmtKg(page.mass)}  -  ${if (page.floaters >= 0) page.floaters else BuoyancyMath.recommendedFloaters(page.mass)} floaters" +
                     "  -  ${BuoyancyMath.recommendedBalloons(page.mass)} balloons"
             ),
             left + 8, top + 30, DIM

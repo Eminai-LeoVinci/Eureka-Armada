@@ -29,6 +29,19 @@ import org.valkyrienskies.mod.common.BlockStateInfo
  */
 object ShipManifest {
 
+    /** (0.1.4) A template's blocks as a world to measure her float in: what she holds, and air everywhere else. */
+    private class TemplateBlocks(
+        private val blocks: Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.state.BlockState>
+    ) : net.minecraft.world.level.BlockGetter {
+        override fun getBlockEntity(pos: net.minecraft.core.BlockPos): net.minecraft.world.level.block.entity.BlockEntity? = null
+        override fun getBlockState(pos: net.minecraft.core.BlockPos): net.minecraft.world.level.block.state.BlockState =
+            blocks[pos] ?: net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()
+        override fun getFluidState(pos: net.minecraft.core.BlockPos): net.minecraft.world.level.material.FluidState =
+            getBlockState(pos).fluidState
+        override fun getHeight(): Int = 4096
+        override fun getMinBuildHeight(): Int = -2048
+    }
+
     class Manifest(
         val width: Int,
         val height: Int,
@@ -44,11 +57,20 @@ object ShipManifest {
         /** Floaters in whole blocks. Only the sign is read, to tell a boat from an airship. */
         val floaters: Int,
         val balloons: Int,
-        val census: Map<Item, Int>
+        val census: Map<Item, Int>,
+        /** (0.1.4) Works out her float off the template, only when something asks (floatersToRideDry). */
+        private val measure: (() -> BuoyancyMath.FloatPlan?)? = null
     ) {
-        /** Floaters needed to keep this hull dry once built, from the same maths the helm readout uses. */
+        /** (0.1.4) What her own blocks float her on (BuoyancyMath.FloatPlan); null if unmeasurable. */
+        val plan: BuoyancyMath.FloatPlan? by lazy { measure?.invoke() }
+
+        /**
+         * Floaters the Auto-Shipwright fits this hull with once built, from the same maths the helm readout uses: (0.1.4)
+         * what her own blocks fall short of at its waterline, at least one; the old mass-only count without a plan.
+         */
         val floatersToRideDry: Int
-            get() = maxOf(BuoyancyMath.recommendedFloaters(mass), BuoyancyMath.afloatFloaters(mass))
+            get() = plan?.let { maxOf(1, BuoyancyMath.floatersForVolume(mass, it.volume)) }
+                ?: maxOf(BuoyancyMath.recommendedFloaters(mass), BuoyancyMath.afloatFloaters(mass))
 
         /** Balloons needed to get it off the ground, if it is meant to fly. */
         val balloonsToAscend: Int get() = BuoyancyMath.recommendedBalloons(mass)
@@ -75,9 +97,12 @@ object ShipManifest {
         var engines = 0
         var floaters = 0
         var balloons = 0
+        // (0.1.4) Her blocks as they stand in the template, for her float (the first palette: a template has one).
+        val placed = HashMap<net.minecraft.core.BlockPos, net.minecraft.world.level.block.state.BlockState>()
         for (palette in template.palettes) {
             for (info in palette.blocks()) {
                 if (info.state.isAir) continue
+                placed.putIfAbsent(info.pos.immutable(), info.state)
                 blocks++
                 // A block VS2 has no mass entry for contributes nothing rather than breaking the total; that is
                 // the same fallback the assembler's own solve uses.
@@ -106,7 +131,8 @@ object ShipManifest {
             engines = engines,
             floaters = floaters,
             balloons = balloons,
-            census = census
+            census = census,
+            measure = { BuoyancyMath.planFor(TemplateBlocks(placed), placed.keys) }
         )
     }
 }
