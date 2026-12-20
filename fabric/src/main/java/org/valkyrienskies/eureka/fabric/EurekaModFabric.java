@@ -70,6 +70,7 @@ import org.valkyrienskies.eureka.command.PirateCommand;
 import org.valkyrienskies.eureka.pirate.PirateGunnery;
 import org.valkyrienskies.eureka.pirate.PirateShips;
 import org.valkyrienskies.eureka.ship.ShipFoundering;
+import org.valkyrienskies.eureka.ship.ShipMarine;
 import org.valkyrienskies.eureka.ship.ShipWreck;
 import org.valkyrienskies.eureka.command.ShipTemplateCommand;
 import org.valkyrienskies.eureka.command.ShipWeightCommand;
@@ -89,8 +90,24 @@ public class EurekaModFabric implements ModInitializer {
 
         // The Marine Potion's brew, a water bottle and a Heart of the Sea. The Ship Bottle's brew is no
         // potion-to-potion mix and is answered in MixinPotionBrewingShipBottle instead.
-        FabricBrewingRecipeRegistryBuilder.BUILD.register(builder ->
-            builder.addMix(Potions.WATER, Items.HEART_OF_THE_SEA, EurekaPotions.marineHolder()));
+        // (0.1.4) And the ship potions brewed up from it: Magma Cream makes Marine Fire Resistance, a Fermented Spider
+        // Eye corrupts it into the Marine Thawing Potion (long into long, as vanilla corrupts), and Redstone makes the
+        // long ones. Gunpowder and Dragon's Breath need no line: vanilla's container mixes take any potion.
+        FabricBrewingRecipeRegistryBuilder.BUILD.register(builder -> {
+            builder.addMix(Potions.WATER, Items.HEART_OF_THE_SEA, EurekaPotions.marineHolder());
+            builder.addMix(EurekaPotions.marineHolder(), Items.MAGMA_CREAM, EurekaPotions.fireResistanceHolder(false));
+            builder.addMix(EurekaPotions.fireResistanceHolder(false), Items.REDSTONE, EurekaPotions.fireResistanceHolder(true));
+            builder.addMix(EurekaPotions.fireResistanceHolder(false), Items.FERMENTED_SPIDER_EYE, EurekaPotions.thawingHolder(false));
+            builder.addMix(EurekaPotions.fireResistanceHolder(true), Items.FERMENTED_SPIDER_EYE, EurekaPotions.thawingHolder(true));
+            builder.addMix(EurekaPotions.thawingHolder(false), Items.REDSTONE, EurekaPotions.thawingHolder(true));
+            // (0.1.4, owner 12-18) Marine Defense: a Turtle Scute, then Redstone for 8:00 and Glowstone for level II.
+            // Unlike vanilla, a long potion still takes Glowstone (and level II Redstone): a long level II lasts 4:00.
+            builder.addMix(EurekaPotions.marineHolder(), Items.TURTLE_SCUTE, EurekaPotions.defenseHolder(false, false));
+            builder.addMix(EurekaPotions.defenseHolder(false, false), Items.REDSTONE, EurekaPotions.defenseHolder(true, false));
+            builder.addMix(EurekaPotions.defenseHolder(false, false), Items.GLOWSTONE_DUST, EurekaPotions.defenseHolder(false, true));
+            builder.addMix(EurekaPotions.defenseHolder(false, true), Items.REDSTONE, EurekaPotions.defenseHolder(true, true));
+            builder.addMix(EurekaPotions.defenseHolder(true, false), Items.GLOWSTONE_DUST, EurekaPotions.defenseHolder(true, true));
+        });
 
         // Sneak + right-click a wheel with an empty Ship Bottle to take the ship. Registered BEFORE the crew
         // hooks on purpose: both want crouch+right-click on a helm, and whichever registers first gets to
@@ -128,6 +145,8 @@ public class EurekaModFabric implements ModInitializer {
 
         // Register the S2C armada-bond snapshot payload (both sides need the codec).
         ArmadaNetworkingFabric.INSTANCE.registerCommon();
+        // (0.1.4) The lingering ship potions' clouds: one small snapshot per level for the client to draw.
+        MarineNetworkingFabric.INSTANCE.registerCommon();
 
         // The shipwright's screen: a shelf out, an action back. Also claims the right-click on a shipwright,
         // which must not reach vanilla's trade screen -- the profession sells nothing, and an unclaimed click
@@ -181,6 +200,9 @@ public class EurekaModFabric implements ModInitializer {
             // Helm-less ships foundering -- every ship's, not just the pirates': the water probes physTick
             // cannot make, the settle watch, and the seabed/ground breakup.
             ShipFoundering.INSTANCE.tick(level);
+            // (0.1.4) Marine potions on ships: once a second, which ships are thawing or fire resistant; every 5 ticks,
+            // the ice melting around each thawing ship. Self-silences to an empty set while no ship is under one.
+            ShipMarine.INSTANCE.tick(level);
             PathNetworkingFabric.INSTANCE.broadcast(level);
         });
 
@@ -227,6 +249,8 @@ public class EurekaModFabric implements ModInitializer {
             // helm reports rebuild everything within a tick of the next world loading.
             PirateShips.INSTANCE.reset();
             ShipFoundering.INSTANCE.reset();
+            // (0.1.4) The marine potion index is keyed by ship id too (the effects themselves are saved on the ships).
+            ShipMarine.INSTANCE.reset();
             // (N37) Swell shares are keyed by ship id, which the next world hands out again.
             org.valkyrienskies.eureka.ship.SubWaves.reset();
             PathNetworkingFabric.INSTANCE.resetServer();
@@ -310,6 +334,8 @@ public class EurekaModFabric implements ModInitializer {
             // ship-mounted camera so the formation doesn't shove the view). Child ships are real physics bodies
             // now, so VS renders and interpolates them natively -- no client-side render-follow needed.
             ArmadaNetworkingFabric.INSTANCE.registerClient();
+            // (0.1.4) The lingering ship potions' clouds, drawn by MarineCloudsClient once a client tick.
+            MarineNetworkingFabric.INSTANCE.registerClient();
 
             // Ship paths: receive route geometry and live recording state, register the five SHIFT hotkeys,
             // and draw routes/snap markers in the world.
