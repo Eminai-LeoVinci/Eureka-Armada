@@ -23,6 +23,7 @@ import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.crew.CrewRoll
 import org.valkyrienskies.eureka.crew.HelmNames
 import org.valkyrienskies.eureka.ship.ControlProfile
+import org.valkyrienskies.eureka.ship.HandlingMode
 import org.valkyrienskies.eureka.ship.TurnTunings
 import org.valkyrienskies.mod.common.getShipManagingPos
 import java.util.Locale
@@ -134,6 +135,9 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
     // (N19) The Flight Off box, and the tooltip text it was last given (see updateFlightLockTip).
     private lateinit var flightLockCheckbox: ShipHelmCheckbox
     private var flightLockTipText: Component? = null
+    // (0.1.4) The Handling row: Default, Manual, Dynamic. Tooltips are rebuilt only when what they say changes.
+    private val handlingButtons = ArrayList<Pair<HandlingMode, ShipHelmSegmentButton>>()
+    private var handlingTipState = -1
 
     // (S15 box) The Submarine box, and what its tooltip says (rebuilt only when that changes; see updateSubmarineTip).
     private lateinit var submarineCheckbox: ShipHelmCheckbox
@@ -343,6 +347,19 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
             it.active = false // purely a display -- never focus/accept clicks
             it.value = "0"
         }
+        // (0.1.4) The Handling row, under Ship's Weight: three segments, the lit one her mode. Each sends the mode it names
+        // (the state wanted, never a flip). See HandlingMode.
+        handlingButtons.clear()
+        HandlingMode.entries.forEachIndexed { i, mode ->
+            val button = addRenderableWidget(
+                ShipHelmSegmentButton(
+                    x + HANDLING_X + i * HANDLING_W, y + HANDLING_Y, HANDLING_W, HANDLING_H, handlingLabel(mode), font,
+                    { menu.handlingMode == mode }, { accentOf(viewedTab) }
+                ) { minecraft?.gameMode?.handleInventoryButtonClick(menu.containerId, ShipHelmScreenMenu.handlingButton(mode)) }
+            )
+            handlingButtons.add(mode to button)
+        }
+        handlingTipState = -1
         // endregion
 
         // region Miscellaneous stack (below the divider)
@@ -796,6 +813,7 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         flightLockCheckbox.active = menu.flightLockUsable && assembled && !inHand &&
             (!childLocked || menu.flightLockTicked)
         updateFlightLockTip(assembled, childLocked)
+        updateHandling()
 
         // (S15 box) The Submarine box: free before assembly, locked once she is built, ticked or not -- the server
         // says which (menu.submarineUsable) and checks it again on the click. Grey on an armada child, like her other
@@ -998,6 +1016,24 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
 
     // (N19) The Flight Off box's tooltip: what it does, and why it is grey when it is. Rebuilt only when what it says
     // changes, like the third row's.
+    /** (0.1.4) The Handling row: live only where the mode can change, and a tooltip on each segment saying what it does. */
+    private fun updateHandling() {
+        val usable = !menu.inHand && menu.handlingUsable
+        for ((_, button) in handlingButtons) button.active = usable
+        val state = (if (usable) 1 else 0) or (menu.handlingSize shl 1) or (menu.handlingHeft shl 3)
+        if (state == handlingTipState) return
+        handlingTipState = state
+        val size = Component.translatable("gui.vs_eureka.handling.size." + menu.handlingSize)
+        for ((mode, button) in handlingButtons) {
+            val tip = when (mode) {
+                HandlingMode.DEFAULT -> Component.translatable("gui.vs_eureka.handling.default.tip")
+                HandlingMode.MANUAL -> Component.translatable("gui.vs_eureka.handling.manual.tip")
+                HandlingMode.DYNAMIC -> Component.translatable("gui.vs_eureka.handling.dynamic.tip", size, menu.handlingHeft)
+            }
+            button.setTooltip(Tooltip.create(tip))
+        }
+    }
+
     private fun updateFlightLockTip(assembled: Boolean, childLocked: Boolean) {
         val text: Component? = when {
             menu.inHand -> null
@@ -1683,6 +1719,20 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         private const val WEIGHT_BOX_X = 12
         private const val WEIGHT_BOX_W = 84
         private const val WEIGHT_LABEL_H = 11
+
+        // (0.1.4) The Handling row: under the weight box (which ends at 119), above DIVIDER2 (138), across column one.
+        private const val HANDLING_X = 12
+        private const val HANDLING_Y = 123
+        private const val HANDLING_W = 36
+        private const val HANDLING_H = 12
+
+        private fun handlingLabel(mode: HandlingMode): Component = Component.translatable(
+            when (mode) {
+                HandlingMode.DEFAULT -> "gui.vs_eureka.handling.default"
+                HandlingMode.MANUAL -> "gui.vs_eureka.handling.manual"
+                HandlingMode.DYNAMIC -> "gui.vs_eureka.handling.dynamic"
+            }
+        )
 
         private val ASSEMBLER_TEXT = Component.translatable("gui.vs_eureka.assembler")
         private val ASSEMBLER_FLOATER_TEXT = Component.translatable("gui.vs_eureka.assembler_floater")

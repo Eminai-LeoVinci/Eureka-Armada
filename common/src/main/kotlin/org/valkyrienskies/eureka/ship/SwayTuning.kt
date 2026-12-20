@@ -102,6 +102,8 @@ object SwayTunings {
 
         control.swayTuning =
             if (field == SwayTuning.RESET_ALL) SwayTuning.DEFAULT else control.swayTuning.with(field, value)
+        // (0.1.4) A value typed on Default or Dynamic is asking for her own handling: she goes to Manual.
+        if (field != SwayTuning.RESET_ALL) HandlingModes.typed(level, ship, control)
 
         // Onto every wheel aboard now, for the same reason as the turn tuning (TurnTunings.apply).
         val tuning = control.swayTuning

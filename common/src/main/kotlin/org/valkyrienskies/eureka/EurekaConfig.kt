@@ -1147,6 +1147,90 @@ object EurekaConfig {
         )
         var enableTurnCruise = true
 
+        // (0.1.4) Dynamic handling: the helm's Dynamic mode works a ship's handling out from what she is. A ship's
+        // heft runs from 0 (small: handles exactly as her category's defaults) to 1 (massive), from her mass and her
+        // block count; each "Massive" key below is what that handling is multiplied by at heft 1. See DynamicHandling.
+
+        @JsonSchema(
+            description = "Dynamic handling: mass in kg at or under which a ship's mass adds no heft (heft 0 handles " +
+                "exactly as her category). Default 500000."
+        )
+        var dynamicSmallMassKg = 500000.0
+
+        @JsonSchema(
+            description = "Dynamic handling: mass in kg at or over which a ship counts as massive (heft 1). Between " +
+                "the two, heft rises on a log scale. Default 15000000."
+        )
+        var dynamicMassiveMassKg = 15000000.0
+
+        @JsonSchema(
+            description = "Dynamic handling: block count at or under which a ship's size adds no heft. A ship's heft " +
+                "is the larger of her mass reading and her block reading. Default 1000."
+        )
+        var dynamicSmallBlocks = 1000
+
+        @JsonSchema(description = "Dynamic handling: block count at or over which a ship counts as massive. Default 30000.")
+        var dynamicMassiveBlocks = 30000
+
+        @JsonSchema(
+            description = "Dynamic handling: a massive ship's top turn rate, as a multiple of her category's. " +
+                "Default 0.25 (a quarter as fast)."
+        )
+        var dynamicMassiveTurnTop = 0.25
+
+        @JsonSchema(
+            description = "Dynamic handling: how long a massive ship's turn takes to wind up and pick up speed, as " +
+                "a multiple of her category's. Default 4.0."
+        )
+        var dynamicMassiveTurnRamp = 4.0
+
+        @JsonSchema(
+            description = "Dynamic handling: how long a massive ship keeps swinging after the turn key is let go, " +
+                "as a multiple of her category's turn cut-off. Default 2.0."
+        )
+        var dynamicMassiveTurnCutoff = 2.0
+
+        @JsonSchema(
+            description = "Dynamic handling: how long a massive ship takes to get up to speed, as a multiple of her " +
+                "category's. Default 5.0."
+        )
+        var dynamicMassiveSpeedRamp = 5.0
+
+        @JsonSchema(
+            description = "Dynamic handling: how long a massive ship takes to brake, as a multiple of her " +
+                "category's. Default 3.0."
+        )
+        var dynamicMassiveBrake = 3.0
+
+        @JsonSchema(
+            description = "Dynamic handling: how long a massive ship coasts when let go, as a multiple of her " +
+                "category's. Default 2.5."
+        )
+        var dynamicMassiveCoast = 2.5
+
+        @JsonSchema(
+            description = "Dynamic handling: how much spare (or missing) floater or balloon lift changes a ship's " +
+                "heft. From heft 0.15 up, at 0.15, a hull with double the lift she needs (or more) handles 0.15 heft " +
+                "lighter, and one with almost none 0.15 heavier. Below that the nudge fades with her heft, so a ship " +
+                "just past small changes by next to nothing. A hull with no floaters (and, in the air, no balloons) " +
+                "is not nudged. 0 to 1. Default 0.15."
+        )
+        var dynamicLiftInfluence = 0.15
+
+        @JsonSchema(
+            description = "Dynamic handling: how much spare (or missing) engine power changes how quickly a ship " +
+                "gets up to speed. Her speed ramp is divided by (engine top speed / speed cap), taken between 0.5 " +
+                "and 2, to the power of this value times her heft, so a small ship is unaffected and a massive one " +
+                "feels it fully. A ship with no engines is unaffected. 0 to 2, 0 turns it off. Default 0.5."
+        )
+        var dynamicEngineInfluence = 0.5
+
+        @JsonSchema(
+            description = "Whether pirate ships always use Dynamic handling, so a big pirate hull turns and gets " +
+                "under way slowly and a small ship can get away from her. Default true."
+        )
+        var pirateDynamicHandling = true
+
         // (Q/E sway) The description names Drop and Inventory, which sway her at a helm too.
         @JsonSchema(
             description = "Default headway in m/s under which a boat can sway -- slide sideways without " +
