@@ -65,6 +65,14 @@ object PathHud {
     @Volatile
     private var gunnerFedMs = 0L
 
+    // (0.1.4) The helm-lost countdown: one slot, fed once a second by the server while a ship near the player rides out
+    // her helm-less hold (PathMessages.Kind.COUNTDOWN), and when it was last fed.
+    @Volatile
+    private var countdownText: Component? = null
+
+    @Volatile
+    private var countdownFedMs = 0L
+
     /** Lines are dropped oldest-first past this, so a runaway sender can't fill the screen. */
     private const val MAX_ENTRIES = 6
 
@@ -95,6 +103,10 @@ object PathHud {
     private const val GUNNER_GAP = 9
     private const val ACTION_BAR_TOP = 73
     private const val ACTION_BAR_BOTTOM = 62
+
+    // (0.1.4) How long the countdown holds after its last feed: it is fed once a second, so a second and a half bridges
+    // the gap between two numbers with room to spare, and the last number fades out as she starts to go down.
+    private const val COUNTDOWN_LINGER_MS = 1500L
 
     fun register() {
         HudElementRegistry.addLast(
@@ -153,11 +165,23 @@ object PathHud {
         gunnerFedMs = System.currentTimeMillis()
     }
 
+    /**
+     * (0.1.4) Set (or refresh) the helm-lost countdown, "Helm lost - sinking in 5": the server feeds it once a second. It
+     * holds COUNTDOWN_LINGER_MS after the last feed, then fades, in the halt line's small, faint style at the gunner line's
+     * place. Switched in Messages (helmLost).
+     */
+    fun countdown(text: Component, topic: PathMessages.Topic) {
+        if (!topic.shown) return
+        countdownText = text
+        countdownFedMs = System.currentTimeMillis()
+    }
+
     fun clear() {
         entries.clear()
         promptText = null
         haltText = null
         gunnerText = null
+        countdownText = null
     }
 
     private fun render(graphics: GuiGraphics, @Suppress("UNUSED_PARAMETER") delta: DeltaTracker) {
@@ -177,6 +201,9 @@ object PathHud {
         // (0.1.4) The gunner's line, the same way.
         val gunnerAge = now - gunnerFedMs
         val gunnerLine = gunnerText?.takeIf { gunnerAge < HALT_LINGER_MS + HALT_FADE_MS }
+        // (0.1.4) The countdown, the same way on its own longer linger.
+        val countdownAge = now - countdownFedMs
+        val countdownLine = countdownText?.takeIf { countdownAge < COUNTDOWN_LINGER_MS + HALT_FADE_MS }
         if (entries.isEmpty() && prompt == null && haltLine == null && gunnerLine == null && countdownLine == null) return
 
         val font = mc.font
@@ -211,6 +238,10 @@ object PathHud {
         if (gunnerLine != null && gunnerAt != null) {
             val fading = (gunnerAge - HALT_LINGER_MS).coerceAtLeast(0L).toFloat() / HALT_FADE_MS
             drawHalt(graphics, font, gunnerLine, centreX, gunnerAt, (1.0f - fading).coerceIn(0.0f, 1.0f))
+        }
+        if (countdownLine != null && countdownAt != null) {
+            val fading = (countdownAge - COUNTDOWN_LINGER_MS).coerceAtLeast(0L).toFloat() / HALT_FADE_MS
+            drawHalt(graphics, font, countdownLine, centreX, countdownAt, (1.0f - fading).coerceIn(0.0f, 1.0f))
         }
 
         // The prompt sits at the bottom of the group, closest to the crosshair, because it is the one line

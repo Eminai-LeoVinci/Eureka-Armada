@@ -622,6 +622,15 @@ object EurekaConfig {
                 "Default true."
         )
         var helmHalt = true
+
+        // (0.1.4) The helm-lost countdown (ShipFoundering, PathHud's countdown slot).
+        @JsonSchema(
+            description = "Show the small countdown above the hotbar when a ship you are aboard or near loses her last " +
+                "helm: Helm lost - sinking in 5, 4, 3, 2, 1 (falling, for an airship in the air), before she goes " +
+                "down. Not shown for a hull with no ship parts at all (a hull marked as a submarine always shows " +
+                "it). Default true."
+        )
+        var helmLost = true
         // endregion
 
         // region Shipwright
@@ -2752,10 +2761,12 @@ object EurekaConfig {
         var pirateDamageSinkMaxMetersPerSecond = 2.5
 
         @JsonSchema(
-            description = "Below this integrity a pirate ship goes ungoverned: her wheel is struck and she is " +
-                "held for the conquest window (pirateConquestFreezeMinutes), then founders -- which is what " +
-                "conquering one by gunfire means. Default 60: a player's ship must be shot to 45 before " +
-                "she is anyone's, a raider only to 60, so a prize can be taken before she is scrap."
+            description = "Below this integrity a pirate ship goes ungoverned: her wheel is struck. If her crew " +
+                "were already killed (the white wheel) she is held for the conquest window " +
+                "(pirateConquestFreezeMinutes), then founders; (0.1.4) with her crew still alive there is no " +
+                "window, only every vessel's short helm-less hold and countdown (helmlessGraceSeconds), and she " +
+                "sinks or falls as a wreck. Default 60: a player's ship must be shot to 45 before she is " +
+                "anyone's, a raider only to 60, so a prize can be taken before she is scrap."
         )
         var pirateDamageFreefallBelow = 60
 
@@ -2776,20 +2787,30 @@ object EurekaConfig {
         // -- seabed or hillside -- it is taken apart where it lies. Placing a helm aboard at ANY point,
         // underwater included, makes it a working ship again on the very next tick. Applies to every ship,
         // the pirates' and the players' alike.
+        // (0.1.4, 12-16) A short hold with a countdown above the hotbar first. Foundered in the water she is a wreck
+        // (see Ship wrecks); come to rest on land she is torn down in a crash, upright, her bottom half taking the
+        // wreck shatter and her top half crashTopShatterScale of it. A hull with no ship parts at all (no floaters,
+        // balloons, engines, anchors, ballast or VS2 blocks) has no countdown and is never torn down on land; a hull
+        // marked as a submarine (sealed, Submarine box ticked) is a submarine, never one of those.
 
         @JsonSchema(
             description = "Whether a ship whose last helm breaks is given a grace period before the dying " +
                 "starts. During the grace she rides on exactly as she was -- bobbing on the water, hanging " +
-                "in the air. Off, the old behaviour: instant ragdoll and free fall. Default true."
+                "in the air -- and everyone aboard or near her sees it count down above the hotbar (not for a " +
+                "hull with no ship parts at all, unless she is marked as a submarine). Off, the old behaviour: " +
+                "instant ragdoll and free fall. " +
+                "Default true."
         )
         var helmlessGraceEnabled = true
 
         @JsonSchema(
-            description = "How long that grace lasts, in seconds. 0 means INDEFINITE: the ship never " +
-                "founders and never breaks up, floating derelict until a helm returns. (Pirate conquests " +
-                "use their own window, pirateConquestFreezeMinutes.) Default 15.0."
+            description = "How long that grace lasts, in seconds, for every vessel: boats, airships, submarines, " +
+                "and pirate ships whose wheel is broken while their crew still lives. 0 means INDEFINITE: the " +
+                "ship never founders and never breaks up, floating derelict until a helm returns. (A pirate " +
+                "whose crew were killed first and whose white wheel was then broken gets the conquest window, " +
+                "pirateConquestFreezeMinutes, instead.) Range 0 or more. Default 5.0."
         )
-        var helmlessGraceSeconds = 15.0
+        var helmlessGraceSeconds = 5.0
 
         @JsonSchema(
             description = "How long a helm-less hull touching water takes to lose ALL its buoyancy, in " +
@@ -2799,11 +2820,24 @@ object EurekaConfig {
         var helmlessBuoyancyLossSeconds = 10.0
 
         @JsonSchema(
-            description = "How long a helm-less hull must rest -- on the seabed, on the ground an airship " +
-                "dropped onto -- before it breaks up into blocks where it lies, in seconds. The last " +
-                "window to slap a helm on and save her. Default 10.0."
+            description = "How long a helm-less hull must rest -- on the ground an airship dropped onto, a " +
+                "beach a boat drifted onto -- before it breaks up into blocks where it lies, in seconds. The " +
+                "last window to slap a helm on and save her. A hull that founders in the water is a wreck " +
+                "instead, on the wreck timer (wreckGroundTimerSeconds); this one also serves there only when " +
+                "wreckBurialEnabled is off. Default 10.0."
         )
         var helmlessSettleSeconds = 10.0
+
+        // (0.1.4) The land crash (ShipFoundering.scuttle crash, ShipAssembler.unfillShip crash).
+        @JsonSchema(
+            description = "How much of the wreck shatter chances (wreckShatterChances) a helm-less ship's TOP half " +
+                "takes when she crashes on land and is torn down. Her bottom half, which ground into the land as " +
+                "she came to rest, takes them in full; her top half takes them times this, so at 0.2 a balloon " +
+                "(60%) is lost 12% of the time. Sail blocks no line names (concrete sails, say) roll at the wood " +
+                "line's chance. She comes apart upright and on the grid, never rolled or buried. 0 spares her top " +
+                "half entirely, 1 treats it like the bottom. Range 0.0 to 1.0. Default 0.2."
+        )
+        var crashTopShatterScale = 0.2
         // endregion
 
         // region Ship wrecks
@@ -2812,6 +2846,10 @@ object EurekaConfig {
         // or she loses her WHEEL to an enemy and nobody claims her. The one death that is NOT a wreck is a
         // captain unmaking her own ship -- mine the wheel out of a hull you built and she comes apart the
         // way she always did.
+        // (0.1.4, 12-16) A third way in, the sea: ANY helm-less hull that founders in water is a wreck once the water
+        // has drained her, a captain's own ship included (shatter and all), and waits for the bed before she breaks up.
+        // Underwater, every wreck's waterloggable blocks come out waterlogged and its campfires and candles out. Only on
+        // land does a captain's own helm-less ship stay out of this; she ends in the land crash (crashTopShatterScale).
         //
         // A wreck falls exactly as any dying hull falls, on her own collision, so the deck stays solid
         // underfoot the whole way down and riders still fall with her. What changes is where she ENDS UP.
@@ -2824,9 +2862,10 @@ object EurekaConfig {
         // The burial scales with the ship, so a first-rate goes most of a deck deeper than a raft does.
 
         @JsonSchema(
-            description = "Whether a shot-down ship is laid on her side and buried when she breaks up. Off, " +
-                "she comes apart upright and on the surface, exactly as a ship disassembled at her own wheel " +
-                "does. A ship whose helms were merely broken is unaffected either way. Default true."
+            description = "Whether a shot-down ship -- or (0.1.4) any helm-less ship that sank in the water -- is " +
+                "laid on her side and buried when she breaks up. Off, she comes apart upright and on the surface, " +
+                "exactly as a ship disassembled at her own wheel does (still waterlogged where she lies in water). " +
+                "A ship whose helm was broken on land ends in the land crash either way. Default true."
         )
         var wreckBurialEnabled = true
 
@@ -2884,8 +2923,10 @@ object EurekaConfig {
                 "a PERCENT chance that block is destroyed rather than laid down. Rolled independently per " +
                 "block, so a wreck comes up ragged and holed rather than evenly thinned. Read IN ORDER and " +
                 "the first matching line wins, because tags overlap and JSON guarantees no ordering. " +
-                "Applies ONLY to a sunk ship: a captain taking her own hull apart at the wheel, underwater " +
-                "or otherwise, loses nothing. An empty list disables it."
+                "Applies ONLY to a sunk ship -- shot down, or (0.1.4) any helm-less ship that foundered in the " +
+                "water, your own included -- and to a helm-less ship crashing on land (her bottom half in full, " +
+                "her top half by crashTopShatterScale): a captain taking her own hull apart at the wheel, " +
+                "underwater or otherwise, loses nothing. An empty list disables it."
         )
         var wreckShatterChances: List<String> = listOf(
             "#vs_eureka:balloons 60",
@@ -2900,7 +2941,9 @@ object EurekaConfig {
         @JsonSchema(
             description = "How little a wreck must move, in blocks per second, to count as having touched " +
                 "down. Looser than the helm-less settle test on purpose: a wreck is not being waited on to " +
-                "see whether she can be saved, only to see where she finally lies. Default 0.35."
+                "see whether she can be saved, only to see where she finally lies. (0.1.4) She must also have " +
+                "a solid block under her keel, or have lain still for 5 seconds on end, so a hull slowed in " +
+                "open water by her splash is not taken for one on the bed. Default 0.35."
         )
         var wreckLandedEpsilon = 0.35
 
@@ -2929,7 +2972,8 @@ object EurekaConfig {
             description = "Whether the conquest window happens only when a player is actually aboard as the " +
                 "wheel breaks. On, a prize nobody boarded starts falling at once and is a wreck to be " +
                 "salvaged rather than a hull to be claimed. Off, every conquest holds for the full window " +
-                "whether or not anyone came. Default false."
+                "whether or not anyone came. (0.1.4) Only a white wheel, her crew killed, opens a window at " +
+                "all; a wheel broken while her crew lives never does. Default false."
         )
         var wreckPirateHoldNeedsPlayer = false
         // endregion
@@ -3041,7 +3085,10 @@ object EurekaConfig {
             description = "How long a conquered pirate ship holds after its wheel breaks, in minutes: afloat " +
                 "and upright, settling a little by her size, with a countdown to everyone near her. Placing " +
                 "any helm aboard inside this window claims the vessel, guns and all; letting it close cuts " +
-                "her loose to founder, settle on the seabed, and break up. Default 0.5."
+                "her loose to founder, settle on the seabed, and break up. (0.1.4) Only for the conquest by " +
+                "her crew: kill them all, the wheel turns white, break it. A wheel broken while her crew still " +
+                "lives (shot out, or struck as she goes ungoverned) opens no window: she gets the short " +
+                "helm-less hold (helmlessGraceSeconds) and goes down as a wreck. Default 0.5."
         )
         var pirateConquestFreezeMinutes = 0.5
 

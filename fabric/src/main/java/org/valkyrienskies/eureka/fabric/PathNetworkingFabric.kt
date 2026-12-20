@@ -570,7 +570,8 @@ object PathNetworkingFabric {
                 buf.writeByte(topic.ordinal)
                 ServerPlayNetworking.send(player, MessagePayload(toArray(buf)))
             } else {
-                player.displayClientMessage(Component.literal(text).withStyle(kind.formatting), true)
+                // (0.1.4) A countdown is a lang key and a number on the wire; PathMessages reads it back for the action bar.
+                player.displayClientMessage(PathMessages.fallbackText(text, kind), true)
             }
         }
 
@@ -1067,8 +1068,12 @@ object PathNetworkingFabric {
                 PathMessages.Topic.ALWAYS
             }
             context.client().execute {
-                if (kind == PathMessages.Kind.PROMPT) PathHud.prompt(Component.literal(text), topic)
-                else PathHud.add(Component.literal(text), kind.argb, topic, seconds)
+                when (kind) {
+                    PathMessages.Kind.PROMPT -> PathHud.prompt(Component.literal(text), topic)
+                    // (0.1.4) The helm-lost countdown: its own slot, read back into the player's language.
+                    PathMessages.Kind.COUNTDOWN -> PathHud.countdown(PathMessages.countdownText(text), topic)
+                    else -> PathHud.add(Component.literal(text), kind.argb, topic, seconds)
+                }
             }
         }
     }

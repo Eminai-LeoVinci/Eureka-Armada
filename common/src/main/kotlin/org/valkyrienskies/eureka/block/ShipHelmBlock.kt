@@ -91,7 +91,9 @@ class ShipHelmBlock(properties: Properties, val woodType: IWoodType) : BaseEntit
         // broken one never does), so this only reports the disappearance.
         val wasMarked = state.getValue(EurekaProperties.MARK) != HelmMark.NORMAL
         if (wasMarked) {
-            PirateShips.helmVanished(level, pos)
+            // (0.1.4) Whether it went BLACK -- her crew alive, so shot out or struck, never by hand. That is no conquest:
+            // no window, just every vessel's helm-less hold and countdown, then she goes down as a wreck.
+            PirateShips.helmVanished(level, pos, broken = state.getValue(EurekaProperties.MARK) == HelmMark.PIRATE)
         }
 
         level.getLoadedShipManagingPos(pos)?.getAttachment<EurekaShipControl>()?.let { control ->

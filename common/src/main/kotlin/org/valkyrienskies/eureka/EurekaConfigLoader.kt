@@ -317,6 +317,10 @@ object EurekaConfigLoader {
             // takes this number as an empty DefaultsChange(11). Kept real because a server can carry its config file
             // between Minecraft versions.
             DefaultsChange(11, server(EurekaConfig.Server::assemblerFloaterDraftShare, old = 0.3)),
+            // 0.1.4 (12-16): a ship whose last helm goes holds for 5 s, not 15, counted down above the hotbar, before she
+            // sinks or falls -- every vessel, a pirate whose wheel breaks while her crew lives included. A server global,
+            // read off "server" alone, so one entry. The same change 12 as 1.21.1's.
+            DefaultsChange(12, server(EurekaConfig.Server::helmlessGraceSeconds, old = 15.0))
         )
     }
 

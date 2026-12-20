@@ -30,6 +30,9 @@ import org.valkyrienskies.eureka.EurekaConfig
  * ## Only on a wreck
  * Nothing here runs when a captain disassembles her own ship at the wheel, underwater or otherwise. The
  * damage belongs to the sinking, not to the taking apart.
+ *
+ * (0.1.4) And on the land crash of a helm-less ship ([crashShatters]): the same rules, in full on the half of her
+ * that ground into the land, scaled down on the half above it.
  */
 object WreckDamage {
 
@@ -40,6 +43,9 @@ object WreckDamage {
             block != null -> state.`is`(block)
             else -> false
         }
+
+        /** (0.1.4) Whether this line names exactly the tag [other]. */
+        fun selects(other: TagKey<Block>): Boolean = tag == other
     }
 
     /**
@@ -79,4 +85,37 @@ object WreckDamage {
         val rule = rules.firstOrNull { it.matches(state) } ?: return false
         return random.nextInt(100) < rule.percent
     }
+
+    /**
+     * (0.1.4) The land crash's roll: [shatters] with the matching line's chance times [scale] (1 for the half of her that
+     * ground into the land, crashTopShatterScale for the half above). A block no line matches but that is one of the
+     * Auto-Shipwright's sail blocks ([sails]) rolls at [sailPercent], the wood line's chance, so concrete sails take
+     * their share as wool ones do through their own line; anything else no line matches survives, as in a wreck.
+     */
+    fun crashShatters(
+        state: BlockState,
+        rules: List<Rule>,
+        random: RandomSource,
+        scale: Double,
+        sails: Set<Block>,
+        sailPercent: Int
+    ): Boolean {
+        if (rules.isEmpty() || scale <= 0.0) return false
+        val percent = rules.firstOrNull { it.matches(state) }?.percent
+            ?: (if (state.block in sails) sailPercent else return false)
+        val chance = percent * scale
+        return chance > 0.0 && random.nextDouble() * 100.0 < chance
+    }
+
+    /** (0.1.4) The blocks the Auto-Shipwright may turn into balloons (assemblerBalloonReplaceWhitelist): a hull's sails. */
+    fun sailBlocks(): Set<Block> = EurekaConfig.SERVER.assemblerBalloonReplaceWhitelist.mapNotNullTo(HashSet()) { id ->
+        Identifier.tryParse(id.trim())?.let { BuiltInRegistries.BLOCK.getOptional(it).orElse(null) }
+    }
+
+    /** (0.1.4) The chance on the wood line (#vs_eureka:wreck_wood) of [rules], or 0 with no such line. */
+    fun woodPercent(rules: List<Rule>): Int = rules.firstOrNull { it.selects(WRECK_WOOD) }?.percent ?: 0
+
+    /** (0.1.4) The wood class of the shipped shatter table, which crash rolls lend to sails no line names. */
+    private val WRECK_WOOD: TagKey<Block> =
+        TagKey.create(Registries.BLOCK, Identifier.fromNamespaceAndPath("vs_eureka", "wreck_wood"))
 }
