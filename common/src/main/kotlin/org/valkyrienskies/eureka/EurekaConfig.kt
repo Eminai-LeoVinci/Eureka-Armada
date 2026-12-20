@@ -1,6 +1,8 @@
 package org.valkyrienskies.eureka
 
+import com.fasterxml.jackson.annotation.JsonFormat
 import com.github.imifou.jsonschema.module.addon.annotation.JsonSchema
+import org.valkyrienskies.eureka.ship.KelpMowerMode
 
 object EurekaConfig {
     @JvmField
@@ -3163,6 +3165,30 @@ object EurekaConfig {
         )
         var pirateGunnerReturnSeconds = 15.0
         // endregion
+
+        // endregion
+
+        // region Ships and plants (0.1.4)
+        // What a ship does to the plants in her way. The mower (ShipPlantMower) moved into Armada from the 1.21.x VS2
+        // port; official VS2 2.4.11 (1.20.1) has no mower of its own, so here it is new. The foliage switch is read by
+        // EurekaWeights, Armada's block-type provider to VS2's physics.
+
+        // The mode is read in any case (on, On, ON). Jackson 2.14 (the one VS2 bundles) reads enum values case-blind under
+        // ACCEPT_CASE_INSENSITIVE_PROPERTIES, not _VALUES (tested in a plain JVM 12-16); both are given, for later versions.
+        @field:JsonFormat(
+            with = [JsonFormat.Feature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, JsonFormat.Feature.ACCEPT_CASE_INSENSITIVE_VALUES]
+        )
+        @JsonSchema(
+            description = "What a moving ship does to the plants her hull passes through. ON: she cuts kelp, cactus " +
+                "and sugar cane away quietly, nothing dropped, and with them the rest of the plant above the cut " +
+                "(the rest of a kelp strand, a cactus, a stand of cane); what is below stays, and a kelp stump is " +
+                "given a tip that no longer grows. OFF: ships cut no plants. OCCLUDE is 1.21.x only (it hides kelp " +
+                "inside a ship's dry air with a render pass this version does not have): a file that says it reads, " +
+                "and mows as ON. Seagrass is never cut. A parked ship cuts nothing. ON, OFF or OCCLUDE, in any case; any other " +
+                "value fails the file's load, like any typo. /armada kelp-mower changes it while playing (on or off). " +
+                "Default ON."
+        )
+        var kelpMower = KelpMowerMode.ON
 
         // endregion
 

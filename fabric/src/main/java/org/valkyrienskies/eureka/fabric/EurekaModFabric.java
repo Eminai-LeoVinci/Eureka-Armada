@@ -79,6 +79,7 @@ import org.valkyrienskies.eureka.pirate.PirateGunnery;
 import org.valkyrienskies.eureka.pirate.PirateShips;
 import org.valkyrienskies.eureka.ship.ShipFoundering;
 import org.valkyrienskies.eureka.ship.ShipMarine;
+import org.valkyrienskies.eureka.ship.ShipPlantMower;
 import org.valkyrienskies.eureka.ship.ShipWreck;
 import org.valkyrienskies.eureka.command.ShipTemplateCommand;
 import org.valkyrienskies.eureka.command.ShipWeightCommand;
@@ -184,6 +185,9 @@ public class EurekaModFabric implements ModInitializer {
         CannonNetworkingFabric.INSTANCE.registerServer();
         // (0.1.4) Players manning cannons: seats that ended, guns that broke, and the gunners' HUD lines.
         ServerTickEvents.END_SERVER_TICK.register(server -> org.valkyrienskies.eureka.cannon.CannonMounts.INSTANCE.tick(server));
+        // (0.1.4) Moving ships cut the kelp, cactus and sugar cane their hulls pass through (kelpMower). Once per server
+        // tick, over every loaded ship in every dimension. Official VS2 2.4.11 has no mower of its own, so this is new here.
+        ServerTickEvents.END_SERVER_TICK.register(ShipPlantMower::tick);
 
         // Per server-world tick: (1) re-establish persisted armada bonds after a world reload -- the child-side
         // bind is saved on the ArmadaShipControl attachment, but the runtime weld that holds each child isn't, so

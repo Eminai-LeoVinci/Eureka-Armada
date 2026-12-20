@@ -15,6 +15,7 @@ import net.minecraft.network.chat.Component
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaConfigLoader
 import org.valkyrienskies.eureka.item.ChanceSpec
+import org.valkyrienskies.eureka.ship.KelpMowerMode
 import kotlin.reflect.KMutableProperty0
 
 /**
@@ -44,7 +45,47 @@ object ArmadaTuningCommand {
                 .then(waves())
                 .then(shipwright())
                 .then(bottles())
+                .then(kelpMower())
         )
+    }
+
+    /**
+     * (0.1.4) /armada kelp-mower [on|off|occlude]: what a moving ship does to the plants her hull passes through
+     * (ShipPlantMower, the kelpMower setting). on cuts kelp, cactus and sugar cane, off cuts nothing. Saved to the
+     * config and read by the mower on its next tick.
+     *
+     * 1.20.1: occlude is 1.21.x only -- each client hides the kelp inside a ship's dry air with a render pass of its own
+     * (ArmadaPocketOccluder, on the 1.21.x VS2 port's hull air), which 1.20.1 does not have. The word is kept so the command reads the same in every tree, but here it is refused and nothing is
+     * saved (a file that says OCCLUDE mows as ON, see ShipPlantMower).
+     */
+    private fun kelpMower(): LiteralArgumentBuilder<CommandSourceStack> {
+        val cfg = EurekaConfig.SERVER
+        fun shown(mode: KelpMowerMode) = when (mode) {
+            KelpMowerMode.ON -> "on (ships cut kelp, cactus and sugar cane)"
+            KelpMowerMode.OFF -> "off (ships cut no plants)"
+            // Only read back from a file written by a 1.21.x tree; the mower treats it as on here.
+            KelpMowerMode.OCCLUDE -> "occlude (1.21.x only -- ships cut kelp, cactus and sugar cane here, as on)"
+        }
+        val node = literal("kelp-mower")
+            .requires { gate(it) }
+            .executes { show(it, "kelp-mower", shown(cfg.kelpMower)) }
+        for (mode in KelpMowerMode.entries) {
+            node.then(
+                literal(mode.word).executes { ctx ->
+                    if (mode == KelpMowerMode.OCCLUDE) {
+                        ctx.source.sendFailure(
+                            Component.literal(
+                                "kelp-mower occlude is 1.21.x only: it hides kelp inside a ship's dry air with a render " +
+                                    "pass this version does not have. Use on or off."
+                            )
+                        )
+                        return@executes 0
+                    }
+                    store(ctx, "kelp-mower", { cfg.kelpMower = mode }, shown(mode))
+                }
+            )
+        }
+        return node
     }
 
     /**
