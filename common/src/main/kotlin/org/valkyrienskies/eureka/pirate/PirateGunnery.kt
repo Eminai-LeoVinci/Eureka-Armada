@@ -6,6 +6,7 @@ import net.minecraft.world.phys.Vec3
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.armada.ArmadaGroup
+import org.valkyrienskies.eureka.cannon.CannonAim
 import org.valkyrienskies.eureka.cannon.AutoGunnery
 import org.valkyrienskies.eureka.cannon.ShipGuns
 import org.valkyrienskies.eureka.crew.GunnerMounts
@@ -59,33 +60,30 @@ object PirateGunnery {
 
         if (now >= state.nextScanAt) {
             state.nextScanAt = now + SCAN_INTERVAL
+            val had = state.targetShip
             state.targetShip = pickTarget(level, pirate, chase.leaderId)
+            // (0.1.4) Target lost: guns swung to bear swing back to straight ahead.
+            if (had != 0L && state.targetShip == 0L) CannonAim.centreAll(level, pirate)
         }
         if (state.targetShip == 0L) return
         if (now < state.nextShotAt) return
 
-        val target = level.shipObjectWorld.loadedShips.getById(state.targetShip)
-        if (target == null) {
-            state.targetShip = 0L
-            return
-        }
+        // (0.1.4) A target gone from the world is left for the next scan, which finds her lost and swings the guns back.
+        val target = level.shipObjectWorld.loadedShips.getById(state.targetShip) ?: return
         // The whole-hull fallback, for a gun whose own bore geometry cannot be read (an unloaded chunk
         // mid-solve). Every gun that CAN be read gets its own aim point below.
-        val fallback = shipCentre(target)
-        if (fallback == null) {
-            state.targetShip = 0L
-            return
-        }
+        val fallback = shipCentre(target) ?: return
 
         for (gun in ShipGuns.aboard(level, pirate)) {
             if (!gun.readyBy(now)) continue
             val gunner = GunnerMounts.gunnerAt(level, gun.blockPos)
             if (gunner == null || !gunner.isAlive) continue
-            val aim = AutoGunnery.aimFor(level, gun, target) ?: fallback
-            val refusal = AutoGunnery.fireAt(
-                level, gun, aim, cfg.pirateCannonJitterBlocks,
+            // (0.1.4) The best of her three swings, aimed where this crew has learned it hits (AutoGunnery.fireOn).
+            val refusal = AutoGunnery.fireOn(
+                level, gun, target, fallback, pirate.id, cfg.pirateCannonJitterBlocks,
                 cfg.pirateCannonBearingToleranceDegrees, consume = !cfg.pirateCannonInfiniteAmmo,
-                cooldownTicks = (cfg.pirateFireAtWillFireRateSeconds * 20.0).toLong()
+                cooldownTicks = (cfg.pirateFireAtWillFireRateSeconds * 20.0).toLong(),
+                swing = cfg.pirateCannonSwing, adaptive = cfg.pirateCannonAdaptiveAim
             )
             if (refusal == null) {
                 state.nextShotAt = now + cfg.pirateCannonStaggerTicks.toLong().coerceAtLeast(1L)
@@ -96,6 +94,17 @@ object PirateGunnery {
         // Nobody could bear this tick -- the hull is still turning. No point walking every breech again
         // for a few ticks; the ship's own manoeuvre is what changes the answer.
         state.nextShotAt = now + IDLE_RETRY_TICKS
+    }
+
+    /**
+     * (0.1.4) The chase's guns stand down without a scan (crew dead, wheel lost, Peaceful, standing down, taken):
+     * any swung to bear swing back, once. Clearing the target is what makes it once -- the next scan, if she
+     * resumes, starts from no target and so has nothing to centre twice.
+     */
+    fun standDown(level: ServerLevel, pirate: LoadedServerShip, chase: PirateShips.PirateChase) {
+        if (chase.gunnery.targetShip == 0L) return
+        chase.gunnery.targetShip = 0L
+        CannonAim.centreAll(level, pirate)
     }
 
 

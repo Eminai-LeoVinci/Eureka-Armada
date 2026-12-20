@@ -4,6 +4,7 @@ import net.minecraft.server.level.ServerLevel
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
+import org.valkyrienskies.eureka.cannon.CannonAim
 import org.valkyrienskies.eureka.cannon.AutoGunnery
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.ShipGuns
@@ -43,6 +44,29 @@ import org.valkyrienskies.mod.common.shipObjectWorld
  */
 object FireAtWill {
 
+    /** Server stopped: ship ids are dealt again in the next world. */
+    fun reset() {
+        said.clear()
+    }
+
+    // (0.1.4) The guns the crew swung under the order are saved on the ship (EurekaShipControl.fireAtWillSwung), so exactly
+    // those swing back, after a relog too: never a locked berth's or a gun a captain swung by hand.
+    // Only guns still swung the way the crew left them: one swung since by hand, or put back, is not theirs to undo.
+    private fun standDown(level: ServerLevel, control: EurekaShipControl) {
+        val list = control.fireAtWillSwung
+        if (list.isEmpty()) return
+        val rears = ArrayList<Long>()
+        var i = 0
+        while (i + 1 < list.size) {
+            val rear = list[i]
+            val swing = list[i + 1].toInt()
+            if (CannonAim.traverseOf(level.getBlockState(net.minecraft.core.BlockPos.of(rear))) == swing) rears.add(rear)
+            i += 2
+        }
+        control.fireAtWillSwung = ArrayList()
+        CannonAim.centre(level, rears)
+    }
+
     /** Per world tick: every ship under the order gets one look at the enemy. Self-silences to a flag check. */
     fun tick(level: ServerLevel) {
         val cfg = EurekaConfig.SERVER
@@ -55,6 +79,8 @@ object FireAtWill {
             val control = ship.getAttachment(EurekaShipControl::class.java) ?: continue
             if (!control.fireAtWill) {
                 said.remove(ship.id)
+                // (0.1.4) The order is over: guns the crew swung to bear swing back to straight ahead.
+                standDown(level, control)
                 continue
             }
             serve(level, ship, control, now, stations)
@@ -93,19 +119,19 @@ object FireAtWill {
 
         if (now >= control.fireAtWillNextScanAt) {
             control.fireAtWillNextScanAt = now + SCAN_INTERVAL
+            val had = control.fireAtWillTarget
             control.fireAtWillTarget = pickTarget(level, ship)
             announceTarget(level, ship, control.fireAtWillTarget)
+            // (0.1.4) Target lost: guns swung to bear swing back to straight ahead.
+            if (had != 0L && control.fireAtWillTarget == 0L) standDown(level, control)
         }
         // The captain is holding G: keep the target, hold the shot.
         if (now < control.holdFireUntil) return
         if (control.fireAtWillTarget == 0L) return
         if (now < control.fireAtWillNextShotAt) return
 
-        val target = level.shipObjectWorld.loadedShips.getById(control.fireAtWillTarget)
-        if (target == null) {
-            control.fireAtWillTarget = 0L
-            return
-        }
+        // (0.1.4) A target gone from the world is left for the next scan, which finds her lost and swings the guns back.
+        val target = level.shipObjectWorld.loadedShips.getById(control.fireAtWillTarget) ?: return
         val fallback = AutoGunnery.shipCentre(target) ?: return
 
         // One crewman per cannon, the same rule the hand-called broadside is built on: a gun speaks only
@@ -120,16 +146,38 @@ object FireAtWill {
             // (0.1.4) A gun a player is manning is theirs to fire, not the crew's.
             if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gun.blockPos)) continue
             val berth = stations.value[gun.blockPos.asLong()] ?: continue
-            val aim = AutoGunnery.aimFor(level, gun, target) ?: fallback
+            val swungBefore = CannonAim.traverseOf(gun.blockState)
             // A LOCKED berth keeps its own settings, here as everywhere bulk: her crew solve on the
-            // measure their captain left in the breech and refuse the shot rather than re-charging.
-            val refusal = AutoGunnery.fireAt(
-                level, gun, aim, cfg.fireAtWillJitterBlocks,
+            // measure their captain left in the breech and refuse the shot rather than re-charging -- and (0.1.4) on
+            // the swing she has, rather than swinging her. The rest take the best of her three swings, aimed where the
+            // crew has learned it hits (AutoGunnery.fireOn).
+            val refusal = AutoGunnery.fireOn(
+                level, gun, target, fallback, ship.id, cfg.fireAtWillJitterBlocks,
                 cfg.fireAtWillBearingToleranceDegrees, consume = true,
                 only = if (berth.locked) gun.powderCharge else null,
-                cooldownTicks = (cfg.cannonFireAtWillFireRateSeconds * 20.0).toLong()
+                cooldownTicks = (cfg.cannonFireAtWillFireRateSeconds * 20.0).toLong(),
+                swing = cfg.fireAtWillSwing && !berth.locked, adaptive = cfg.fireAtWillAdaptiveAim
             )
             if (refusal == null) {
+                val swungAfter = CannonAim.traverseOf(level.getBlockState(gun.blockPos))
+                if (swungAfter != swungBefore) {
+                    val rear = gun.blockPos.asLong()
+                    val list = ArrayList(control.fireAtWillSwung)
+                    var j = 0
+                    while (j + 1 < list.size) {
+                        if (list[j] == rear) {
+                            list.removeAt(j + 1)
+                            list.removeAt(j)
+                            break
+                        }
+                        j += 2
+                    }
+                    if (swungAfter != org.valkyrienskies.eureka.EurekaProperties.TRAVERSE_CENTRE) {
+                        list.add(rear)
+                        list.add(swungAfter.toLong())
+                    }
+                    control.fireAtWillSwung = list
+                }
                 control.fireAtWillNextShotAt = now + cfg.fireAtWillStaggerTicks.toLong().coerceAtLeast(1L)
                 return
             }
