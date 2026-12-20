@@ -461,6 +461,40 @@ object ShipAssembler {
         }
     }
 
+    /**
+     * (0.1.4 review) The inclusive block box (minX, minY, minZ, maxX, maxY, maxZ, in shipyard coordinates) of every block
+     * [unfillShip]'s walk moves: each non-air block in the sections of her active chunks, walked as that loop walks
+     * them. Null when there is nothing to move.
+     */
+    private fun occupiedBox(level: ServerLevel, ship: ServerShip): IntArray? {
+        val box = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MIN_VALUE, Int.MIN_VALUE)
+        ship.activeChunksSet.forEach { chunkX, chunkZ ->
+            val chunk = level.getChunk(chunkX, chunkZ)
+            for (sectionIndex in 0 until chunk.sections.size) {
+                val section = chunk.sections[sectionIndex]
+                if (section == null || section.hasOnlyAir()) continue
+                val bottomY = (sectionIndex shl 4) + level.minY
+                for (x in 0..15) {
+                    for (y in 0..15) {
+                        for (z in 0..15) {
+                            if (section.getBlockState(x, y, z).isAir) continue
+                            val realX = (chunkX shl 4) + x
+                            val realY = bottomY + y
+                            val realZ = (chunkZ shl 4) + z
+                            if (realX < box[0]) box[0] = realX
+                            if (realY < box[1]) box[1] = realY
+                            if (realZ < box[2]) box[2] = realZ
+                            if (realX > box[3]) box[3] = realX
+                            if (realY > box[4]) box[4] = realY
+                            if (realZ > box[5]) box[5] = realZ
+                        }
+                    }
+                }
+            }
+        }
+        return if (box[0] == Int.MAX_VALUE) null else box
+    }
+
     /** The world Y of the lowest corner of the ship's block box through [m]. */
     private fun lowestCorner(ship: ServerShip, m: Matrix4d): Double = verticalSpan(ship, m).first
 
@@ -522,24 +556,29 @@ object ShipAssembler {
         // index. Bail out before anything is mutated. Refusing beats the alternatives: skipping the offending
         // blocks would silently delete the top of someone's build, and clamping them would fuse it into a slab.
         // The rotation is snapped to 90* here, so the ship's block AABB through this matrix is exact.
-        val bounds = ship.shipAABB
+        // (0.1.4 review) Measured over the blocks the walk below will really move ([occupiedBox]), not her shipAABB:
+        // that is VS2's voxel box, and a block VS2 types as air (any such block, such as foliage on a hull built before
+        // Armada's shipyard hook kept it solid) stands outside it yet is moved all the same -- leaves a block or two
+        // above her top voxel passed this check and were written past the ceiling. Through block CENTRES, which is where the walk floors
+        // each block to its cell, so the test is exact.
+        val bounds = occupiedBox(level, ship)
         // (0.1.4) The world height that splits a crashing hull into the half that ground into the land and the half above.
         var crashMidY = Double.NaN
         if (bounds != null) {
             val probe = Vector3d()
             var lowest = Double.MAX_VALUE
             var highest = -Double.MAX_VALUE
-            for (x in intArrayOf(bounds.minX(), bounds.maxX() + 1)) {
-                for (y in intArrayOf(bounds.minY(), bounds.maxY() + 1)) {
-                    for (z in intArrayOf(bounds.minZ(), bounds.maxZ() + 1)) {
-                        val corner = shipToWorld.transformPosition(probe.set(x.toDouble(), y.toDouble(), z.toDouble()))
-                        lowest = min(lowest, corner.y)
-                        highest = max(highest, corner.y)
+            for (x in intArrayOf(bounds[0], bounds[3])) {
+                for (y in intArrayOf(bounds[1], bounds[4])) {
+                    for (z in intArrayOf(bounds[2], bounds[5])) {
+                        val centre = shipToWorld.transformPosition(probe.set(x + 0.5, y + 0.5, z + 0.5))
+                        lowest = min(lowest, centre.y)
+                        highest = max(highest, centre.y)
                     }
                 }
             }
             if (level.isOutsideBuildHeight(floor(lowest).toInt()) ||
-                level.isOutsideBuildHeight(floor(highest).toInt() - 1)
+                level.isOutsideBuildHeight(floor(highest).toInt())
             ) {
                 return false
             }
@@ -665,6 +704,14 @@ object ShipAssembler {
                             val inWorldPos = shipToWorld.transformPosition(alloc0.set(realX + 0.5, realY + 0.5, realZ + 0.5)).floor()
 
                             val inWorldBlockPos = BlockPos(inWorldPos.x.toInt(), inWorldPos.y.toInt(), inWorldPos.z.toInt())
+
+                            // (0.1.4 review) The net under the height check above, which measures these same blocks: a
+                            // write past the build limit takes the server down, so a block that would land there stays
+                            // behind as discarded rather than crash it.
+                            if (level.isOutsideBuildHeight(inWorldBlockPos)) {
+                                discarded.add(inShipPos)
+                                continue
+                            }
 
                             // (0.1.4) The land crash: her bottom half ground away as she settled, her top half a little.
                             if (crash && !wreck) {

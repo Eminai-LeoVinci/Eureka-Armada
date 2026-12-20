@@ -3398,6 +3398,17 @@ object EurekaConfig {
                 "any typo. /armada kelp-mower changes it while playing. Default ON."
         )
         var kelpMower = KelpMowerMode.ON
+
+        @JsonSchema(
+            description = "Whether ships pass through foliage: leaves of every kind, azaleas, berry bushes, dead " +
+                "bushes, cactus, sugar cane, flowers, grass, ferns, saplings, crops, lily pads, vines and other " +
+                "bush-type plants. Only the solid parts of a tree stop her, its logs. Kelp and seagrass are not " +
+                "affected (they already pass through as water), and waterlogged leaves count as plain water. Such " +
+                "blocks built into a ship are not changed: they still collide with the world and count as part of " +
+                "her, so the Ship Bottle and blueprints keep them. Block weights are unchanged. Read when blocks " +
+                "are first weighed, so a change needs a game restart. Default true."
+        )
+        var shipsPhaseThroughFoliage = true
         // endregion
 
         // Armada world collision is engine-resolved: a child is welded to its parent by a rigid VSFixedJoint and
