@@ -2084,6 +2084,20 @@ object EurekaConfig {
         )
         var crewPassagePearls = 1
 
+        // (0.1.4) VillagerTemptation: the emerald lure, ticked beside Call Crewman.
+        @JsonSchema(
+            description = "(0.1.4) Whether villagers follow a player holding an emerald, the way cows follow wheat. An " +
+                "emerald in the main hand or the off hand tempts every villager within 10 blocks: they walk to about " +
+                "2.5 blocks from the player and stand looking at him while he holds it, following when he moves, and " +
+                "go back to their day when he puts it away, leaves, changes dimension or gets more than 16 blocks " +
+                "ahead. Hired crewmen follow too, on a ship or ashore, which is a way to lead one somewhere. Babies " +
+                "and nitwits follow; wandering traders do not. A villager who is seated (a stationed gunner, a " +
+                "passenger), asleep, trading, panicking or caught up in a raid is left alone, and so is a crewman " +
+                "answering a call or running to a fire, or a shipwright serving a captain. With two players holding " +
+                "emeralds, a villager follows the nearer one. Default true."
+        )
+        var villagersFollowEmeralds = true
+
         // region Cannons
         // The restock receipt used to be switched here, world-wide, with its own duration beside it. Both
         // moved to the client: `clientMessages.storesResults` and `.storesReceipts` for whether the two
