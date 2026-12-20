@@ -43,6 +43,7 @@
   "item.minecraft.tipped_arrow.effect.vs_eureka.marine": "Tipped Arrow",
   "item.vs_eureka.bottled_ship": "Bottled Ship",
   "item.vs_eureka.bottled_ship.empty": "Empty",
+  "info.vs_eureka.bottle.not_yours": "'%1$s' belongs to %2$s -- only her owner can bottle her.",
   "item.vs_eureka.blueprint": "Ship Blueprint",
   "item.vs_eureka.copper_cannonball": "Copper Cannonball",
   "item.vs_eureka.iron_cannonball": "Iron Cannonball",

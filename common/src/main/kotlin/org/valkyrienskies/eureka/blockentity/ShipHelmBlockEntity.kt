@@ -1986,6 +1986,9 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // takes the dry interior the fill below finds (diveCapable).
             control.submarine = submarineAtAssembly
             if (asBoat) control.startAsBoat()
+            // (0.1.4) She is the assembling player's (owner, 12-18): this is also how a bottle's releaser and a
+            // Shipwright's customer come to own her. A pirate assembles herself with nobody, and stays nobody's.
+            if (player != null) control.ownedBy(player)
 
             // The dry interior. Every hull gets one, read off her own shape (SubAir.fillHull): the air the sea
             // cannot reach without climbing over her walls. A boat gets hull air, in her sealed rooms and in
