@@ -83,7 +83,8 @@ object CrewOverboard {
             val overboard = villager.isInWater || villager.fallDistance > FALLING
             if (!overboard) continue
             val ship = level.shipObjectWorld.loadedShips.getById(spot.shipId) ?: continue
-            if (ShipInfluence.insideBorder(ship, villager.x, villager.y, villager.z)) continue
+            // (0.1.4) The fixed border, not her length-sized one: past VS2's 2 blocks he is fetched back (owner, 12-16).
+            if (ShipInfluence.insideBorder(ship, villager.x, villager.y, villager.z, dynamic = false)) continue
             if (!ShipCombat.calmFor(spot.shipId, level.gameTime, CALM_TICKS)) continue
             rescue(level, villager, ship, spot)
         }

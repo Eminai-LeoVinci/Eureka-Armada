@@ -47,6 +47,7 @@
     "MixinFireBurnHostileCause",
     "MixinCannonSeatStanding",
     "MixinWaveBuoyancySubmarine",
+    "MixinEntityDraggerDynamicInfluence",
     "MixinShipyardFoliageSetBlock",
     "MixinShipyardFoliageDense"
   ],
@@ -75,6 +76,7 @@
     "client.MixinVillagerGunnerPose",
     "client.MixinNameTagBackdrop",
     "client.MixinKeyboardInputHelmShift",
+    "client.MixinShipInfluenceBorderRenderer",
     "client.MixinGuiHotbarShipName"
   ],
   "injectors": {
