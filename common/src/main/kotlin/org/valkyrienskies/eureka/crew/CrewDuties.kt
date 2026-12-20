@@ -94,10 +94,16 @@ object CrewDuties {
         val labeled = GunLabels.labeled(level, ship)
         val manned = (if (labeled.isEmpty()) guns else labeled.map { it.gun })
             .filter { it.blockPos.asLong() in stations }
+            // (0.1.4) A gun a player is manning is theirs to fire, not the crew's.
+            .filterNot { org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, it.blockPos) }
+        // (0.1.4) Guns players are manning, anywhere aboard: neither the crew's to fire nor unmanned.
+        val byPlayers = guns.count { org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, it.blockPos) }
         if (manned.isEmpty()) {
+            val stationedByPlayers = byPlayers > 0 && guns.any { it.blockPos.asLong() in stations }
             PathMessages.send(
                 player,
-                "Nobody is stationed at a gun. Open the crew manifest and assign gunners their stations.",
+                if (stationedByPlayers) "Every stationed gun has a player on it."
+                else "Nobody is stationed at a gun. Open the crew manifest and assign gunners their stations.",
                 PathMessages.Kind.ERROR
             )
             return
@@ -115,8 +121,9 @@ object CrewDuties {
             return
         }
 
-        val unmanned = guns.size - manned.size
-        val note = if (unmanned > 0) " $unmanned unmanned." else ""
+        val unmanned = guns.size - manned.size - byPlayers
+        val note = (if (unmanned > 0) " $unmanned unmanned." else "") +
+            (if (byPlayers > 0) " $byPlayers manned by players." else "")
         volleys.add(
             Volley(
                 dimension = level.dimension(),

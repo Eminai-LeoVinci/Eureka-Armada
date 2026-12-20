@@ -11,6 +11,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.valkyrienskies.eureka.cannon.CannonSeat;
 import org.valkyrienskies.mod.common.entity.ShipMountingEntity;
 
 @Mixin(PlayerModel.class)
@@ -42,7 +43,8 @@ public abstract class PlayerEntityModelMixin<T extends LivingEntity> extends Hum
                                    final float i,
                                    final float j,
                                    final CallbackInfo info) {
-        if (vs$isStandingHelmRider(livingEntity)) {
+        // (0.1.4) A gunner manning a cannon stands too, arms left free (CannonSeat).
+        if (vs$isStandingHelmRider(livingEntity) || CannonSeat.isCannonSeat(livingEntity.getVehicle())) {
             this.riding = false;
         }
     }

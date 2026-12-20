@@ -229,6 +229,15 @@ object EurekaConfig {
         var cannonBarrelCastsShadows = false
 
         @JsonSchema(
+            description = "(0.1.4) When a manned cannon is swung left or right (Q / E), turn the whole gun, carriage " +
+                "and all, on the block its cart stands on. Off, only the barrel swings and the carriage stays square " +
+                "to the deck. Looks only: the shot flies the same either way. Either way a swung gun's carriage is " +
+                "drawn like its barrel rather than baked into the chunk, which costs more frame time, so a deck of " +
+                "guns left swung is heavier to draw than a straight one. Default true."
+        )
+        var cannonTraverseWholeGun = true
+
+        @JsonSchema(
             description = "Show every saved ship path in this dimension as a glowing line. Toggled in-game " +
                 "with SHIFT+H; a route being recorded or flown is always drawn regardless of this."
         )

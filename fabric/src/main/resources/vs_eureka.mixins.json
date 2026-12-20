@@ -45,10 +45,15 @@
     "MixinPistonMoveCause",
     "MixinExplosionHostileCause",
     "MixinFireBurnHostileCause",
+    "MixinCannonSeatStanding",
     "MixinWaveBuoyancySubmarine"
   ],
   "client": [
     "client.MixinRaycastUtils",
+    "client.KeyMappingMapsAccessor",
+    "client.MixinKeyMappingCannonYield",
+    "client.MixinMouseHandlerCannon",
+    "client.MixinKeyboardHandlerCannon",
     "client.MixinCameraSubAir",
     "client.MixinFogRendererSubAir",
     "client.MixinVoxyBlitSubFog",

@@ -117,6 +117,8 @@ object FireAtWill {
         var cannotBear = false
         for (gun in guns) {
             if (!gun.readyBy(now)) continue
+            // (0.1.4) A gun a player is manning is theirs to fire, not the crew's.
+            if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gun.blockPos)) continue
             val berth = stations.value[gun.blockPos.asLong()] ?: continue
             val aim = AutoGunnery.aimFor(level, gun, target) ?: fallback
             // A LOCKED berth keeps its own settings, here as everywhere bulk: her crew solve on the

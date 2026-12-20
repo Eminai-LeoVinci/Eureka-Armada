@@ -8,10 +8,15 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.tags.FluidTags
+import net.minecraft.world.entity.ai.attributes.Attributes
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaMod
 import org.valkyrienskies.eureka.path.PathMessages
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * A small stack of path messages above the hotbar, and a single-slot prompt line.
@@ -52,6 +57,13 @@ object PathHud {
     @Volatile
     private var haltFedMs = 0L
 
+    // (0.1.4) The gunner's line: one slot, fed every tick while the player mans a cannon (CannonClient).
+    @Volatile
+    private var gunnerText: Component? = null
+
+    @Volatile
+    private var gunnerFedMs = 0L
+
     /** Lines are dropped oldest-first past this, so a runaway sender can't fill the screen. */
     private const val MAX_ENTRIES = 6
 
@@ -76,6 +88,12 @@ object PathHud {
     private const val HALT_LINGER_MS = 250L
     private const val HALT_FADE_MS = 400L
     private const val HALT_ROOM = 10
+
+    // (0.1.4) The hotbar's height, and the room the gunner's line takes above whatever it sits on.
+    private const val HOTBAR_HEIGHT = 22
+    private const val GUNNER_GAP = 9
+    private const val ACTION_BAR_TOP = 73
+    private const val ACTION_BAR_BOTTOM = 62
 
     fun register() {
         // 1.21.1: the ordered HudElementRegistry arrives later; the plain callback is the whole API here.
@@ -123,10 +141,20 @@ object PathHud {
         haltFedMs = System.currentTimeMillis()
     }
 
+    /**
+     * (0.1.4) Set (or refresh) the gunner's line while a player mans a cannon: the charge, the round and the reload,
+     * in the halt line's small, faint style. Call every tick; it lingers and fades like the halt line.
+     */
+    fun gunner(text: Component) {
+        gunnerText = text
+        gunnerFedMs = System.currentTimeMillis()
+    }
+
     fun clear() {
         entries.clear()
         promptText = null
         haltText = null
+        gunnerText = null
     }
 
     private fun render(graphics: GuiGraphics, @Suppress("UNUSED_PARAMETER") delta: DeltaTracker) {
@@ -143,11 +171,26 @@ object PathHud {
         // (halt) The halt line, while it is fed and through its linger and fade after.
         val haltAge = now - haltFedMs
         val haltLine = haltText?.takeIf { haltAge < HALT_LINGER_MS + HALT_FADE_MS }
-        if (entries.isEmpty() && prompt == null && haltLine == null) return
+        // (0.1.4) The gunner's line, the same way.
+        val gunnerAge = now - gunnerFedMs
+        val gunnerLine = gunnerText?.takeIf { gunnerAge < HALT_LINGER_MS + HALT_FADE_MS }
+        if (entries.isEmpty() && prompt == null && haltLine == null && gunnerLine == null && countdownLine == null) return
 
         val font = mc.font
         val centreX = graphics.guiWidth() / 2
-        var y = graphics.guiHeight() - BOTTOM_MARGIN
+        val guiHeight = graphics.guiHeight()
+
+        // (0.1.4) The gunner's line has a place of its own, just above the hotbar and whatever bars sit on it; the
+        // countdown takes that place, or the place one gap above it while the gunner's line shows. Both worked out
+        // before the stack, which must start above them.
+        val gunnerAt = if (gunnerLine != null) slimY(mc, guiHeight, true, countdownLine != null, shipNamePair) else null
+
+        // (0.1.4) The stack's bottom row sits at BOTTOM_MARGIN, unless a slim line was lifted into it -- over the
+        // ship's name under the hotbar's item name, or above the action bar's band under tall rows of hearts -- when the
+        // whole stack starts a line clear above the highest slim line instead, so neither prints over the other.
+        var y = guiHeight - BOTTOM_MARGIN
+        val slimTop = if (gunnerAt != null && countdownAt != null) min(gunnerAt, countdownAt) else gunnerAt ?: countdownAt
+        if (slimTop != null) y = min(y, slimTop - 2 - LINE_HEIGHT)
 
         // (halt) At the very bottom of the group, small and faint, clear of the action bar and the item name; the lines
         // above make room for it while it shows.
@@ -155,6 +198,10 @@ object PathHud {
             val fading = (haltAge - HALT_LINGER_MS).coerceAtLeast(0L).toFloat() / HALT_FADE_MS
             drawHalt(graphics, font, haltLine, centreX, y, (1.0f - fading).coerceIn(0.0f, 1.0f))
             y -= HALT_ROOM
+        }
+        if (gunnerLine != null && gunnerAt != null) {
+            val fading = (gunnerAge - HALT_LINGER_MS).coerceAtLeast(0L).toFloat() / HALT_FADE_MS
+            drawHalt(graphics, font, gunnerLine, centreX, gunnerAt, (1.0f - fading).coerceIn(0.0f, 1.0f))
         }
 
         // The prompt sits at the bottom of the group, closest to the crosshair, because it is the one line
@@ -174,6 +221,27 @@ object PathHud {
             drawLine(graphics, font, entry.text, centreX, y, entry.argb, alpha)
             y -= LINE_HEIGHT
         }
+    }
+
+    /**
+     * (0.1.4) The top of the gunner's line: just above the hotbar, or, where hearts, armour and food show, just above
+     * those -- the same rows vanilla's Gui.renderPlayerHealth lays out: hearts from guiHeight - 39, extra rows for more
+     * health or absorption packed tighter, armour a row above them, air a row above the food.
+     */
+    private fun gunnerY(mc: Minecraft, guiHeight: Int): Int {
+        val player = mc.player
+        if (player == null || mc.gameMode?.canHurtPlayer() != true) return guiHeight - HOTBAR_HEIGHT - GUNNER_GAP
+        val maxHealth = max(player.getAttributeValue(Attributes.MAX_HEALTH).toFloat(), player.health)
+        val absorption = ceil(player.absorptionAmount).toInt()
+        val rows = ceil((maxHealth + absorption) / 2.0f / 10.0f).toInt().coerceAtLeast(1)
+        val rowHeight = max(10 - (rows - 2), 3)
+        var top = guiHeight - 39 - (rows - 1) * rowHeight
+        if (player.armorValue > 0) top -= 10
+        if (player.isEyeInFluid(FluidTags.WATER) || player.airSupply < player.maxAirSupply) top = min(top, guiHeight - 49)
+        val y = top - GUNNER_GAP
+        // Rows stacked high (armour over two rows of hearts) would put it in the action bar's band (about guiHeight - 73 to
+        // - 62, where refusals and the seat prompt show): then it goes just above that band instead.
+        return if (y - 2 < guiHeight - ACTION_BAR_BOTTOM && y + 7 > guiHeight - ACTION_BAR_TOP) guiHeight - ACTION_BAR_TOP - 9 else y
     }
 
     /**

@@ -35,6 +35,15 @@ object EurekaBlocks {
         CannonBarrelBlock(blockProps())
     }
 
+    // (0.1.4) The carriage's two halves as virtual blocks too, for a gun swung off centre: the whole gun then turns on the
+    // block its cart stands on, so CannonBlockEntityRenderer draws the carriage itself and the blockstate draws none.
+    val CANNON_CARRIAGE_REAR = BLOCKS.register("cannon_carriage_rear") {
+        CannonBarrelBlock(blockProps())
+    }
+    val CANNON_CARRIAGE_FRONT = BLOCKS.register("cannon_carriage_front") {
+        CannonBarrelBlock(blockProps())
+    }
+
     val FLOATER = BLOCKS.register("floater", ::FloaterBlock)
     val BALLAST = BLOCKS.register("ballast", ::BallastBlock)
 
@@ -248,7 +257,9 @@ object EurekaBlocks {
     fun registerItems(items: DeferredRegister<Item>) {
         BLOCKS.forEach {
             // The wheel and barrel blocks are render-only virtual blocks; they must not have items.
-            if (it.name == "ship_helm_wheel" || it.name == "cannon_barrel" || it.name == "hull_air") return@forEach
+            if (it.name == "ship_helm_wheel" || it.name == "cannon_barrel" || it.name == "hull_air" ||
+                it.name == "cannon_carriage_rear" || it.name == "cannon_carriage_front"
+            ) return@forEach
             // useBlockDescriptionPrefix: 1.21.11 stopped giving BlockItems the block's translation key for
             // free -- Item.Properties now carries the choice, and it defaults to the item prefix. Every name
             // in this mod is written as block.vs_eureka.*, so without this every item asks for a key no lang
