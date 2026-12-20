@@ -46,7 +46,9 @@
     "MixinExplosionHostileCause",
     "MixinFireBurnHostileCause",
     "MixinCannonSeatStanding",
-    "MixinWaveBuoyancySubmarine"
+    "MixinWaveBuoyancySubmarine",
+    "MixinShipyardFoliageSetBlock",
+    "MixinShipyardFoliageDense"
   ],
   "client": [
     "client.MixinRaycastUtils",
