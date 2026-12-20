@@ -30,6 +30,7 @@ import org.valkyrienskies.eureka.crew.CrewRoll
 import org.valkyrienskies.eureka.crew.CrewOperations
 import org.valkyrienskies.eureka.crew.ShipStores
 import org.valkyrienskies.eureka.fabric.PathNetworkingFabric
+import org.valkyrienskies.eureka.gui.ScrollNotches
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmButton
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmIconButton
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmTab
@@ -832,43 +833,52 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         return true
     }
 
+    /**
+     * (0.1.4) The wheel's fractions, carried. Controlify's right stick scrolls in small steps every frame, and the
+     * `toInt()` each list used to take of the delta turned every one of them into nothing (ScrollNotches).
+     */
+    private val wheelNotches = ScrollNotches()
+
+    /** (0.1.4) The Operations body's own carry, in pixels, so the stick glides it instead of stepping 18 at a time. */
+    private val opsPixels = ScrollNotches()
+
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
         if (openCard != null) {
             val card = detail
             if (cardAmmoMenuOpen) {
                 val max = ((stores?.ammo?.size ?: 0) - AMMO_MENU_ROWS).coerceAtLeast(0)
-                cardAmmoMenuScroll = (cardAmmoMenuScroll - scrollY.toInt()).coerceIn(0, max)
+                cardAmmoMenuScroll = (cardAmmoMenuScroll - wheelNotches.take(scrollY)).coerceIn(0, max)
                 return true
             }
             if (stationMenuOpen && card != null) {
                 val max = (stationMenuEntries(card) - STATION_MENU_ROWS).coerceAtLeast(0)
-                stationMenuScroll = (stationMenuScroll - scrollY.toInt()).coerceIn(0, max)
+                stationMenuScroll = (stationMenuScroll - wheelNotches.take(scrollY)).coerceIn(0, max)
                 return true
             }
             return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)
         }
         if (activeTab == Tab.CREWS && openCrew == null) {
             val count = crewRoll?.entries?.size ?: 0
-            crewsScroll = (crewsScroll - scrollY.toInt()).coerceIn(0, (count - VISIBLE_ROWS).coerceAtLeast(0))
+            crewsScroll = (crewsScroll - wheelNotches.take(scrollY)).coerceIn(0, (count - VISIBLE_ROWS).coerceAtLeast(0))
             return true
         }
         if (activeTab == Tab.OPERATIONS) {
             val holds = stores
             if (ammoMenuOpen && holds != null) {
                 val max = (holds.ammo.size - AMMO_MENU_ROWS).coerceAtLeast(0)
-                ammoMenuScroll = (ammoMenuScroll - scrollY.toInt()).coerceIn(0, max)
+                ammoMenuScroll = (ammoMenuScroll - wheelNotches.take(scrollY)).coerceIn(0, max)
             } else if (layerMenuFor >= 0) {
                 val max = (deckCounts.size + 1 - LAYER_MENU_ROWS).coerceAtLeast(0)
-                layerMenuScroll = (layerMenuScroll - scrollY.toInt()).coerceIn(0, max)
+                layerMenuScroll = (layerMenuScroll - wheelNotches.take(scrollY)).coerceIn(0, max)
             } else if (!fuelPopupOpen) {
                 // The body itself scrolls now: three categories of rows outgrew one panel.
-                opsScroll -= scrollY.toInt() * OPS_SCROLL_STEP
+                opsScroll -= opsPixels.take(scrollY * OPS_SCROLL_STEP)
                 clampOpsScroll()
             }
             // Swallowed either way: nothing behind the Operations body should hear the wheel.
             return true
         }
-        scroll -= scrollY.toInt()
+        scroll -= wheelNotches.take(scrollY)
         clampScroll()
         return true
     }
@@ -2261,12 +2271,19 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
      *
      * [drawHeadFromSkin] stays as the fallback for a row whose villager the client has not got loaded, which in
      * practice means a snapshot that has gone stale under the player.
+     *
+     * (0.1.4) A crewman who is seated (a gunner at his cannon) is drawn as a stand-in, never as himself: a rider of a
+     * ship seat is turned by the ship's rotation on its way through VS2's renderer, so his head faced sideways.
      */
     private fun drawHead(guiGraphics: GuiGraphics, x: Int, y: Int, row: CrewManifest.Row) {
         // A crewman this client doesn't have loaded (overboard, far away, unloaded) is drawn as a stand-in villager
         // of the same type, profession and rank. The flat skin head was the old fallback, and under Fresh Animations
         // its face is blank skin (FA keeps the eyes elsewhere on the sheet): crewmen with no eyes.
-        val villager = minecraft?.level?.getEntity(row.entityId) as? LivingEntity
+        // (0.1.4) A crewman riding anything -- a gunner in his VS2 seat at a cannon -- is drawn as his stand-in too. VS2's
+        // ship-mount render path (MixinEntityRenderDispatcher) turns any rider of a ship seat by the ship's rotation, even
+        // inside a GUI, so his head showed turned sideways. The stand-in looks the same (type, profession, rank) and never
+        // rides, so every head faces front.
+        val villager = (minecraft?.level?.getEntity(row.entityId) as? LivingEntity)?.takeIf { it.vehicle == null }
             ?: standIn(row)
             ?: run {
                 drawHeadFromSkin(guiGraphics, x, y, row.villagerType, row.profession)

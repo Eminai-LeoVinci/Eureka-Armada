@@ -58,14 +58,21 @@ object ShipFoundering {
      */
     private val grounded = HashMap<Long, Long>()
 
-    private var tickCount = 0L
+    /**
+     * (0.1.4) Calls of [tick] per level, keyed by dimension id. One shared counter bumped once per level per server tick
+     * gave each level only the calls whose index happened to fall on a multiple of 20: with 2, 4, 5, 6 or 10 levels
+     * loaded (any dimension mod) the overworld never got a pass at all, so nothing there ever foundered or broke up.
+     */
+    private val passCounters = HashMap<String, Long>()
+
 
     /** Advance every dying ship in [level]. Called once per server world tick. */
     fun tick(level: ServerLevel) {
-        tickCount++
+        val dimension = level.dimensionId
+        val tickCount = (passCounters[dimension] ?: 0L) + 1L
+        passCounters[dimension] = tickCount
         if (tickCount % 20 != 0L) return
 
-        val dimension = level.dimensionId
         for (ship in level.shipObjectWorld.loadedShips) {
             if (ship.chunkClaimDimension != dimension) continue
             val control = ship.getAttachment(EurekaShipControl::class.java) ?: continue
@@ -478,7 +485,7 @@ object ShipFoundering {
         graces.clear()
         grounded.clear()
         ShipWreck.reset()
-        tickCount = 0L
+        passCounters.clear()
     }
 
     private fun settleTicks(): Long = (EurekaConfig.SERVER.helmlessSettleSeconds * 20.0).toLong()

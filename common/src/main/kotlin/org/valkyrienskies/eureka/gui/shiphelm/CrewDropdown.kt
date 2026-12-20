@@ -3,6 +3,7 @@ package org.valkyrienskies.eureka.gui.shiphelm
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.network.chat.Component
+import org.valkyrienskies.eureka.gui.ScrollNotches
 
 /**
  * A code-drawn dropdown: one closed row that opens into a scrolling list.
@@ -52,6 +53,9 @@ class CrewDropdown(
     var enabled = true
 
     private var scroll = 0
+
+    /** (0.1.4) The wheel's fractions, carried: a controller's stick scrolls in small steps (ScrollNotches). */
+    private val notches = ScrollNotches()
 
     /** Called with the picked key. A row that is already selected still reports, so re-picking is not silent. */
     var onPick: (Any) -> Unit = {}
@@ -194,7 +198,7 @@ class CrewDropdown(
     /** Offer a scroll. Returns whether it was taken. */
     fun scrolled(originX: Int, originY: Int, mouseX: Double, mouseY: Double, delta: Double): Boolean {
         if (!open || !coversOpen(originX, originY, mouseX, mouseY)) return false
-        scroll = (scroll - delta.toInt()).coerceIn(0, maxScroll())
+        scroll = (scroll - notches.take(delta)).coerceIn(0, maxScroll())
         return true
     }
 

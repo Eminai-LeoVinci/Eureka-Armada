@@ -10,6 +10,7 @@ import net.minecraft.client.input.KeyEvent
 import org.lwjgl.glfw.GLFW
 import org.valkyrienskies.eureka.fabric.PathNetworkingFabric
 import org.valkyrienskies.eureka.fabric.client.MaterialSort
+import org.valkyrienskies.eureka.gui.ScrollNotches
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmButton
 import net.minecraft.network.chat.Component
 import net.minecraft.world.item.Item
@@ -278,8 +279,11 @@ class BlueprintScreen private constructor(private val page: Blueprint.Page) : Sc
         guiGraphics.fill(x, thumbY, x + 3, thumbY + thumbH, ACCENT)
     }
 
+    /** (0.1.4) The wheel's fractions, carried: a controller's stick scrolls in small steps (ScrollNotches). */
+    private val wheelNotches = ScrollNotches()
+
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
-        scroll -= scrollY.toInt()
+        scroll -= wheelNotches.take(scrollY)
         clampScroll()
         return true
     }

@@ -9,6 +9,7 @@ import net.minecraft.client.input.KeyEvent
 import net.minecraft.network.chat.Component
 import org.lwjgl.glfw.GLFW
 import org.valkyrienskies.eureka.fabric.PathNetworkingFabric
+import org.valkyrienskies.eureka.gui.ScrollNotches
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmButton
 import org.valkyrienskies.eureka.path.ClientPathState
 import org.valkyrienskies.eureka.path.ShipPaths
@@ -180,10 +181,19 @@ class RoutesScreen : Screen(TITLE) {
         return super.keyPressed(keyEvent)
     }
 
+    /**
+     * (0.1.4) The wheel's fractions, carried (ScrollNotches). A controller's stick under Controlify's cursor sends a
+     * small step every frame, and a row for each of those raced down the list; now they add up to rows.
+     */
+    private val wheelNotches = ScrollNotches()
+
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
         if (scrollY == 0.0 || renaming != 0L) return false
-        scroll -= if (scrollY > 0) 1 else -1
-        rebuild()
+        val notches = wheelNotches.take(scrollY)
+        if (notches != 0) {
+            scroll -= notches
+            rebuild()
+        }
         return true
     }
 

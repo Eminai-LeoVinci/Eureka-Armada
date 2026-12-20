@@ -18,6 +18,7 @@ import net.minecraft.world.level.storage.ValueInput
 import net.minecraft.world.level.storage.ValueOutput
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaBlockEntities
+import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.PowderCharge
 import org.valkyrienskies.eureka.gui.cannon.CannonScreenMenu
@@ -175,9 +176,23 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
      * could honestly have been handed -- testing only one of the two rates breaks in both directions.
      */
     fun readyBy(now: Long, cooldownTicks: Long? = null): Boolean {
-        val ceiling = maxOf(powderCharge.reloadTicks, cooldownTicks?.takeIf { it > 0L } ?: 0L)
         val remaining = readyAt - now
-        return remaining <= 0L || remaining > ceiling
+        return remaining <= 0L || remaining > longestWait(cooldownTicks)
+    }
+
+    /**
+     * The longest wait this gun could honestly have been handed: every charge's reload and both fire-at-will rates, and
+     * [cooldownTicks] if given. (0.1.4, F1) It used to be her CURRENT charge's reload, so a gun fired at 3x and then
+     * set to 1x read her own fresh stamp as another world's clock and fired again at once -- as did a 1x gun just after
+     * a slower fire-at-will shot. Anything further ahead than this really is a stale clock.
+     */
+    private fun longestWait(cooldownTicks: Long?): Long {
+        val cfg = EurekaConfig.SERVER
+        var longest = PowderCharge.entries.maxOf { it.reloadTicks }
+        longest = maxOf(longest, (cfg.cannonFireAtWillFireRateSeconds * 20.0).toLong())
+        longest = maxOf(longest, (cfg.pirateFireAtWillFireRateSeconds * 20.0).toLong())
+        if (cooldownTicks != null && cooldownTicks > 0L) longest = maxOf(longest, cooldownTicks)
+        return longest
     }
 
 
