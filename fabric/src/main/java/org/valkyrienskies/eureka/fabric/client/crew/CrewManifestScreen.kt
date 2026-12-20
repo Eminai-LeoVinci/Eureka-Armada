@@ -1,5 +1,6 @@
 package org.valkyrienskies.eureka.fabric.client.crew
 
+import com.mojang.blaze3d.systems.RenderSystem
 import net.fabricmc.api.EnvType
 import net.fabricmc.api.Environment
 import net.minecraft.client.Minecraft
@@ -21,6 +22,7 @@ import net.minecraft.world.entity.npc.VillagerType
 import net.minecraft.world.level.Level
 import net.minecraft.world.item.ItemStack
 import org.lwjgl.glfw.GLFW
+import org.lwjgl.opengl.GL11
 import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.crew.CrewDuty
 import org.valkyrienskies.eureka.crew.CrewManifest
@@ -28,6 +30,7 @@ import org.valkyrienskies.eureka.crew.CrewRoll
 import org.valkyrienskies.eureka.crew.CrewOperations
 import org.valkyrienskies.eureka.crew.ShipStores
 import org.valkyrienskies.eureka.fabric.PathNetworkingFabric
+import org.valkyrienskies.eureka.gui.ScrollNotches
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmButton
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmIconButton
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmTab
@@ -831,43 +834,52 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         return true
     }
 
+    /**
+     * (0.1.4) The wheel's fractions, carried. A smooth-scrolling wheel or a trackpad scrolls in small steps, and the
+     * `toInt()` each list used to take of the delta turned every one of them into nothing (ScrollNotches).
+     */
+    private val wheelNotches = ScrollNotches()
+
+    /** (0.1.4) The Operations body's own carry, in pixels, so small steps glide it instead of stepping 18 at a time. */
+    private val opsPixels = ScrollNotches()
+
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollY: Double): Boolean {
         if (openCard != null) {
             val card = detail
             if (cardAmmoMenuOpen) {
                 val max = ((stores?.ammo?.size ?: 0) - AMMO_MENU_ROWS).coerceAtLeast(0)
-                cardAmmoMenuScroll = (cardAmmoMenuScroll - scrollY.toInt()).coerceIn(0, max)
+                cardAmmoMenuScroll = (cardAmmoMenuScroll - wheelNotches.take(scrollY)).coerceIn(0, max)
                 return true
             }
             if (stationMenuOpen && card != null) {
                 val max = (stationMenuEntries(card) - STATION_MENU_ROWS).coerceAtLeast(0)
-                stationMenuScroll = (stationMenuScroll - scrollY.toInt()).coerceIn(0, max)
+                stationMenuScroll = (stationMenuScroll - wheelNotches.take(scrollY)).coerceIn(0, max)
                 return true
             }
             return super.mouseScrolled(mouseX, mouseY, scrollY)
         }
         if (activeTab == Tab.CREWS && openCrew == null) {
             val count = crewRoll?.entries?.size ?: 0
-            crewsScroll = (crewsScroll - scrollY.toInt()).coerceIn(0, (count - VISIBLE_ROWS).coerceAtLeast(0))
+            crewsScroll = (crewsScroll - wheelNotches.take(scrollY)).coerceIn(0, (count - VISIBLE_ROWS).coerceAtLeast(0))
             return true
         }
         if (activeTab == Tab.OPERATIONS) {
             val holds = stores
             if (ammoMenuOpen && holds != null) {
                 val max = (holds.ammo.size - AMMO_MENU_ROWS).coerceAtLeast(0)
-                ammoMenuScroll = (ammoMenuScroll - scrollY.toInt()).coerceIn(0, max)
+                ammoMenuScroll = (ammoMenuScroll - wheelNotches.take(scrollY)).coerceIn(0, max)
             } else if (layerMenuFor >= 0) {
                 val max = (deckCounts.size + 1 - LAYER_MENU_ROWS).coerceAtLeast(0)
-                layerMenuScroll = (layerMenuScroll - scrollY.toInt()).coerceIn(0, max)
+                layerMenuScroll = (layerMenuScroll - wheelNotches.take(scrollY)).coerceIn(0, max)
             } else if (!fuelPopupOpen) {
                 // The body itself scrolls now: three categories of rows outgrew one panel.
-                opsScroll -= scrollY.toInt() * OPS_SCROLL_STEP
+                opsScroll -= opsPixels.take(scrollY * OPS_SCROLL_STEP)
                 clampOpsScroll()
             }
             // Swallowed either way: nothing behind the Operations body should hear the wheel.
             return true
         }
-        scroll -= scrollY.toInt()
+        scroll -= wheelNotches.take(scrollY)
         clampScroll()
         return true
     }
@@ -1249,10 +1261,15 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         } else {
             drawList(guiGraphics, mouseX, mouseY)
         }
-        // Flush the batched row draws (the villager-head blits) before the card: 1.21.1 batches textured
-        // blits separately from fills, and an unflushed head batch draws OVER the card panel.
+        // (0.1.4) Before the card: flush the list's batched draws, then CLEAR THE DEPTH BUFFER. The villager heads
+        // are real 3D models (InventoryScreen.renderEntityInInventory), which flush themselves but draw at z ~50
+        // and write depth there. The card's scrim and panel fills sit at z 0 and fail the GUI's depth test wherever
+        // a head was drawn, so without the clear the heads showed THROUGH the card. Clearing depth (as GameRenderer
+        // does before the GUI) leaves the colour alone; the card and its widgets, drawn after, are unaffected.
+        // 1.21.11's GUI layers overlapping elements itself and needs none of this.
         if (openCard != null) {
             guiGraphics.flush()
+            RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX)
             drawCard(guiGraphics, mouseX, mouseY)
         }
         // The count boxes are real widgets, which super paints LAST and OUTSIDE the body's scissor -- so
@@ -2268,6 +2285,9 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
      *
      * [drawHeadFromSkin] stays as the fallback for a row whose villager the client has not got loaded, which in
      * practice means a snapshot that has gone stale under the player.
+     *
+     * (0.1.4) A crewman who is seated (a gunner at his cannon) is drawn as a stand-in, never as himself: a rider of a
+     * ship seat is turned by the ship's rotation on its way through VS2's renderer, so his head faced sideways.
      */
     private fun drawHead(guiGraphics: GuiGraphics, x: Int, y: Int, row: CrewManifest.Row) {
         // The flat skin head while the info card is open: the live-entity render carries its own depth
@@ -2281,7 +2301,11 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         // A crewman this client doesn't have loaded (overboard, far away, unloaded) is drawn as a stand-in villager
         // of the same type, profession and rank. The flat skin head was the old fallback, and under Fresh Animations
         // its face is blank skin (FA keeps the eyes elsewhere on the sheet): crewmen with no eyes.
-        val villager = minecraft?.level?.getEntity(row.entityId) as? LivingEntity
+        // (0.1.4) A crewman riding anything -- a gunner in his VS2 seat at a cannon -- is drawn as his stand-in too. VS2's
+        // ship-mount render path (MixinEntityRenderDispatcher) turns any rider of a ship seat by the ship's rotation, even
+        // inside a GUI, so his head showed turned sideways. The stand-in looks the same (type, profession, rank) and never
+        // rides, so every head faces front.
+        val villager = (minecraft?.level?.getEntity(row.entityId) as? LivingEntity)?.takeIf { it.vehicle == null }
             ?: standIn(row)
             ?: run {
                 drawHeadFromSkin(guiGraphics, x, y, row.villagerType, row.profession)
