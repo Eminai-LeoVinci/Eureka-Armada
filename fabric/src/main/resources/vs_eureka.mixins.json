@@ -29,7 +29,11 @@
     "MixinBrewingStandMenuShipBottleShiftClick",
     "MixinBrewingStandBlockEntityShipBottle",
     "MixinPlayerListBottlesHome",
-    "MixinMobLeavesShipBottles"
+    "MixinMobLeavesShipBottles",
+    "MixinPlayerBreakCause",
+    "MixinPistonMoveCause",
+    "MixinExplosionHostileCause",
+    "MixinFireBurnHostileCause"
   ],
   "client": [
     "client.MixinRaycastUtils",

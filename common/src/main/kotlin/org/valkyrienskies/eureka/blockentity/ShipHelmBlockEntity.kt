@@ -333,7 +333,13 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     } ?: 0
     val damageSinkTenths: Int get() = ((control?.damageSinkApplied ?: 0.0) * 10).roundToInt()
     val damageBlocksLost: Int get() = control?.let {
-        if (!it.blocksCounted) 0 else (it.assembledBlocks - it.currentBlocks).coerceAtLeast(0)
+        when {
+            !it.blocksCounted -> 0
+            // (0.1.4) The blocks counted as damage and not yet put back -- not every block missing, since a
+            // captain's own peacetime mining is not damage. See ShipIntegrity.
+            it.damageModel >= ShipIntegrity.DAMAGE_MODEL -> it.damageLostCount
+            else -> (it.assembledBlocks - it.currentBlocks).coerceAtLeast(0)
+        }
     } ?: 0
 
     // What category this vessel is steering by, for the helm's tab strip. Derived on the physics thread from
@@ -1219,6 +1225,9 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // stands (a ship damaged before the update owns that damage). Assembly stamps blocksCounted,
             // so this is a no-op for everything assembled since. See ShipIntegrity.census.
             if (!curControl.blocksCounted) ShipIntegrity.census(sLevel, curShip, curControl)
+            // (0.1.4) And, once counted, onto the hull-weighted damage model, carrying any old losses over as
+            // they stood. A no-op for everything assembled since, which is stamped on it. See ShipIntegrity.
+            if (curControl.damageModel < ShipIntegrity.DAMAGE_MODEL) ShipIntegrity.carryOver(curShip, curControl)
             // The same one-time bridge for the pirate damage band, which the count above is read against:
             // a raider already afloat when this shipped has a zero in a field that did not exist when she
             // was assembled, and would answer to the player thresholds until she next assembled. A marked
@@ -1652,6 +1661,11 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         // transform instead was how a bottle-released hull recorded its crew station one block off, and every
         // name-keyed thing aboard (roster, dropdowns, gun labels) went quietly dead behind that one flooring.
         val crewStation = assembled.inShipyard(this.blockPos).asLong()
+        // (0.1.4) Her height bands for hull-weighted damage -- the bottom layer and the height she was built to --
+        // taken off the same whole-block paste, so the keel is her real keel however she is shot away later.
+        val worldMinY = blockPositions.minOf { it.y }
+        val damageBandMinY = assembled.inShipyard(BlockPos(this.blockPos.x, worldMinY, this.blockPos.z)).y
+        val damageBandHeight = blockPositions.maxOf { it.y } - worldMinY + 1
 
         // A freshly-assembled ship is created as ShipData and only becomes a
         // LoadedServerShip once vs-core builds its ShipObject (usually the next
@@ -1688,6 +1702,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // integrity -- and this reset is also what heals any drift the per-block deltas ever picked up.
             control.currentBlocks = blockCount
             control.blocksCounted = true
+            // (0.1.4) No damage yet, on the weighted model, measured against the bands she was built to.
+            ShipIntegrity.stampAssembly(control, damageBandMinY, damageBandHeight)
             control.crewStationPos = crewStation
             control.turnTuning = turnTuningAtAssembly
             control.swayTuning = swayTuningAtAssembly
