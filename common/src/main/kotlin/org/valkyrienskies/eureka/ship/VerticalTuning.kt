@@ -137,6 +137,8 @@ object VerticalTunings {
         val climb = set == VerticalTuning.CLIMB
         val old = if (climb) control.climbTuning else control.diveTuning
         val tuning = if (field == VerticalTuning.RESET_ALL) VerticalTuning.DEFAULT else old.with(field, value)
+        // (0.1.4) A value typed on Default or Dynamic is asking for her own handling: she goes to Manual.
+        if (field != VerticalTuning.RESET_ALL) HandlingModes.typed(level, ship, control)
         // Onto every wheel aboard now, for the same reason as the turn, sway and speed tuning (TurnTunings.apply).
         if (climb) {
             control.climbTuning = tuning

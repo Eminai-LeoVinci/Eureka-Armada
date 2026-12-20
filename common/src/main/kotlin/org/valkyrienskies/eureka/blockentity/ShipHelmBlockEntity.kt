@@ -85,6 +85,8 @@ import org.valkyrienskies.eureka.ship.SpeedTuning
 import org.valkyrienskies.eureka.ship.TurnTuning
 import org.valkyrienskies.eureka.ship.VerticalTuning
 import org.valkyrienskies.eureka.ship.ShipIntegrity
+import org.valkyrienskies.eureka.ship.HandlingMode
+import org.valkyrienskies.eureka.ship.HandlingModes
 import org.valkyrienskies.eureka.util.BuoyancyMath
 import org.valkyrienskies.eureka.util.EurekaAssembler
 import org.valkyrienskies.eureka.util.HullFreeboard
@@ -124,6 +126,9 @@ private const val ORPHAN_SCAN_INTERVAL_TICKS = 20
 // and comfortably inside the 16 bits a DataSlot carries, so it survives the sync as itself.
 const val FIT_PERCENT_NONE = -1000
 
+/** (0.1.4) ShipHelmBlockEntity.handlingSlot: the mode can be changed at this wheel. */
+const val HANDLING_USABLE = 4
+
 // --- Environment probes for the helm's per-category info boxes (see sampleEnvironment). ---
 // All of these are readouts only: nothing in the physics steers by them, so they are budgeted for a screen
 // rather than a control loop.
@@ -160,6 +165,10 @@ private const val DIVE_TUNING_KEY = "vs_eureka:dive_tuning"
 // (N19) The wheel's copy of her Flight Off box (ShipHelmBlockEntity.flightLockCopy). Written only when ticked, so an
 // ordinary wheel leaves no trace, and a wheel saved before the box reads unticked.
 private const val FLIGHT_LOCK_KEY = "vs_eureka:flight_lock"
+
+// (0.1.4) The wheel's copy of her handling mode (ShipHelmBlockEntity.handlingModeCopy), a HandlingMode ordinal. Written
+// only once one has been chosen, so a wheel saved before the modes reads unchosen.
+private const val HANDLING_MODE_KEY = "vs_eureka:handling_mode"
 
 // (0.1.4) The wheel's copy of where the Auto-Shipwright fitted balloons and the sails they replaced (FittedSails), in the
 // wheel's own frame. Written only while there are some, so an ordinary wheel leaves no trace.
@@ -492,7 +501,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     val turnHoldHundredths: Int get() = control?.let { turnSlot(it.turnHoldSeconds() * 100.0) } ?: -1
     val turnRampHundredths: Int get() = control?.let { turnSlot(it.turnRampSeconds() * 100.0) } ?: -1
     val turnCutoffHundredths: Int get() = control?.let { turnSlot(it.turnCutoffSeconds() * 100.0) } ?: -1
-    val turnOwnFlags: Int get() = control?.turnTuning?.let { t ->
+    val turnOwnFlags: Int get() = if (!manual) 0 else control?.turnTuning?.let { t ->
         (0 until TurnTuning.FIELDS).fold(0) { flags, field -> if (t.isSet(field)) flags or (1 shl field) else flags }
     } ?: 0
 
@@ -507,7 +516,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     val swayTopHundredths: Int get() = control?.let { swaySlot(it.swayTopMps() * 100.0) } ?: -1
     val swayTurnCutPct: Int get() = control?.let { swaySlot(it.swayTurnCutPct()) } ?: -1
     val swaySpeedCutPct: Int get() = control?.let { swaySlot(it.swaySpeedCutPct()) } ?: -1
-    val swayOwnFlags: Int get() = control?.swayTuning?.let { t ->
+    val swayOwnFlags: Int get() = if (!manual) 0 else control?.swayTuning?.let { t ->
         (0 until SwayTuning.FIELDS).fold(0) { flags, field -> if (t.isSet(field)) flags or (1 shl field) else flags }
     } ?: 0
 
@@ -517,7 +526,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     // her SpeedLaw has them (her own, else her defaults), and a bit for each the ship has set for herself. -1 with no
     // ship.
     fun speedHundredths(field: Int): Int = control?.let { swaySlot(it.speedLawNow().get(field) * 100.0) } ?: -1
-    val speedOwnFlags: Int get() = control?.speedTuning?.let { t ->
+    val speedOwnFlags: Int get() = if (!manual) 0 else control?.speedTuning?.let { t ->
         (0 until SpeedTuning.FIELDS).fold(0) { flags, field -> if (t.isSet(field)) flags or (1 shl field) else flags }
     } ?: 0
 
@@ -525,9 +534,9 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     // hundredths of a m/s or a second, as she runs on it (her own, else her default: EurekaShipControl.climbShown and
     // diveShown), and a bit for each the ship has set for herself. -1 with no ship, or for a value not worked out yet.
     fun climbHundredths(field: Int): Int = control?.let { verticalSlot(it.climbShown(field)) } ?: -1
-    fun climbOwnFlags(): Int = control?.let { verticalOwnFlags(it.climbTuning) } ?: 0
+    fun climbOwnFlags(): Int = if (!manual) 0 else control?.let { verticalOwnFlags(it.climbTuning) } ?: 0
     fun diveHundredths(field: Int): Int = control?.let { verticalSlot(it.diveShown(field)) } ?: -1
-    fun diveOwnFlags(): Int = control?.let { verticalOwnFlags(it.diveTuning) } ?: 0
+    fun diveOwnFlags(): Int = if (!manual) 0 else control?.let { verticalOwnFlags(it.diveTuning) } ?: 0
 
     // A value the physics has not worked out yet (NaN) reads -1, as with no ship: nothing to show yet, so its box
     // stays blank, and a NaN top rate keeps the pop-up shut until the real one arrives (roundToInt throws on a NaN).
@@ -535,6 +544,41 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
 
     private fun verticalOwnFlags(t: VerticalTuning): Int = (0 until VerticalTuning.FIELDS).fold(0) { flags, field ->
         if (t.isSet(field)) flags or (1 shl field) else flags
+    }
+
+    // (0.1.4) Whether she handles by her own values. On Default and Dynamic they are kept but not used, so the pop-ups
+    // show none of them as hers: every box reads what she actually runs on.
+    private val manual: Boolean get() = control?.handlingMode == HandlingMode.MANUAL
+
+    /**
+     * (0.1.4) The helm's Handling control, packed for one DataSlot: bits 0-1 her HandlingMode, bit 2 whether it can be
+     * changed here (not an armada child, not a pirate held to Dynamic), bits 3-4 the size Dynamic reads her as, bits
+     * 5-11 her heft in percent. 0 with no ship.
+     */
+    val handlingSlot: Int get() {
+        // No ship (an unassembled wheel): the mode this wheel carries into her next hull, shown but not usable here.
+        val c = control ?: return HandlingMode.of(handlingModeCopy)?.ordinal
+            ?: if (wheelHasOwnHandling()) HandlingMode.MANUAL.ordinal else HandlingMode.DEFAULT.ordinal
+        var v = c.handlingMode.ordinal and 3
+        val pirateHeld = c.pirateHelms > 0 && EurekaConfig.SERVER.pirateDynamicHandling
+        if (!isArmadaChild && !pirateHeld) v = v or HANDLING_USABLE
+        v = v or ((c.dynamic.sizeClass and 3) shl 3)
+        v = v or ((c.dynamic.heft * 100.0).roundToInt().coerceIn(0, 100) shl 5)
+        return v
+    }
+
+    /** (0.1.4) Whether this wheel carries any handling of her own, for a wheel that has never had a mode chosen. */
+    private fun wheelHasOwnHandling(): Boolean =
+        !turnTuningCopy.isDefault || !swayTuningCopy.isDefault || !speedTuningCopy.isDefault ||
+            !climbTuningCopy.isDefault || !diveTuningCopy.isDefault
+
+    /** (0.1.4) Her handling mode, chosen at this wheel. Not on an armada child (the menu locks it) or a pirate. */
+    fun setHandlingMode(mode: HandlingMode) {
+        val c = control ?: return
+        val sLevel = level as? ServerLevel ?: return
+        if (isArmadaChild || (c.pirateHelms > 0 && EurekaConfig.SERVER.pirateDynamicHandling)) return
+        val ship = CrewStations.shipOf(sLevel, this) ?: return
+        HandlingModes.set(sLevel, ship, c, mode)
     }
 
     /**
@@ -611,6 +655,13 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     }
 
     /**
+     * (0.1.4) This wheel's copy of her handling mode (EurekaShipControl.handlingModeRaw), kept and carried exactly like
+     * [flightLockCopy]. -1 is a wheel nobody has chosen one on.
+     */
+    var handlingModeCopy = -1
+        private set
+
+    /**
      * (0.1.4) This wheel's copy of the balloons the Auto-Shipwright fitted aboard and the sails they replaced
      * (EurekaShipControl.fittedSails), as offsets in this wheel's own frame ([FittedSails.toWheel]), so a disassembly, a
      * bottle or a blueprint carries them and Fit Sails can put the sails back from any wheel aboard.
@@ -655,6 +706,12 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
 
     /** (0.1.4) Whether her balloons were fitted by the Auto-Shipwright, so the helm's balloon box reads Fit Sails. */
     val fittedSailsShown: Boolean get() = control?.hasFittedSails ?: fittedSailsCopy.isNotEmpty()
+
+    fun noteHandlingMode(raw: Int) {
+        if (raw == handlingModeCopy) return
+        handlingModeCopy = raw
+        setChanged()
+    }
 
     /**
      * (S15 box) This wheel's Submarine box. Before assembly it is the wheel's own setting, ticked and unticked from
@@ -1082,6 +1139,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             output.store(DIVE_TUNING_KEY, Codec.DOUBLE.listOf(), diveTuningCopy.toList())
         }
         if (flightLockCopy) output.putBoolean(FLIGHT_LOCK_KEY, true)
+        if (handlingModeCopy >= 0) output.putInt(HANDLING_MODE_KEY, handlingModeCopy)
         if (fittedSailsCopy.isNotEmpty()) output.store(FITTED_SAILS_KEY, Codec.STRING.listOf(), FittedSails.encode(fittedSailsCopy))
         if (submarineMark) output.putBoolean(SUBMARINE_KEY, true)
         // Written only when there is a binding, so an ordinary wheel leaves no trace -- which is also what
@@ -1119,6 +1177,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         diveTuningCopy =
             VerticalTuning.fromList(input.read(DIVE_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
         flightLockCopy = input.getBooleanOr(FLIGHT_LOCK_KEY, false)
+        handlingModeCopy = input.getIntOr(HANDLING_MODE_KEY, -1)
         fittedSailsCopy = FittedSails.decode(input.read(FITTED_SAILS_KEY, Codec.STRING.listOf()).orElse(emptyList()))
         submarineMark = input.getBooleanOr(SUBMARINE_KEY, false)
         loadCrewBindings(decodeCrewBindings(input.read(CREW_BINDINGS_KEY, Codec.STRING.listOf()).orElse(emptyList())))
@@ -1548,6 +1607,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             noteDiveTuning(curControl.diveTuning)
             // (N19) And her Flight Off box, so it leaves with the wheel too (C8).
             noteFlightLock(curControl.flightLock)
+            noteHandlingMode(curControl.handlingModeRaw)
             // (0.1.4) And the balloons the Auto-Shipwright fitted, so Fit Sails can find them from any wheel.
             noteFittedSails(curControl)
             // (S15 box) And her Submarine box, so it leaves with the wheel too: only her own explicit verdict, so a
@@ -1715,6 +1775,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         val diveTuningAtAssembly = diveTuningCopy
         // (N19) And her Flight Off box, read now for the same reason.
         val flightLockAtAssembly = flightLockCopy
+        val handlingModeAtAssembly = handlingModeCopy
 
         // The wheel's crew bindings, read here for exactly the same reason: mustering runs in the deferred
         // branch below, by which point this block entity has been blanked by its own relocation.
@@ -2067,6 +2128,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             control.diveTuning = diveTuningAtAssembly
             // (N19) Her Flight Off box, as her wheel carried it from her last hull (C8).
             control.flightLock = flightLockAtAssembly
+            // (0.1.4) Her handling mode, as her wheel carried it from her last hull.
+            control.handlingModeRaw = handlingModeAtAssembly
             // (S15 box) A submarine or not, as her wheel's Submarine box said and the seal check let it: written on
             // every assembly, so only a hull saved before the box reads null, which is no submarine. Diving also
             // takes the dry interior the fill below finds (diveCapable).
