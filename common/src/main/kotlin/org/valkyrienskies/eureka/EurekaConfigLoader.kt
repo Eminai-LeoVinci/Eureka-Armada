@@ -319,6 +319,10 @@ object EurekaConfigLoader {
             // 0.1.4 (12-14): the Auto-Shipwright's waterline from 30% to 50% of her side, calibrated on the hand-tuned
             // pirate hulls. Only on 1.21.1 so far; the other trees take this number as an empty DefaultsChange(11).
             DefaultsChange(11, server(EurekaConfig.Server::assemblerFloaterDraftShare, old = 0.3)),
+            // 0.1.4 (12-16): a ship whose last helm goes holds for 5 s, not 15, counted down above the hotbar, before she
+            // sinks or falls -- every vessel, a pirate whose wheel breaks while her crew lives included. A server global,
+            // read off "server" alone, so one entry. Only on 1.21.1 so far; the other trees take this number when ported.
+            DefaultsChange(12, server(EurekaConfig.Server::helmlessGraceSeconds, old = 15.0))
         )
     }
 

@@ -419,6 +419,8 @@
   "key.vs_eureka.helm_sway_right": "Sway to starboard (at a helm)",
   "hud.vs_eureka.halting": "Halting",
   "hud.vs_eureka.halted": "Halted",
+  "hud.vs_eureka.helm_lost.sinking": "Helm lost - sinking in %s",
+  "hud.vs_eureka.helm_lost.falling": "Helm lost - falling in %s",
   "key.categories.vs_eureka.cannon": "Eureka Cannon (while manning a gun)",
   "key.vs_eureka.cannon_fire": "Fire",
   "key.vs_eureka.cannon_left": "Swing barrel left",
