@@ -1696,6 +1696,9 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             // (N19) Her Flight Off box, as her wheel carried it from her last hull (C8).
             control.flightLock = flightLockAtAssembly
             if (asBoat) control.startAsBoat()
+            // (0.1.4) She is the assembling player's (owner, 12-18): this is also how a bottle's releaser and a
+            // Shipwright's customer come to own her. A pirate assembles herself with nobody, and stays nobody's.
+            if (player != null) control.ownedBy(player)
             // One station per ship, and a written record of where it landed. This wheel flagged itself
             // before the relocation; the wheels that did NOT win keep old flags forever unless somebody
             // clears them, and stale flags mis-rank every later sweep and template score. Deferred the

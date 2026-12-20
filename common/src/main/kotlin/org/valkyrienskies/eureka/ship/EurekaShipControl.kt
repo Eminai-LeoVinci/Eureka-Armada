@@ -760,6 +760,23 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             speedHalt = value.halt
         }
 
+    // (0.1.4) Whose ship she is (owner, 12-18): the player who last assembled her at a wheel -- a bottle's release and a
+    // Shipwright's hull both come out through that assembly -- or who claimed her as a pirate prize. Only her owner can
+    // mark or take her with a bottle (ShipBottle.notHers); null, a hull saved before owners or a pirate's, is anyone's,
+    // and whoever bottles her becomes her owner when she comes out. The name is the last one seen, for a refusal while
+    // the owner is offline. Saved as text; an older save reads null.
+    @JsonProperty("ownerUuid") var ownerUuid: String? = null
+    @JsonProperty("ownerName") var ownerName: String? = null
+
+    /** (0.1.4) [ownerUuid] as a UUID, or null for none (or one that does not read). */
+    fun ownerOrNull(): java.util.UUID? = ownerUuid?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
+
+    /** (0.1.4) Make [player] her owner. */
+    fun ownedBy(player: Player) {
+        ownerUuid = player.uuid.toString()
+        ownerName = player.gameProfile.name
+    }
+
     // (speed) The six times she runs on, with the speeds they are timed against: her SpeedLaw, worked out whole on the
     // game thread every server tick (onServerTick, resolveSpeedLaw) and read whole by the physics and the helm, so
     // neither sees half of one tick's law and half of the next's. Null until it is first worked out (speedLawNow).
