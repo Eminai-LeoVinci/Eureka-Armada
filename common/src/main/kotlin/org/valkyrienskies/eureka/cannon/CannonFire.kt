@@ -95,29 +95,22 @@ object CannonFire {
         consume: Boolean = true,
         player: ServerPlayer? = null,
         /** Reload to use INSTEAD of the breech's own, in ticks. Fire at Will's rate; null keeps the gun's. */
-        cooldownTicks: Long? = null
+        cooldownTicks: Long? = null,
+        /** (0.1.4) The traverse the arc was solved swung to; the gun is swung there as she fires. Null: as she is. */
+        traverse: Int? = null,
     ): Component? {
         val state = level.getBlockState(rear)
         if (state.block !is CannonBlock) return Component.translatable("info.vs_eureka.cannon_broken")
         val clamped = pitchDegrees.coerceIn(-45.0, 45.0)
-        layVisual(level, rear, state, clamped)
+        // The drawn barrel walks to the 5-degree step nearest the solved pitch -- CrewOperations.layGun's walk -- and
+        // (0.1.4) swings to the solved traverse, both only once the shot is sure to go (fireCore), so a refused shot
+        // leaves the gun as it was.
+        val elevation = (Math.round(clamped / 5.0).toInt() + EurekaProperties.ELEVATION_LEVEL).coerceIn(0, 18)
         return fireCore(
             level, rear, Math.toRadians(clamped), worldArc = true,
-            speedOverride = speed, consume = consume, player = player, cooldownTicks = cooldownTicks
+            speedOverride = speed, consume = consume, player = player, cooldownTicks = cooldownTicks,
+            traverseOverride = traverse, poseElevation = elevation, aimTag = aimTag
         )
-    }
-
-    /** Walk the drawn barrel to the 5-degree step nearest the solved pitch. CrewOperations.layGun's walk. */
-    private fun layVisual(level: ServerLevel, rear: BlockPos, state: BlockState, pitchDegrees: Double) {
-        val index = (Math.round(pitchDegrees / 5.0).toInt() + EurekaProperties.ELEVATION_LEVEL).coerceIn(0, 18)
-        if (state.getValue(ELEVATION) == index) return
-        val facing = state.getValue(HORIZONTAL_FACING)
-        for (part in CannonPart.entries) {
-            val pos = rear.relative(facing, part.ordinal)
-            val there = level.getBlockState(pos)
-            if (there.block !is CannonBlock) continue
-            level.setBlock(pos, there.setValue(ELEVATION, index), Block.UPDATE_CLIENTS)
-        }
     }
 
     private fun fireCore(
@@ -128,11 +121,18 @@ object CannonFire {
         speedOverride: Double?,
         consume: Boolean,
         player: ServerPlayer?,
-        cooldownTicks: Long?
+        cooldownTicks: Long?,
+        traverseOverride: Int? = null,
+        poseElevation: Int? = null,
     ): Component? {
         val state = level.getBlockState(rear)
         if (state.block !is CannonBlock) return Component.translatable("info.vs_eureka.cannon_broken")
         val facing = state.getValue(HORIZONTAL_FACING)
+        // (0.1.4) The bore's level direction: her facing, swung by her traverse (or the one the crew solved). CannonAim.
+        val traverse = traverseOverride ?: CannonAim.traverseOf(state)
+        val axis = CannonAim.axis(facing, traverse)
+        val fx = axis[0]
+        val fz = axis[1]
         val magazine = level.getBlockEntity(rear) as? CannonBlockEntity
             ?: return Component.translatable("info.vs_eureka.cannon_broken")
 
@@ -180,12 +180,12 @@ object CannonFire {
         val height = TRUNNION_HEIGHT + BORE_LENGTH * upBore
 
         val shipyardMuzzle = Vector3d(
-            rear.x + 0.5 + facing.stepX * forward,
+            rear.x + 0.5 + fx * forward,
             rear.y + 0.5 + height,
-            rear.z + 0.5 + facing.stepZ * forward
+            rear.z + 0.5 + fz * forward
         )
         val shipyardAhead = Vector3d(shipyardMuzzle).add(
-            facing.stepX * alongBore, upBore, facing.stepZ * alongBore
+            fx * alongBore, upBore, fz * alongBore
         )
 
         // ...and the same two points in world space. On solid ground the transform is the identity, so this
@@ -203,13 +203,11 @@ object CannonFire {
             // still flies the arc that was solved rather than the heel's corruption of it.
             val flatForward = TRUNNION_FORWARD + BORE_LENGTH
             val flatMuzzle = Vector3d(
-                rear.x + 0.5 + facing.stepX * flatForward,
+                rear.x + 0.5 + fx * flatForward,
                 rear.y + 0.5 + TRUNNION_HEIGHT,
-                rear.z + 0.5 + facing.stepZ * flatForward
+                rear.z + 0.5 + fz * flatForward
             )
-            val flatAhead = Vector3d(flatMuzzle).add(
-                facing.stepX.toDouble(), 0.0, facing.stepZ.toDouble()
-            )
+            val flatAhead = Vector3d(flatMuzzle).add(fx, 0.0, fz)
             val fm = ship?.shipToWorld?.transformPosition(Vector3d(flatMuzzle)) ?: flatMuzzle
             val fa = ship?.shipToWorld?.transformPosition(flatAhead) ?: flatAhead
             val azimuthX = fa.x - fm.x
@@ -244,6 +242,8 @@ object CannonFire {
             add(head.id)
             ArmadaShipControl.get(head)?.childShips?.keys?.let { addAll(it) }
         }
+        // (0.1.4) A crew's lay is shown on the gun as she fires: the swing they chose and the elevation step, in one write.
+        if (traverseOverride != null || poseElevation != null) CannonAim.pose(level, rear, traverseOverride, poseElevation)
         CannonShot.spawn(level, from, direction, load, shown, charge, player, gun, vessel, speedOverride)
 
         level.playSound(null, from.x, from.y, from.z, SoundEvents.FLINTANDSTEEL_USE, SoundSource.BLOCKS, 1.0f, 1.2f)

@@ -100,7 +100,11 @@ object GunReberth {
         var seated = 0
         var stoodDown = 0
         for (berth in berths) {
-            val free = labeled.filter { it.gun.blockPos.asLong() !in claimed }
+            val unclaimed = labeled.filter { it.gun.blockPos.asLong() !in claimed }
+            // (0.1.4) Not a gun a player is manning while another is free -- but rather that gun than none: the gunner
+            // then waits for the player to get up, instead of being stood down.
+            val open = unclaimed.filter { !org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, it.gun.blockPos) }
+            val free = if (open.isNotEmpty()) open else unclaimed
             if (free.isEmpty()) {
                 ledger.clearStation(berth.villager)
                 ledger.setDuty(berth.villager, CrewDuty.NONE)

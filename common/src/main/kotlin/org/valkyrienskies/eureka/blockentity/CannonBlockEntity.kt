@@ -19,6 +19,9 @@ import net.minecraft.world.level.storage.ValueOutput
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaBlockEntities
 import org.valkyrienskies.eureka.EurekaConfig
+import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.resources.Identifier
+import net.minecraft.world.item.Item
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.PowderCharge
 import org.valkyrienskies.eureka.gui.cannon.CannonScreenMenu
@@ -181,6 +184,12 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
     }
 
     /**
+     * (0.1.4) Ticks until this gun may fire again at [now], or 0 when she may -- including a stamp from another world's
+     * clock, which [readyBy] treats as ready. What the gunner's reload readout counts down.
+     */
+    fun reloadLeft(now: Long): Long = if (readyBy(now)) 0L else readyAt - now
+
+    /**
      * The longest wait this gun could honestly have been handed: every charge's reload and both fire-at-will rates, and
      * [cooldownTicks] if given. (0.1.4, F1) It used to be her CURRENT charge's reload, so a gun fired at 3x and then
      * set to 1x read her own fresh stamp as another world's clock and fired again at once -- as did a 1x gun just after
@@ -195,6 +204,11 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
         return longest
     }
 
+    /**
+     * (0.1.4) The round a gunner chose for this gun from the ammo menu (CannonMounts): what she reloads with once her
+     * shot slot runs dry. Null for a gun nobody has chosen one for. Saved by item id.
+     */
+    var chosenRound: Item? = null
 
     override fun createMenu(containerId: Int, inventory: Inventory): AbstractContainerMenu {
         // Stamp the gun's current name just before the menu syncs it; see [gunLabelCode].
@@ -233,6 +247,7 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
         if (pirate) output.putBoolean("Pirate", true)
         // Written either way on a raider's fitting: its absence marks one saved before rationing existed.
         if (pirate) output.putBoolean("PirateRationed", rationed)
+        chosenRound?.let { output.putString("ChosenRound", BuiltInRegistries.ITEM.getKey(it).toString()) }
     }
 
     override fun loadAdditional(input: ValueInput) {
@@ -248,6 +263,10 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
         // prize taken back then and restocked is never cut. A hull placed from a template gets the same, and her
         // adoption clears it for her own conquest (PirateFittings.stampAll).
         rationed = input.getBooleanOr("PirateRationed", pirate)
+        chosenRound = input.getStringOr("ChosenRound", "").takeIf { it.isNotEmpty() }
+            ?.let { Identifier.tryParse(it) }
+            ?.let { BuiltInRegistries.ITEM.getOptional(it).orElse(null) }
+            ?.takeIf { it is CannonballItem }
     }
 
     /**

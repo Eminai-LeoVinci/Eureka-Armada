@@ -1,0 +1,533 @@
+package org.valkyrienskies.eureka.cannon
+
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import net.minecraft.commands.arguments.EntityAnchorArgument
+import net.minecraft.core.BlockPos
+import net.minecraft.network.chat.Component
+import net.minecraft.resources.ResourceKey
+import net.minecraft.server.MinecraftServer
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.sounds.SoundEvents
+import net.minecraft.sounds.SoundSource
+import net.minecraft.world.InteractionHand
+import net.minecraft.world.item.Item
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import net.minecraft.world.level.Level
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING
+import net.minecraft.world.phys.Vec3
+import org.joml.Vector3d
+import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.eureka.EurekaItems
+import org.valkyrienskies.eureka.EurekaProperties
+import org.valkyrienskies.eureka.EurekaProperties.CANNON_PART
+import org.valkyrienskies.eureka.EurekaProperties.ELEVATION
+import org.valkyrienskies.eureka.EurekaProperties.TRAVERSE
+import org.valkyrienskies.eureka.block.CannonBlock
+import org.valkyrienskies.eureka.block.CannonPart
+import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
+import org.valkyrienskies.eureka.crew.GunStations
+import org.valkyrienskies.eureka.crew.GunnerMounts
+import org.valkyrienskies.eureka.crew.HoldTag
+import org.valkyrienskies.eureka.item.Cannonball
+import org.valkyrienskies.eureka.item.CannonCharge
+import org.valkyrienskies.eureka.item.CannonballItem
+import org.valkyrienskies.eureka.path.PathMessages
+import org.valkyrienskies.eureka.pirate.PirateHelm
+import org.valkyrienskies.mod.common.entity.ShipMountingEntity
+import org.valkyrienskies.mod.common.getLoadedShipManagingPos
+import kotlin.math.atan2
+
+/**
+ * (0.1.4) Players manning cannons: who sits at which gun, and everything a gunner can do from there.
+ *
+ * A player mans a gun by right-clicking it with an empty hand ([mount]). They sit where a crew gunner would -- on the
+ * deck behind the breech, in a VS2 passenger seat that rides the ship -- facing down the barrel. From there the client
+ * sends the gun's controls ([fire], [traverse], [elevate], [charge], [ammoMenu], [pickAmmo]); every one is checked here
+ * against the gun this player is actually sitting at, so a client can only ever work its own gun.
+ *
+ * ## Reloading
+ * A manned gun reloads itself. Each shot first tops the magazine up with what that shot needs -- powder for the charge,
+ * and one round once the shot slot is empty, of the chosen kind or the first on hand -- from [GunnerSupply]: the
+ * gunner's own inventory first (counted, not spent, in creative), then the ship's Powder- and Shot-tagged holds,
+ * shulker boxes included in both. The reload clock still gates every shot, so a press during the reload loads her and
+ * leaves her ready.
+ *
+ * ## Occupancy
+ * A gun has one gunner. A player cannot man a gun a crew villager or a mob gunner is stationed at, and neither of those
+ * is seated at a gun a player is manning ([isManned], checked by GunStations and GunnerMounts).
+ *
+ * State lives in memory only: a seat is not saved for a player, so a restart or a logout simply ends the manning.
+ */
+object CannonMounts {
+
+    /** What a gunner's client is told about their gun: their HUD line, and whether they are manning one at all. */
+    class View(
+        /** The seat entity's id: the client knows it is manning a gun while it rides this one. */
+        val seatId: Int,
+        /** The powder charge, 1 to 3. */
+        val charge: Int,
+        val traverse: Int,
+        val elevation: Int,
+        /** Game ticks until the gun may fire again; 0 when she may. */
+        val reloadLeft: Int,
+        /** The round in the gun or chosen for it, as Cannonball and CannonCharge ordinals; -1 for none. */
+        val roundBall: Int,
+        val roundCharge: Int,
+        /** That round, in the gun and on hand together. */
+        val rounds: Int,
+        /** Powder in the gun and on hand together. */
+        val powder: Int
+    )
+
+    /** One kind of round the gunner can switch to, and how many there are. */
+    class AmmoOffer(val ball: Int, val charge: Int, val count: Int)
+
+    /** The ammo menu: every round on hand, the gun's charge and choice, and each charge's reload in tenths of a second. */
+    class AmmoMenu(
+        val charge: Int,
+        val chosenBall: Int,
+        val chosenCharge: Int,
+        val reloadTenths: IntArray,
+        val offers: List<AmmoOffer>
+    )
+
+    /** Sends a gunner their [View], or null to say they are no longer manning a gun. Installed by the Fabric side. */
+    @Volatile
+    var viewSender: (ServerPlayer, View?) -> Unit = { _, _ -> }
+
+    /** Sends a gunner the ammo menu. Installed by the Fabric side. */
+    @Volatile
+    var ammoSender: (ServerPlayer, AmmoMenu) -> Unit = { _, _ -> }
+
+    private class Mount(val dimension: ResourceKey<Level>, val rear: BlockPos, val seat: ShipMountingEntity) {
+        var nextView = 0L
+        /** Game time before which another Restock is ignored: a held key or a fast mouse button cannot hammer the holds. */
+        var nextRestock = 0L
+    }
+
+    private val mounts = ConcurrentHashMap<UUID, Mount>()
+
+    /** The magazine's room: three powder slots and one shot slot, a stack of 64 each. */
+    private const val POWDER_ROOM = 3 * CannonBlockEntity.MAGAZINE_CAPACITY
+
+    /** Ticks between two Restocks of one gunner. */
+    private const val RESTOCK_COOLDOWN = 5L
+
+    /** How often a gunner's HUD is refreshed even when nothing they did changed it, in game ticks. */
+    private const val VIEW_EVERY = 10L
+
+    /** Is a player manning the gun whose breech is at [rear]? */
+    @JvmStatic
+    fun isManned(level: ServerLevel, rear: BlockPos): Boolean =
+        mounts.values.any { it.dimension == level.dimension() && it.rear == rear && !it.seat.isRemoved }
+
+    /**
+     * Sit [player] at the gun whose breech is at [rear], or tell them why not. Server only; the cannon's empty-hand
+     * right-click (CannonBlock.useWithoutItem) calls this after its pirate check.
+     */
+    fun mount(level: ServerLevel, player: ServerPlayer, rear: BlockPos) {
+        if (player.isSpectator) return
+        val state = level.getBlockState(rear)
+        if (state.block !is CannonBlock || level.getBlockEntity(rear) !is CannonBlockEntity) return
+        val ship = level.getLoadedShipManagingPos(rear) as? LoadedServerShip
+            ?: return say(player, "A cannon can only be manned aboard a ship.")
+        mounts[player.uuid]?.let { if (it.rear == rear && player.vehicle === it.seat) return }
+        if (isManned(level, rear)) return say(player, "Someone is already manning that gun.")
+        if (GunStations.manned(rear) || GunnerMounts.gunnerBoundAboard(level, ship, rear)) {
+            return say(player, "A gunner is already stationed at that gun.")
+        }
+        val surface = GunStations.standSurface(level, rear)
+            ?: return say(player, "You can't man that gun: " + (GunStations.footingProblem(level, rear) ?: "there is no room behind it") + ".")
+
+        val facing = state.getValue(HORIZONTAL_FACING)
+        val behind = rear.relative(facing.opposite)
+        // The seat's anchor is the gunner's FEET on the deck behind the breech, in shipyard coordinates -- VS2's own
+        // sit-down convention for players. The seat carries itself (and them) with the ship from there.
+        val relX = behind.x + 0.5
+        val relY = surface
+        val relZ = behind.z + 0.5
+        val world = ship.shipToWorld.transformPosition(Vector3d(relX, relY, relZ))
+        val yaw = worldYaw(ship, rear, facing)
+        if (player.isPassenger) player.stopRiding()
+        val seat = ShipMountingEntity.spawnPassengerSeat(
+            level, world.x, world.y, world.z, yaw, 0.0f, ship.id, relX, relY, relZ, true
+        ) ?: return
+        // Named so every client knows it for a gun's seat and stands the gunner up (CannonSeat).
+        seat.customName = Component.literal(CannonSeat.NAME)
+        if (!player.startRiding(seat, true, true)) {
+            seat.kill(level)
+            return
+        }
+        val mount = Mount(level.dimension(), rear.immutable(), seat)
+        mounts[player.uuid] = mount
+        // Face down the barrel. A player's look is theirs (the client's), so it is asked of the client, not set here.
+        lookAlongBore(player, ship, rear, state)
+        level.playSound(null, rear, SoundEvents.ARMOR_EQUIP_IRON.value(), SoundSource.PLAYERS, 0.5f, 1.2f)
+        sendView(level, player, mount)
+    }
+
+    /** Fire the gun. A manned gun tops her magazine up first, so the gunner never has to load by hand. */
+    fun fire(player: ServerPlayer, struck: Boolean = false) {
+        val (level, mount, gun) = current(player) ?: return
+        // Struck with flint and steel rather than fired with the key: it needs the flint in a hand, and wears it as
+        // striking any gun does -- only for a shot that goes off, as CannonFire.strike does.
+        val hand = if (struck) igniterHand(player) ?: return else null
+        refill(level, player, mount, gun)
+        val refusal = CannonFire.fire(level, mount.rear, player)
+        if (refusal != null) {
+            player.displayClientMessage(refusal, true)
+        } else if (hand != null && !player.hasInfiniteMaterials()) {
+            player.getItemInHand(hand).hurtAndBreak(1, player, hand)
+        }
+        sendView(level, player, mount)
+    }
+
+    /** The hand [player] holds flint and steel in, main hand first, or null. */
+    private fun igniterHand(player: ServerPlayer): InteractionHand? = when {
+        CannonFire.isIgniter(player.mainHandItem.item) -> InteractionHand.MAIN_HAND
+        CannonFire.isIgniter(player.offhandItem.item) -> InteractionHand.OFF_HAND
+        else -> null
+    }
+
+    /** Swing the barrel one step left (-1) or right (+1), up to [EurekaProperties.TRAVERSE_STEP] degrees each way. */
+    fun traverse(player: ServerPlayer, direction: Int) {
+        val (level, mount, _) = current(player) ?: return
+        val state = level.getBlockState(mount.rear)
+        val now = state.getValue(TRAVERSE)
+        val next = (now + direction.coerceIn(-1, 1)).coerceIn(0, 2)
+        if (next == now) return
+        setOnBothHalves(level, mount.rear, state) { it.setValue(TRAVERSE, next) }
+        level.playSound(null, mount.rear, SoundEvents.LANTERN_PLACE, SoundSource.BLOCKS, 0.6f, 1.2f)
+        sendView(level, player, mount)
+    }
+
+    /** Lay the barrel one step up (+1) or down (-1), stopping at the top and bottom rather than wrapping. */
+    fun elevate(player: ServerPlayer, direction: Int) {
+        val (level, mount, _) = current(player) ?: return
+        val state = level.getBlockState(mount.rear)
+        val now = state.getValue(ELEVATION)
+        val next = (now + direction.coerceIn(-1, 1)).coerceIn(0, ELEVATION.possibleValues.size - 1)
+        if (next == now) return
+        setOnBothHalves(level, mount.rear, state) { it.setValue(ELEVATION, next) }
+        level.playSound(null, mount.rear, SoundEvents.LANTERN_PLACE, SoundSource.BLOCKS, 0.5f, 1.4f)
+        sendView(level, player, mount)
+    }
+
+    /**
+     * (0.1.4) SHIFT + scroll while looking at a gun the player is NOT manning (CannonNetworkingFabric.LAY_AT): lay the gun
+     * at [pos] (either half) one step up (+1) or down (-1), stopping at the top and bottom like a manned gun, not
+     * wrapping like the magazine's Angle button. Works on a gun ashore (manning needs a ship, this does not) and on a
+     * crewed gun, whose crew re-lays it at their next solved shot, as after the Angle button.
+     *
+     * The packet names a position, so everything is checked here. Refused silently: a spectator, an unloaded chunk, no
+     * cannon there, out of reach (Player.isWithinBlockInteractionRange, ship-aware on the VS2 port), or a block the player may not
+     * touch (Level.mayInteract: spawn protection). A pirate's gun says so (throttled, a spun wheel sends a packet a notch),
+     * and a gun another player mans says so on the action bar. Each step clicks and shows the new angle on the action bar
+     * (info.vs_eureka.cannon_elevation); at the top or bottom the angle shows with no click.
+     */
+    fun layAt(player: ServerPlayer, pos: BlockPos, direction: Int) {
+        if (player.isSpectator) return
+        val level = player.level()
+        if (!level.hasChunkAt(pos)) return
+        val state = level.getBlockState(pos)
+        if (state.block !is CannonBlock || !state.hasProperty(HORIZONTAL_FACING) || !state.hasProperty(CANNON_PART)) return
+        if (!player.isWithinBlockInteractionRange(pos, 1.0) || !level.mayInteract(player, pos)) return
+        // A raider's guns are hers until her wheel goes, the same rule as her magazine (CannonBlock.useWithoutItem).
+        if (PirateHelm.aboardPirateShip(level, pos)) {
+            PirateHelm.denyGunsThrottled(player)
+            return
+        }
+        val rear = pos.relative(state.getValue(HORIZONTAL_FACING).opposite, state.getValue(CANNON_PART).ordinal)
+        val rearState = level.getBlockState(rear)
+        if (rearState.block !is CannonBlock || !rearState.hasProperty(ELEVATION)) return
+        val own = mounts[player.uuid]?.let { it.rear == rear && it.dimension == level.dimension() } == true
+        if (!own && isManned(level, rear)) {
+            player.displayClientMessage(Component.translatable("info.vs_eureka.cannon_lay_manned"), true)
+            return
+        }
+        val now = rearState.getValue(ELEVATION)
+        val next = (now + direction.coerceIn(-1, 1)).coerceIn(0, ELEVATION.possibleValues.size - 1)
+        if (next != now) {
+            CannonAim.pose(level, rear, null, next)
+            // The magazine menu's mirror, for anyone who has it open (it refreshes itself too).
+            (level.getBlockEntity(rear) as? CannonBlockEntity)?.elevationIndex = next
+            level.playSound(null, rear, SoundEvents.LANTERN_PLACE, SoundSource.BLOCKS, 0.5f, 1.4f)
+        }
+        val degrees = EurekaProperties.elevationDegrees(next).toInt()
+        player.displayClientMessage(
+            Component.translatable("info.vs_eureka.cannon_elevation", if (degrees > 0) "+$degrees" else "$degrees"),
+            true
+        )
+    }
+
+    /** Set the powder charge: 1, 2 or 3 measures. */
+    fun charge(player: ServerPlayer, measures: Int) {
+        val (level, mount, gun) = current(player) ?: return
+        val wanted = PowderCharge.entries.firstOrNull { it.powder == measures } ?: return
+        if (gun.powderCharge != wanted) {
+            gun.powderCharge = wanted
+            gun.setChanged()
+        }
+        sendView(level, player, mount)
+    }
+
+    /** Send the gunner the ammo menu: every kind of round on hand, in the menu's order. */
+    fun ammoMenu(player: ServerPlayer) {
+        val (level, mount, gun) = current(player) ?: return
+        val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
+        val onHand = GunnerSupply.of(level, player, ship).tally(HoldTag.CANNONBALLS) { it.item is CannonballItem }
+        val offers = ArrayList<AmmoOffer>()
+        for (item in ROUND_ORDER()) {
+            val round = item as CannonballItem
+            var count = onHand[item] ?: 0
+            if (gun.shot.item === item) count += gun.shot.count
+            if (count > 0) offers.add(AmmoOffer(round.ball.ordinal, round.charge.ordinal, count))
+        }
+        val chosen = (gun.shot.takeUnless { it.isEmpty }?.item ?: gun.chosenRound) as? CannonballItem
+        ammoSender(
+            player,
+            AmmoMenu(
+                charge = gun.powderCharge.powder,
+                chosenBall = chosen?.ball?.ordinal ?: -1,
+                chosenCharge = chosen?.charge?.ordinal ?: -1,
+                reloadTenths = PowderCharge.entries.map { ((it.reloadTicks * 10L + 10L) / 20L).toInt() }.toIntArray(),
+                offers = offers
+            )
+        )
+    }
+
+    /**
+     * Switch the gun to another kind of round: whatever is in her shot slot goes to the gunner (at their feet if they
+     * have no room), and she is loaded with the new kind from the holds and the gunner's inventory.
+     */
+    fun pickAmmo(player: ServerPlayer, ball: Int, charge: Int) {
+        val (level, mount, gun) = current(player) ?: return
+        val metal = Cannonball.entries.getOrNull(ball) ?: return
+        val kind = CannonCharge.entries.getOrNull(charge) ?: return
+        val item = EurekaItems.cannonball(metal, kind)
+        val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
+        if (!gun.shot.isEmpty && gun.shot.item !== item) {
+            val old = gun.shot.copy()
+            gun.setItem(CannonBlockEntity.SHOT, ItemStack.EMPTY)
+            giveBack(player, old)
+        }
+        gun.chosenRound = item
+        if (gun.shot.isEmpty) {
+            val got = GunnerSupply.of(level, player, ship).take(HoldTag.CANNONBALLS, { it.item === item }, 1)
+            if (got > 0) loadOrReturn(player, gun, ItemStack(item, got))
+        }
+        gun.setChanged()
+        sendView(level, player, mount)
+    }
+
+    /**
+     * (0.1.4) Restock the gun to full -- R at the gun, or the ammo menu's Restock: every powder well, and the shot slot with
+     * the round already in it, or (empty) the chosen round while there is any, else the first kind on hand, not
+     * remembered. From the gunner's own inventory first, then the ship's Powder- and Shot-tagged holds, as the reload
+     * draws. [fromMenu] sends the menu back, so it shows what the gun now holds.
+     */
+    fun restock(player: ServerPlayer, fromMenu: Boolean) {
+        val (level, mount, gun) = current(player) ?: return
+        if (level.gameTime < mount.nextRestock) return
+        mount.nextRestock = level.gameTime + RESTOCK_COOLDOWN
+        val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
+        val supply = GunnerSupply.of(level, player, ship)
+        // Only the room plain stock can fill: a renamed stack in a well or the shot slot takes nothing more, so nothing
+        // is drawn for it (load() would refuse it and hand it to the gunner).
+        fun plain(stack: ItemStack) = stack.componentsPatch.isEmpty
+        val wells = (CannonBlockEntity.POWDER_A..CannonBlockEntity.POWDER_C).sumOf { slot ->
+            val held = gun.getItem(slot)
+            when {
+                held.isEmpty -> CannonBlockEntity.MAGAZINE_CAPACITY
+                held.`is`(Items.GUNPOWDER) && plain(held) -> CannonBlockEntity.MAGAZINE_CAPACITY - held.count
+                else -> 0
+            }
+        }
+        var powder = 0
+        if (wells > 0) {
+            val got = supply.take(HoldTag.GUNPOWDER, { it.`is`(Items.GUNPOWDER) && plain(it) }, wells)
+            if (got > 0) powder = loadCounted(player, gun, ItemStack(Items.GUNPOWDER, got))
+        }
+        var rounds = 0
+        val shotRoom = if (gun.shot.isEmpty || plain(gun.shot)) CannonBlockEntity.MAGAZINE_CAPACITY - gun.shot.count else 0
+        val round = gun.shot.takeUnless { it.isEmpty }?.item ?: run {
+            val onHand = supply.tally(HoldTag.CANNONBALLS) { it.item is CannonballItem }
+            gun.chosenRound?.takeIf { (onHand[it] ?: 0) > 0 } ?: ROUND_ORDER().firstOrNull { (onHand[it] ?: 0) > 0 }
+        }
+        if (round != null && shotRoom > 0) {
+            val got = supply.take(HoldTag.CANNONBALLS, { it.item === round && plain(it) }, shotRoom)
+            if (got > 0) rounds = loadCounted(player, gun, ItemStack(round, got))
+        }
+        gun.setChanged()
+        when {
+            powder > 0 || rounds > 0 -> PathMessages.send(
+                player,
+                "Restocked: " + listOfNotNull(
+                    "$powder powder".takeIf { powder > 0 }, "$rounds shot".takeIf { rounds > 0 }
+                ).joinToString(" and ") + ".",
+                PathMessages.Kind.GOOD
+            )
+            wells <= 0 && shotRoom <= 0 -> say(player, "The gun is already full.")
+            else -> say(player, "Nothing to restock with in your inventory or the ship's holds.")
+        }
+        sendView(level, player, mount)
+        if (fromMenu) ammoMenu(player)
+    }
+
+    /** Players leaving, guns breaking, seats going: end the manning that has ended, and refresh the HUDs. */
+    fun tick(server: MinecraftServer) {
+        if (mounts.isEmpty()) return
+        val entries = mounts.entries.iterator()
+        while (entries.hasNext()) {
+            val (id, mount) = entries.next()
+            val player = server.playerList.getPlayer(id)
+            val level = server.getLevel(mount.dimension)
+            val gunStands = level != null && level.getBlockEntity(mount.rear) is CannonBlockEntity
+            val seated = player != null && player.vehicle === mount.seat && !mount.seat.isRemoved
+            if (player == null || level == null || !seated || !gunStands) {
+                entries.remove()
+                if (player != null && player.vehicle === mount.seat) {
+                    // The gun went out from under them: stand them up where they sit.
+                    player.stopRiding()
+                    say(player, "The gun is gone.")
+                }
+                if (!mount.seat.isRemoved && mount.seat.passengers.isEmpty()) {
+                    (mount.seat.level() as? ServerLevel)?.let { mount.seat.kill(it) }
+                }
+                if (player != null) viewSender(player, null)
+                continue
+            }
+            if (level.gameTime >= mount.nextView) sendView(level, player, mount)
+        }
+    }
+
+    /** Server stopped. */
+    fun reset() = mounts.clear()
+
+    // ---- Internals ------------------------------------------------------------------------------------------
+
+    /** The gun [player] is manning, with its level and block entity, or null when they are not at one. */
+    private fun current(player: ServerPlayer): Triple<ServerLevel, Mount, CannonBlockEntity>? {
+        val mount = mounts[player.uuid] ?: return null
+        if (player.vehicle !== mount.seat || mount.seat.isRemoved) return null
+        val level = player.level()
+        if (level.dimension() != mount.dimension) return null
+        val gun = level.getBlockEntity(mount.rear) as? CannonBlockEntity ?: return null
+        return Triple(level, mount, gun)
+    }
+
+    /**
+     * Top the magazine up with exactly what the next shot needs: the powder her charge is short of, and one round if
+     * her shot slot is empty -- the chosen kind while there is any, else the first kind on hand (not remembered, so a
+     * choice is only ever the gunner's own).
+     */
+    private fun refill(level: ServerLevel, player: ServerPlayer, mount: Mount, gun: CannonBlockEntity) {
+        val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
+        val supply = GunnerSupply.of(level, player, ship)
+        val needed = minOf(gun.powderCharge.powder - gun.powderCount, POWDER_ROOM - gun.powderCount)
+        if (needed > 0) {
+            val got = supply.take(HoldTag.GUNPOWDER, { it.`is`(Items.GUNPOWDER) }, needed)
+            if (got > 0) loadOrReturn(player, gun, ItemStack(Items.GUNPOWDER, got))
+        }
+        if (gun.shot.isEmpty) {
+            val onHand = supply.tally(HoldTag.CANNONBALLS) { it.item is CannonballItem }
+            val chosen = gun.chosenRound?.takeIf { (onHand[it] ?: 0) > 0 }
+            val round = chosen ?: ROUND_ORDER().firstOrNull { (onHand[it] ?: 0) > 0 } ?: return
+            val got = supply.take(HoldTag.CANNONBALLS, { it.item === round }, 1)
+            if (got > 0) loadOrReturn(player, gun, ItemStack(round, got))
+        }
+        gun.setChanged()
+    }
+
+    /** Put [stack] into the magazine and answer how much went in; anything it will not take goes back to the gunner. */
+    private fun loadCounted(player: ServerPlayer, gun: CannonBlockEntity, stack: ItemStack): Int {
+        val moved = gun.load(stack, true)
+        if (!stack.isEmpty) giveBack(player, stack)
+        return moved
+    }
+
+    /** Put [stack] into the magazine; anything it will not take goes back to the gunner. */
+    private fun loadOrReturn(player: ServerPlayer, gun: CannonBlockEntity, stack: ItemStack) {
+        gun.load(stack, true)
+        if (!stack.isEmpty) giveBack(player, stack)
+    }
+
+    /** Into the player's inventory, or at their feet if it is full. */
+    private fun giveBack(player: ServerPlayer, stack: ItemStack) {
+        if (stack.isEmpty) return
+        if (!player.inventory.add(stack) && !stack.isEmpty) player.drop(stack, false)
+    }
+
+    /** Tell the gunner about their gun now, and again in [VIEW_EVERY] ticks. */
+    private fun sendView(level: ServerLevel, player: ServerPlayer, mount: Mount) {
+        mount.nextView = level.gameTime + VIEW_EVERY
+        val gun = level.getBlockEntity(mount.rear) as? CannonBlockEntity ?: return
+        val state = level.getBlockState(mount.rear)
+        val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
+        val supply = GunnerSupply.of(level, player, ship)
+        val round = (gun.shot.takeUnless { it.isEmpty }?.item ?: gun.chosenRound) as? CannonballItem
+        var rounds = 0
+        if (round != null) {
+            rounds = supply.count(HoldTag.CANNONBALLS) { it.item === round }
+            if (gun.shot.item === round) rounds += gun.shot.count
+        }
+        val powder = gun.powderCount + supply.count(HoldTag.GUNPOWDER) { it.`is`(Items.GUNPOWDER) }
+        viewSender(
+            player,
+            View(
+                seatId = mount.seat.id,
+                charge = gun.powderCharge.powder,
+                traverse = if (state.hasProperty(TRAVERSE)) state.getValue(TRAVERSE) else EurekaProperties.TRAVERSE_CENTRE,
+                elevation = if (state.hasProperty(ELEVATION)) state.getValue(ELEVATION) else EurekaProperties.ELEVATION_LEVEL,
+                reloadLeft = gun.reloadLeft(level.gameTime).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                roundBall = round?.ball?.ordinal ?: -1,
+                roundCharge = round?.charge?.ordinal ?: -1,
+                rounds = rounds,
+                powder = powder
+            )
+        )
+    }
+
+    /** Write a change to both halves of the gun, so the two models always agree. Cosmetic: clients only. */
+    private fun setOnBothHalves(level: ServerLevel, rear: BlockPos, state: BlockState, change: (BlockState) -> BlockState) {
+        val facing = state.getValue(HORIZONTAL_FACING)
+        for (part in CannonPart.entries) {
+            val pos = rear.relative(facing, part.ordinal)
+            val there = level.getBlockState(pos)
+            if (there.block !is CannonBlock) continue
+            level.setBlock(pos, change(there), Block.UPDATE_CLIENTS)
+        }
+    }
+
+    /** The world yaw of the gun's facing, so the seat (and the player in it) face down the barrel. */
+    private fun worldYaw(ship: LoadedServerShip, rear: BlockPos, facing: net.minecraft.core.Direction): Float {
+        val here = ship.shipToWorld.transformPosition(Vector3d(rear.x + 0.5, rear.y + 0.5, rear.z + 0.5))
+        val ahead = ship.shipToWorld.transformPosition(
+            Vector3d(rear.x + 0.5 + facing.stepX, rear.y + 0.5, rear.z + 0.5 + facing.stepZ)
+        )
+        // Minecraft's yaw: 0 looks along +Z, and +90 swings to -X.
+        return Math.toDegrees(atan2(-(ahead.x - here.x), ahead.z - here.z)).toFloat()
+    }
+
+    /** Turn the player's view down the barrel, as it is swung and laid now. */
+    private fun lookAlongBore(player: ServerPlayer, ship: LoadedServerShip, rear: BlockPos, state: BlockState) {
+        val bore = CannonSolver.Bore(
+            rear, state.getValue(HORIZONTAL_FACING), CannonAim.traverseOf(state), ship.shipToWorld
+        )
+        val target: Vec3 = bore.muzzle.add(bore.direction.scale(16.0))
+        player.lookAt(EntityAnchorArgument.Anchor.EYES, target)
+    }
+
+    private fun say(player: ServerPlayer, message: String) =
+        PathMessages.send(player, message, PathMessages.Kind.WARN)
+
+    /** Every round in the ammo menu's order: plain copper to netherite, then explosive, incendiary, armor-piercing. */
+    @Suppress("FunctionName")
+    private fun ROUND_ORDER(): List<Item> =
+        CannonCharge.entries.flatMap { charge -> Cannonball.entries.map { ball -> EurekaItems.cannonball(ball, charge) } }
+}

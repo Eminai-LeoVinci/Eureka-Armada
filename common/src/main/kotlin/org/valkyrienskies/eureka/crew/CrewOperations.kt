@@ -233,7 +233,11 @@ object CrewOperations {
         // captain asked for is "how many of these guns have somebody behind them", not "how many are mine".
         // Read AFTER the clearing above, so a re-deal sees the guns it just emptied.
         val held = ledger.stationedBerths().mapNotNullTo(HashSet()) { it.station }
-        val manned = scope.count { it.gun.blockPos.asLong() in held }
+        // (0.1.4) A gun a player is manning has somebody behind it too, and is no gun to deal a villager to.
+        val playerManned = scope.mapNotNullTo(HashSet()) { gun ->
+            gun.gun.blockPos.asLong().takeIf { org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gun.gun.blockPos) }
+        }
+        val manned = scope.count { it.gun.blockPos.asLong() in held || it.gun.blockPos.asLong() in playerManned }
         val total = count.coerceIn(0, EurekaConfig.SERVER.crewSlotsMax)
         val wanted = (total - manned).coerceAtLeast(0)
         if (wanted == 0) {
@@ -253,7 +257,7 @@ object CrewOperations {
 
         // Empty guns in dealing order; free hands in slot order. A berth with a station is on a gun and a
         // berth with only a LABEL is owed one -- both are spoken for, so neither is a free hand.
-        val targets = ArrayDeque(scope.filter { it.gun.blockPos.asLong() !in held })
+        val targets = ArrayDeque(scope.filter { it.gun.blockPos.asLong() !in held && it.gun.blockPos.asLong() !in playerManned })
         val candidates = ArrayDeque(
             ledger.berths(op.crewId).sortedBy { it.slot }
                 .filter { !it.locked && it.station == null && it.stationLabel == null }

@@ -42,10 +42,12 @@ import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.EurekaProperties.CANNON_PART
 import org.valkyrienskies.eureka.EurekaProperties.ELEVATION
+import org.valkyrienskies.eureka.EurekaProperties.TRAVERSE
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.eureka.crew.GunnerMounts
 import org.valkyrienskies.eureka.item.CannonballItem
 import org.valkyrienskies.eureka.cannon.CannonFire
+import org.valkyrienskies.eureka.cannon.CannonMounts
 import org.valkyrienskies.eureka.util.DirectionalShape
 import org.valkyrienskies.eureka.util.RotShapes
 import org.valkyrienskies.mod.common.blockProps
@@ -97,11 +99,12 @@ class CannonBlock : BaseEntityBlock(
                 .setValue(HORIZONTAL_FACING, Direction.NORTH)
                 .setValue(CANNON_PART, CannonPart.REAR)
                 .setValue(ELEVATION, EurekaProperties.ELEVATION_LEVEL)
+                .setValue(TRAVERSE, EurekaProperties.TRAVERSE_CENTRE)
         )
     }
 
     override fun createBlockStateDefinition(builder: StateDefinition.Builder<Block, BlockState>) {
-        builder.add(HORIZONTAL_FACING).add(CANNON_PART).add(ELEVATION)
+        builder.add(HORIZONTAL_FACING).add(CANNON_PART).add(ELEVATION).add(TRAVERSE)
     }
 
     /**
@@ -216,8 +219,13 @@ class CannonBlock : BaseEntityBlock(
     override fun rotate(state: BlockState, rotation: Rotation): BlockState =
         state.setValue(HORIZONTAL_FACING, rotation.rotate(state.getValue(HORIZONTAL_FACING)))
 
-    override fun mirror(state: BlockState, mirror: Mirror): BlockState =
-        state.rotate(mirror.getRotation(state.getValue(HORIZONTAL_FACING)))
+    override fun mirror(state: BlockState, mirror: Mirror): BlockState {
+        val turned = state.rotate(mirror.getRotation(state.getValue(HORIZONTAL_FACING)))
+        // (0.1.4) A mirrored gun is swung the other way: left becomes right. A mirror that leaves the gun facing as it
+        // was (Mirror.NONE) leaves the traverse alone too.
+        if (mirror == Mirror.NONE) return turned
+        return turned.setValue(TRAVERSE, 2 * EurekaProperties.TRAVERSE_CENTRE - turned.getValue(TRAVERSE))
+    }
 
     override fun getShape(
         state: BlockState,
@@ -313,7 +321,9 @@ class CannonBlock : BaseEntityBlock(
     }
 
     /**
-     * Empty-handed: crouching lays the barrel, standing opens the magazine.
+     * Empty-handed: standing mans the gun (0.1.4, CannonMounts), crouching opens the magazine. The crouch used to lay
+     * the barrel one step; a gunner at the gun now lays it with the scroll wheel, and the magazine's Angle button
+     * still does it from the deck.
      *
      * Either half of the gun answers. The front block has no block entity of its own, so it walks back to the
      * rear rather than doing nothing: a player clicking the barrel means the same gun as one clicking the
@@ -345,8 +355,10 @@ class CannonBlock : BaseEntityBlock(
         val facing = state.getValue(HORIZONTAL_FACING)
         val rear = pos.relative(facing.opposite, state.getValue(CANNON_PART).ordinal)
 
-        if (player.isSecondaryUseActive) {
-            elevate(level, rear, facing, state.getValue(ELEVATION), player)
+        if (!player.isSecondaryUseActive) {
+            val gunner = player as? ServerPlayer ?: return InteractionResult.PASS
+            val sLevel = level as? ServerLevel ?: return InteractionResult.PASS
+            CannonMounts.mount(sLevel, gunner, rear)
             return InteractionResult.CONSUME
         }
 

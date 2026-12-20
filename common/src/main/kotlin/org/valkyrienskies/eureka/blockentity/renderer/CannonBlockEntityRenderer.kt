@@ -3,6 +3,7 @@ package org.valkyrienskies.eureka.blockentity.renderer
 import com.mojang.blaze3d.vertex.PoseStack
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.SubmitNodeCollector
+import net.minecraft.client.renderer.LevelRenderer
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState
@@ -47,6 +48,14 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         /** Set in extract when the gun is behind the viewer; submit then emits nothing. */
         @JvmField
         var behindCamera: Boolean = false
+
+        /** (0.1.4) The gun's [EurekaProperties.TRAVERSE] index, read in extract. */
+        @JvmField
+        var traverse: Int = EurekaProperties.TRAVERSE_CENTRE
+
+        /** (0.1.4) Light at the block ahead of the breech, for the front half of a swung gun's carriage. */
+        @JvmField
+        var frontLight: Int = 0
     }
 
     override fun createRenderState(): CannonRenderState = CannonRenderState()
@@ -55,6 +64,15 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
     // barrel vanishes whenever the breech's own chunk section leaves the frustum while the muzzle's
     // section is still in view.
     override fun shouldRenderOffScreen(): Boolean = true
+
+    // (0.1.4) A gun swung off centre has no baked carriage, so past the renderer's 64 blocks it would vanish whole. Drawn
+    // at any distance its chunk is loaded at, as the baked carriage of a straight gun is.
+    override fun shouldRender(blockEntity: CannonBlockEntity, cameraPos: Vec3): Boolean {
+        val state = blockEntity.blockState
+        val swung = state.hasProperty(EurekaProperties.TRAVERSE) &&
+            state.getValue(EurekaProperties.TRAVERSE) != EurekaProperties.TRAVERSE_CENTRE
+        return swung || super.shouldRender(blockEntity, cameraPos)
+    }
 
     // Reused across submits (render thread only), same idiom as the helm's wheel.
     private val scratchRotation = Quaternionf()
@@ -110,6 +128,16 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         super.extractRenderState(blockEntity, state, partialTick, cameraPos, crumblingOverlay)
 
         val blockState = blockEntity.blockState
+        // (0.1.4) The gun's traverse, positive to the gunner's right. Snapped, never slewed: Q and E move it in one go.
+        val swing = if (blockState.hasProperty(EurekaProperties.TRAVERSE))
+            blockState.getValue(EurekaProperties.TRAVERSE) else EurekaProperties.TRAVERSE_CENTRE
+        state.traverse = swing
+        // A swung gun's carriage is drawn in submit, its front half lit by its own block, as its baked half was.
+        state.frontLight = state.lightCoords
+        if (swing != EurekaProperties.TRAVERSE_CENTRE && blockState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            val facing = blockState.getValue(BlockStateProperties.HORIZONTAL_FACING)
+            blockEntity.level?.let { state.frontLight = LevelRenderer.getLightColor(it, blockEntity.blockPos.relative(facing)) }
+        }
         val target = if (blockState.hasProperty(EurekaProperties.ELEVATION)) {
             EurekaProperties.elevationDegrees(blockState.getValue(EurekaProperties.ELEVATION)).toFloat()
         } else {
@@ -148,8 +176,18 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         // gun behind the player is still squarely in front of the shadow map. Measured on 1.20.1 at 12.4%
         // of the render thread under BLS, on top of the 12.7% the main pass costs.
         // See [IrisShadowPass] for what this gives up, which is only the muzzle.
-        if (!EurekaConfig.CLIENT.cannonBarrelCastsShadows && IrisShadowPass.active()) return
+        val swing = state.traverse
+        val shadowOnly = !EurekaConfig.CLIENT.cannonBarrelCastsShadows && IrisShadowPass.active()
+        // (0.1.4) A gun standing straight has its carriage baked into the chunk, so the shadow pass has nothing to draw here.
+        if (shadowOnly && swing == EurekaProperties.TRAVERSE_CENTRE) return
         val facing = state.blockState.getValue(BlockStateProperties.HORIZONTAL_FACING)
+        val traverse = EurekaProperties.traverseDegrees(swing)
+        // Swung off centre the blockstate draws no carriage (cannon.json): it is drawn here, shadow pass included, as the
+        // baked one would be.
+        if (swing != EurekaProperties.TRAVERSE_CENTRE) {
+            drawCarriage(facing, traverse, poseStack, collector, state.lightCoords, state.frontLight)
+        }
+        if (shadowOnly) return
         val barrelState = EurekaBlocks.CANNON_BARREL.get().defaultBlockState()
 
         poseStack.pushPose()
@@ -159,7 +197,7 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         poseStack.translate(0.5, 0.0, 0.5)
         poseStack.mulPose(
             scratchRotation.setAngleAxis(
-                (-(facing.toYRot() + 180.0) * Math.PI / 180.0).toFloat(),
+                (-(facing.toYRot() + 180.0 + traverse) * Math.PI / 180.0).toFloat(),
                 0.0f, 1.0f, 0.0f
             )
         )
@@ -180,6 +218,32 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         poseStack.popPose()
     }
 
+    /**
+     * (0.1.4) The carriage of a gun swung off centre, both halves: turned with the barrel on the rear block's vertical axis
+     * -- the block the cart stands on, the barrel's own yaw pivot -- or left square to the deck when
+     * cannonTraverseWholeGun is off. The front half stands a block ahead along the gun, the model's -z, lit by its own
+     * block, as its baked half was.
+     */
+    private fun drawCarriage(
+        facing: net.minecraft.core.Direction,
+        traverse: Double,
+        poseStack: PoseStack,
+        collector: SubmitNodeCollector,
+        packedLight: Int,
+        frontLight: Int
+    ) {
+        val turn = if (EurekaConfig.CLIENT.cannonTraverseWholeGun) traverse else 0.0
+        poseStack.pushPose()
+        poseStack.translate(0.5, 0.0, 0.5)
+        poseStack.mulPose(
+            scratchRotation.setAngleAxis((-(facing.toYRot() + 180.0 + turn) * Math.PI / 180.0).toFloat(), 0.0f, 1.0f, 0.0f)
+        )
+        poseStack.translate(-0.5, 0.0, -0.5)
+        VirtualBlockRenderCache.submit(collector, poseStack, EurekaBlocks.CANNON_CARRIAGE_REAR.get().defaultBlockState(), packedLight)
+        poseStack.translate(0.0, 0.0, -1.0)
+        VirtualBlockRenderCache.submit(collector, poseStack, EurekaBlocks.CANNON_CARRIAGE_FRONT.get().defaultBlockState(), frontLight)
+        poseStack.popPose()
+    }
 
     private companion object {
         /**

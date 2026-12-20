@@ -5,6 +5,12 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionResult
 import org.valkyrienskies.eureka.block.CannonBlock
+import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
+import org.valkyrienskies.eureka.EurekaProperties
+import org.valkyrienskies.eureka.pirate.PirateFittings
+import org.valkyrienskies.eureka.pirate.PirateHelm
+import net.minecraft.world.InteractionHand
+import net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING
 import org.valkyrienskies.eureka.cannon.CannonFire
 
 /**
@@ -24,6 +30,28 @@ import org.valkyrienskies.eureka.cannon.CannonFire
 object CannonRegistrationsFabric {
 
     fun register() {
+        // (0.1.4) Crouch with an empty main hand opens the magazine -- an empty hand standing mans the gun. Vanilla skips a
+        // block's own crouch handling whenever EITHER hand holds something, so a torch in the off-hand would lock every
+        // magazine; this catches it first. SUCCESS on both sides, so the off-hand item is not used as well.
+        UseBlockCallback.EVENT.register { player, level, hand, hit ->
+            if (hand != InteractionHand.MAIN_HAND || !player.isSecondaryUseActive) return@register InteractionResult.PASS
+            if (!player.mainHandItem.isEmpty || player.isSpectator) return@register InteractionResult.PASS
+            // Flint in the off-hand still fires the gun when crouching, on the off-hand pass below.
+            if (CannonFire.isIgniter(player.offhandItem.item)) return@register InteractionResult.PASS
+            val state = level.getBlockState(hit.blockPos)
+            if (state.block !is CannonBlock) return@register InteractionResult.PASS
+            if (level.isClientSide) return@register InteractionResult.SUCCESS
+            if (PirateHelm.aboardPirateShip(level, hit.blockPos)) {
+                PirateHelm.denyGuns(player)
+                return@register InteractionResult.SUCCESS
+            }
+            val facing = state.getValue(HORIZONTAL_FACING)
+            val rear = hit.blockPos.relative(facing.opposite, state.getValue(EurekaProperties.CANNON_PART).ordinal)
+            val magazine = level.getBlockEntity(rear) as? CannonBlockEntity ?: return@register InteractionResult.SUCCESS
+            PirateFittings.ration(magazine, level.random)
+            player.openMenu(magazine)
+            InteractionResult.SUCCESS
+        }
         UseBlockCallback.EVENT.register { player, level, hand, hit ->
             if (level.isClientSide) return@register InteractionResult.PASS
             if (!player.isSecondaryUseActive) return@register InteractionResult.PASS

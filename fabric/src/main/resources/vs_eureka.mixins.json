@@ -45,10 +45,15 @@
     "MixinPistonMoveCause",
     "MixinExplosionHostileCause",
     "MixinFireBurnHostileCause",
+    "MixinCannonSeatStanding",
     "MixinWaveBuoyancySubmarine"
   ],
   "client": [
     "client.MixinRaycastUtils",
+    "client.KeyMappingMapsAccessor",
+    "client.MixinKeyMappingCannonYield",
+    "client.MixinMouseHandlerCannon",
+    "client.MixinKeyboardHandlerCannon",
     "client.MixinCameraSubAir",
     "client.MixinFogRendererSubAir",
     "client.MixinWaterFogEnvironmentSubAir",
@@ -62,6 +67,7 @@
     "client.MixinEntityRenderStateCrewPlate",
     "client.MixinEntityRendererCrewNameTag",
     "client.MixinHumanoidGunnerPose",
+    "client.MixinAvatarCannonGunnerPose",
     "client.MixinItemBlockRenderTypes",
     "client.MixinIllagerGunnerPose",
     "client.MixinVillagerGunnerPose",

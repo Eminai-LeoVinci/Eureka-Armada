@@ -121,6 +121,7 @@ object GunnerMounts {
         val ship = level.getLoadedShipManagingPos(gunRear) as? LoadedServerShip
             ?: return "the gun must be aboard an assembled ship"
         if (gunnerAt(level, gunRear) != null) return "someone already serves that gun"
+        if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gunRear)) return "a player is manning that gun"
         val stand = standFor(level, gunRear) ?: return footingProblem(level, gunRear) ?: "there is no room to stand behind it"
 
         val world = ship.shipToWorld.transformPosition(Vector3d(stand.stand))
@@ -194,7 +195,7 @@ object GunnerMounts {
             val world = ship.shipToWorld.transformPosition(Vector3d(post.stand))
             // The facing is re-derived every tick alongside the position, and for the same reason: both are
             // shipyard facts that only mean something once the hull's current transform is applied to them.
-            val yaw = worldYawOf(ship, post)
+            val yaw = worldYawOf(level, ship, post)
             // snapTo, not teleportTo: this is the same per-tick re-placement VS2's seat performs, and it
             // must not be read as a teleport by anything watching (no dismount, no fall reset, no event).
             mob.snapTo(world.x, world.y, world.z, yaw, 0.0f)
@@ -240,6 +241,10 @@ object GunnerMounts {
             release(level, mob, "its gun tag was unreadable")
             return
         }
+
+        // (0.1.4) A player is manning the recorded gun: the gunner keeps their papers and waits for the seat, rather
+        // than being re-dealt to another gun or stood down.
+        if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, assigned)) return
 
         // The fast path: the recorded gun, where the papers say, on an assembled ship, unmanned.
         if (level.hasChunkAt(assigned) && level.getBlockEntity(assigned) is CannonBlockEntity &&
@@ -322,7 +327,7 @@ object GunnerMounts {
         val ship = level.getLoadedShipManagingPos(gunPos)
         val world = ship?.shipToWorld?.transformPosition(Vector3d(post.stand)) ?: post.stand
         // Off a ship the shipyard IS the world, so the post's own yaw is already the right one.
-        val yaw = if (ship != null) worldYawOf(ship, post) else post.yaw
+        val yaw = if (ship != null) worldYawOf(level, ship, post) else post.yaw + swingOf(level, post)
         mob.snapTo(world.x, world.y, world.z, yaw, 0.0f)
         mob.yHeadRot = yaw
         mob.yBodyRot = yaw
@@ -343,14 +348,21 @@ object GunnerMounts {
      * reason: the ship's rotation AND its scale are then handled by the one transform that placed the post,
      * with no second code path to get subtly out of step with it.
      */
-    private fun worldYawOf(ship: LoadedServerShip, post: Post): Float {
-        val rad = Math.toRadians(post.yaw.toDouble())
+    private fun worldYawOf(level: ServerLevel, ship: LoadedServerShip, post: Post): Float {
+        // (0.1.4) Down the barrel as it is swung: her facing, plus her traverse (clockwise from above, as yaw counts).
+        val rad = Math.toRadians((post.yaw + swingOf(level, post)).toDouble())
         // Minecraft's yaw convention: 0 looks along +Z, and +90 swings to -X.
         val ahead = Vector3d(post.stand).add(-kotlin.math.sin(rad), 0.0, kotlin.math.cos(rad))
         val here = ship.shipToWorld.transformPosition(Vector3d(post.stand))
         val there = ship.shipToWorld.transformPosition(ahead)
         return Math.toDegrees(kotlin.math.atan2(-(there.x - here.x), there.z - here.z)).toFloat()
     }
+
+    /** (0.1.4) How far the gun at [post] is swung, in degrees. */
+    private fun swingOf(level: ServerLevel, post: Post): Float =
+        org.valkyrienskies.eureka.EurekaProperties.traverseDegrees(
+            org.valkyrienskies.eureka.cannon.CannonAim.traverseOf(level.getBlockState(post.gunPos))
+        ).toFloat()
 
     /** The post behind [gunPos]'s breech, in shipyard space, or null when nobody could stand there. */
     private fun standFor(level: ServerLevel, gunPos: BlockPos): Post? {
@@ -405,6 +417,8 @@ object GunnerMounts {
         for (gun in ShipGuns.aboard(level, ship)) {
             if (gunnerAt(level, gun.blockPos) != null) continue
             if (GunStations.manned(gun.blockPos)) continue
+            // (0.1.4) Nor one a player is manning.
+            if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gun.blockPos)) continue
             val hull = level.getLoadedShipManagingPos(gun.blockPos) ?: continue
             val world = hull.shipToWorld.transformPosition(
                 Vector3d(gun.blockPos.x + 0.5, gun.blockPos.y + 0.5, gun.blockPos.z + 0.5)

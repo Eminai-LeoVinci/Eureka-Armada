@@ -130,6 +130,8 @@ object PathKeybinds {
      */
     private fun suppressVanillaCollisions(client: Minecraft) {
         if (client.player == null) return
+        // (0.1.4) A player manning a cannon has the gun's controls instead; CannonClient silences the rest.
+        if (CannonClient.manning(client)) return
 
         // A controller mod's D-pad actions are NATIVE -- chat on up, a radial on right -- not keybinds,
         // so no click drain can reach them, and each opens a SCREEN over the very combo being pressed:
@@ -278,6 +280,12 @@ object PathKeybinds {
             ClientPathState.forgetPicks()
         }
         if (client.player == null || client.screen != null) {
+            reset()
+            return
+        }
+        // (0.1.4) Manning a cannon, the route, follow, crew and broadside keys stand down: F, Q, E and the rest are
+        // the gun's (CannonClient).
+        if (CannonClient.manning(client)) {
             reset()
             return
         }
