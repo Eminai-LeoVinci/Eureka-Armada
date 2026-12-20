@@ -12,6 +12,7 @@ import org.valkyrienskies.eureka.item.CannonCharge
 import org.valkyrienskies.eureka.item.Load
 import org.valkyrienskies.eureka.item.CannonballItem
 import org.valkyrienskies.eureka.item.ShipBottleItem
+import org.valkyrienskies.eureka.item.SplashShipBottleItem
 import org.valkyrienskies.eureka.registry.DeferredRegister
 import org.valkyrienskies.eureka.registry.RegistrySupplier
 import org.valkyrienskies.mod.common.itemProps
@@ -35,6 +36,16 @@ object EurekaItems {
 
     /** The same bottle with a ship in it. Right-click a block to let it out. */
     val BOTTLED_SHIP: RegistrySupplier<Item> = ITEMS.register("bottled_ship") { BottledShipItem(itemProps()) }
+
+    /**
+     * (0.1.4) A Ship Bottle brewed with Gunpowder. Nothing to mark: thrown, it takes the first ship it hits.
+     *
+     * Stacks like the Ship Bottle it was brewed from, on the same setting, so the two never disagree about a slot.
+     * Declared after the Bottled Ship so the creative tab shows it straight after the Ship Bottle.
+     */
+    val SPLASH_SHIP_BOTTLE: RegistrySupplier<Item> = ITEMS.register("splash_ship_bottle") {
+        SplashShipBottleItem(itemProps().stacksTo(EurekaConfig.SERVER.shipBottleStackSize.coerceIn(1, 64)))
+    }
 
     /**
      * A ship written down. Sneak and right-click a wheel with a blank one to draft it; right-click a drafted

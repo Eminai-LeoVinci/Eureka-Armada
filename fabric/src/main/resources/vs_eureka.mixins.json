@@ -30,6 +30,8 @@
     "MixinYieldJobSite",
     "MixinRecipeManager",
     "MixinPotionBrewingShipBottle",
+    "MixinBrewingStandShipBottleSlot",
+    "MixinBrewingStandBlockEntityShipBottle",
     "MixinPotionContentsMarine",
     "MixinPlayerCrouchOnShips",
     "MixinPlayerListBottlesHome",

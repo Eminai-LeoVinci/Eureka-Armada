@@ -35,11 +35,17 @@ import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.joml.primitives.AABBdc
+import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.core.api.ships.Ship
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaEntities
 import org.valkyrienskies.eureka.EurekaItems
+import org.valkyrienskies.eureka.armada.ArmadaGroup
 import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
+import org.valkyrienskies.mod.common.getShipMountedTo
+import org.valkyrienskies.mod.common.shipObjectWorld
+import org.valkyrienskies.mod.common.world.clipIncludeShips
 
 /**
  * A Ship Bottle in flight -- thrown to take a ship, or thrown to let one out.
@@ -65,6 +71,11 @@ import org.valkyrienskies.mod.common.getLoadedShipManagingPos
  * off and is carried along by the hull, exactly as a player standing on the deck is -- which is what makes the
  * capture certain rather than a chase. It stations [RISE_ABOVE] blocks over the wheel, takes the ship, holds
  * for [HOVER_TICKS] so the moment reads, and then comes home.
+ *
+ * (0.1.4) A **Splash Ship Bottle** has no wheel to go and fetch: it takes the first ship it comes down on, right
+ * where it struck, holds for [HOVER_TICKS] and comes home as a Bottled Ship (the same one any bottle makes, owner
+ * 12-18) -- or, having hit anything else,
+ * comes straight home empty. See [launchSplash] and [splash].
  *
  * ## Coming home
  * It never drops what it is holding. Whatever the outcome -- a ship caught, a ship refused, a wheel that went
@@ -113,6 +124,13 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
 
     /** What the bottle is holding. Starts as the thrown stack and becomes the bottled ship on a capture. */
     private var carried: ItemStack = ItemStack.EMPTY
+
+    /**
+     * (0.1.4) The ship a splash bottle flies straight through: the ship its thrower was seated in when they threw it
+     * (her helm or a gun), so a captain can throw at another ship from the wheel without taking his own. Null for every
+     * other bottle. Saved, so a throw whose chunk saves mid-flight still passes her.
+     */
+    private var passThrough: Long? = null
 
     private var hover = 0
     private var chase = APPROACH_SPEED
@@ -205,6 +223,26 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
         setPos(from.x, from.eyeY - 0.15, from.z)
         deltaMovement = from.lookAngle.scale(THROW_POWER)
     }
+
+    /**
+     * (0.1.4) Throw a Splash Ship Bottle: [launch] with no wheel, plus two things a thrown splash potion does. It leaves
+     * with its thrower's own motion, as vanilla's Projectile.shootFromRotation adds it -- without that, a captain on an
+     * elytra overtakes the bottle the moment it leaves the hand -- and it ignores the ship its thrower was seated in
+     * ([passThrough]). The Ship Bottle and the Bottled Ship still leave the hand as they always have.
+     */
+    fun launchSplash(from: ServerPlayer, stack: ItemStack) {
+        launch(from, stack, null)
+        val moving = from.knownMovement
+        deltaMovement = deltaMovement.add(moving.x, if (from.onGround()) 0.0 else moving.y, moving.z)
+        passThrough = shipAboard(from)
+    }
+
+    /**
+     * (0.1.4) Whether this is a Splash Ship Bottle on its way out: empty, with no wheel to fetch, so it takes the first
+     * ship it hits. Read off what the bottle carries, which is saved with its item id, so it needs no flag of its own;
+     * once it holds a ship it is simply a bottle coming home.
+     */
+    private fun splashing(): Boolean = helm == null && carried.`is`(EurekaItems.SPLASH_SHIP_BOTTLE.get())
 
     override fun tick() {
         super.tick()
@@ -300,7 +338,10 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
         // lands on the top face of the topmost fluid block, which is the waterline exactly. (Clipped only once
         // [to] is simulated: a clip reads blocks, and reading a chunk that is not loaded loads it on the spot.)
         val context = ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this)
-        val hit = level.clip(ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this))
+        // VS2 makes every clip see ships too, so a hit can be a block of a ship: its blockPos then sits in her
+        // shipyard and its location in the world. (0.1.4) A splash bottle's clip leaves out its thrower's own ship.
+        val skip = passThrough?.takeIf { splashing() }
+        val hit = if (skip != null) level.clipIncludeShips(context, true, skip) else level.clip(context)
         // A diagonal step can stop in a corner chunk on the way to [to]; that one has to be ready too.
         if (hit.type == HitResult.Type.BLOCK && !canEnter(level, hit.location)) return
         deltaMovement = motion
@@ -318,6 +359,10 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
     }
 
     private fun land(level: ServerLevel, hit: BlockHitResult, captain: ServerPlayer) {
+        if (splashing()) {
+            splash(level, hit, captain)
+            return
+        }
         val marked = helm
         if (marked != null) {
             // An empty bottle floats where it fell -- on the waterline, on the ground, on lava -- and sets off.
@@ -339,6 +384,34 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
         // A refusal has already said why in chat. The ship is still in the bottle and the bottle goes back --
         // a hull that will not fit must never cost the player the ship.
         if (let) discard() else beginReturn()
+    }
+
+    /**
+     * (0.1.4) A Splash Ship Bottle has come down. On a ship it takes her, through the same wheel and the same refusals
+     * as a marked bottle ([ShipBottle.captureWheel], then [ShipBottle.take]), and becomes a Bottled Ship. On
+     * anything else, or refused, it heads straight back empty, by the road home every bottle takes.
+     *
+     * Only blocks stop it, as they stop every bottle: mobs, players and other bottles are flown through. A ship of its
+     * thrower's own vessel -- a hull welded to the one they threw from -- is not taken either; the clip can only leave
+     * out one ship, and the rest of the vessel is caught here.
+     */
+    private fun splash(level: ServerLevel, hit: BlockHitResult, captain: ServerPlayer) {
+        level.sendParticles(ParticleTypes.SPLASH, x, y, z, 12, 0.25, 0.1, 0.25, 0.0)
+        val struck = level.getLoadedShipManagingPos(hit.blockPos) as? LoadedServerShip ?: run {
+            beginReturn()
+            return
+        }
+        val own = passThrough?.let { level.shipObjectWorld.loadedShips.getById(it) }
+        if (own != null && ArmadaGroup.sameVessel(level, struck, own)) {
+            PathMessages.send(captain, "That is your own ship -- the bottle is coming back.", PathMessages.Kind.WARN)
+            beginReturn()
+            return
+        }
+        val wheel = ShipBottle.captureWheel(level, captain, hit.blockPos, "take") ?: run {
+            beginReturn()
+            return
+        }
+        takeTheShip(level, wheel, captain)
     }
 
     // ---- Act two: the chase -------------------------------------------------------------------------------
@@ -388,6 +461,7 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
         if (canEnter(level, position().add(step))) setPos(x + step.x, y + step.y, z + step.z)
     }
 
+    /** (0.1.4) Every capture makes the one Bottled Ship (owner, 12-18). */
     private fun takeTheShip(level: ServerLevel, marked: BlockPos, captain: ServerPlayer) {
         helm = null
         deltaMovement = Vec3.ZERO
@@ -721,6 +795,13 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
     private fun owner(level: ServerLevel): ServerPlayer? =
         thrower?.let { level.server.playerList.getPlayer(it) }
 
+    /**
+     * (0.1.4) The id of the ship [player] is seated in at the throw (her helm or a gun), or null. Only a seat lets the
+     * bottle fly through her, so a captain can throw at another ship from the wheel, while a splash thrown at the ship
+     * under your feet takes her (or refuses her) like any other.
+     */
+    private fun shipAboard(player: ServerPlayer): Long? = (getShipMountedTo(player) as? Ship)?.id
+
     private fun withinInfluence(box: AABBdc, at: Vec3): Boolean =
         at.x >= box.minX() - INFLUENCE_MARGIN && at.x <= box.maxX() + INFLUENCE_MARGIN &&
             at.y >= box.minY() - INFLUENCE_MARGIN && at.y <= box.maxY() + INFLUENCE_MARGIN &&
@@ -737,6 +818,7 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
         waiting = input.getIntOr(WAITING_KEY, 0) != 0
         phase = Phase.entries.getOrElse(input.getIntOr(PHASE_KEY, 0)) { Phase.ARC }
         thrower = runCatching { UUID.fromString(input.getStringOr(THROWER_KEY, "")) }.getOrNull()
+        passThrough = input.getLongOpt(PASS_THROUGH_KEY).orElse(null)
     }
 
     override fun addAdditionalSaveData(output: CompoundTag) {
@@ -748,6 +830,7 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
         output.putInt(WAITING_KEY, if (waiting) 1 else 0)
         output.putInt(PHASE_KEY, phase.ordinal)
         thrower?.let { output.putString(THROWER_KEY, it.toString()) }
+        passThrough?.let { output.putLong(PASS_THROUGH_KEY, it) }
     }
 
     companion object {
@@ -762,6 +845,7 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
         private const val RETURNING_KEY = "vs_eureka:returning"
         private const val WAITING_KEY = "vs_eureka:waiting"
         private const val THROWER_KEY = "vs_eureka:thrower"
+        private const val PASS_THROUGH_KEY = "vs_eureka:pass_through"
 
         /** Half an ender pearl's, which lands it around twenty blocks out on a level throw. */
         const val THROW_POWER = 0.75

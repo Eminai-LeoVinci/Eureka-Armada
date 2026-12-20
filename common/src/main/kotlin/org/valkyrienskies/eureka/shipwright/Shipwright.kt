@@ -431,19 +431,27 @@ object Shipwright {
     }
 
     /**
-     * An unassigned Ship Bottle in [player]'s inventory, or null.
+     * An unassigned Ship Bottle in [player]'s inventory, else a Splash Ship Bottle, or null.
      *
      * "Unassigned" means it has not been marked for a ship. A marked bottle is already pointed at somebody's
      * hull and is about to be thrown at it; quietly filling it with a different ship would destroy that
      * intention with no way to notice. See [ShipBottle.markedHelm].
+     *
+     * (0.1.4) A Splash Ship Bottle holds a ship just as well, and nothing marks one. A plain bottle is still taken
+     * first, so the gunpowder in a splash one is only spent when the captain has nothing else.
      */
     fun freeBottle(player: ServerPlayer): ItemStack? {
+        var splash: ItemStack? = null
         for (slot in 0 until player.inventory.containerSize) {
             val stack = player.inventory.getItem(slot)
-            if (stack.isEmpty || !stack.`is`(EurekaItems.SHIP_BOTTLE.get())) continue
-            if (ShipBottle.markedHelm(stack) == null) return stack
+            if (stack.isEmpty) continue
+            if (stack.`is`(EurekaItems.SHIP_BOTTLE.get())) {
+                if (ShipBottle.markedHelm(stack) == null) return stack
+            } else if (splash == null && stack.`is`(EurekaItems.SPLASH_SHIP_BOTTLE.get())) {
+                splash = stack
+            }
         }
-        return null
+        return splash
     }
 
     /**
@@ -463,7 +471,7 @@ object Shipwright {
         val bottle = freeBottle(player) ?: run {
             PathMessages.send(
                 player,
-                "The shipwright needs an unmarked Ship Bottle to put '${plans.shipName}' into.",
+                "The shipwright needs an unmarked Ship Bottle or a Splash Ship Bottle to put '${plans.shipName}' into.",
                 PathMessages.Kind.WARN
             )
             return false
