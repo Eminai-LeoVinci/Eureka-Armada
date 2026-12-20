@@ -131,6 +131,12 @@ object CrewCall {
 
     fun reset() = walking.clear()
 
+    /**
+     * (0.1.4) Is [villager] answering a call right now, walking to the captain or standing by him? His WALK_TARGET is
+     * this class's then, so VillagerTemptation leaves him alone.
+     */
+    fun isAnswering(villager: UUID): Boolean = walking.containsKey(villager)
+
     /** The captain's own crew within reach of them, gunners at their guns left out. */
     private fun candidates(level: ServerLevel, player: ServerPlayer): List<Villager> {
         val ledger = CrewLedger.get(level.server)

@@ -9,6 +9,7 @@ import org.valkyrienskies.eureka.armada.ArmadaGroup
 import org.valkyrienskies.eureka.crew.CrewCall
 import org.valkyrienskies.eureka.crew.GunOrders
 import org.valkyrienskies.eureka.crew.ShipCrews
+import org.valkyrienskies.eureka.crew.VillagerTemptation
 import org.valkyrienskies.eureka.follow.FollowMode
 import org.valkyrienskies.eureka.follow.ShipCrew
 import org.valkyrienskies.eureka.follow.ShipFollows
@@ -112,17 +113,22 @@ object RadialMenus {
         }
     }
 
-    /** Once per level per tick: the standing gun orders' watch, and crewmen walking to their captain. */
+    /**
+     * Once per level per tick: the standing gun orders' watch, crewmen walking to their captain, and (0.1.4) villagers
+     * following a player who holds an emerald (VillagerTemptation, after CrewCall so a call just made already counts).
+     */
     @JvmStatic
     fun tick(level: ServerLevel) {
         GunOrders.watch(level)
         CrewCall.tick(level)
+        VillagerTemptation.tick(level)
     }
 
     @JvmStatic
     fun reset() {
         pending.clear()
         CrewCall.reset()
+        VillagerTemptation.reset()
     }
 
     // region follow (SHIFT+F)

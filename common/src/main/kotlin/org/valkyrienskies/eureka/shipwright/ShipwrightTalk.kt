@@ -194,6 +194,12 @@ object ShipwrightTalk {
     }
 
     /**
+     * (0.1.4) Is [villager] held at his counter for a captain right now? This class owns his feet (no WALK_TARGET) while
+     * he is, so VillagerTemptation leaves him alone.
+     */
+    fun isAttending(villager: Villager): Boolean = attending.containsKey(villager.id)
+
+    /**
      * Hold every attending shipwright still, and let go of the ones whose captain has gone.
      *
      * The deadline is the failsafe: a client that closes without a word, crashes, or logs out must not
