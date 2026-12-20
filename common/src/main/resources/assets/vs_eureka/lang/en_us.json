@@ -376,6 +376,7 @@
   "gui.vs_eureka.assembler": "Eureka Auto-Shipwright",
   "gui.vs_eureka.assembler_floater": "Fit Floaters",
   "gui.vs_eureka.assembler_balloon": "Fit Balloons",
+  "gui.vs_eureka.assembler_sails": "Fit Sails",
   "gui.vs_eureka.assembler_replace_all": "Replace All",
   "gui.vs_eureka.ship_weight": "Ship's Weight:",
   "gui.vs_eureka.crew_summon": "Summon Crew",
