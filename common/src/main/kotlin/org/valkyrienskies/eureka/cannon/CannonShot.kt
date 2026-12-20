@@ -221,6 +221,32 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
      */
     override fun isPushedByFluid(): Boolean = false
 
+    /** (0.1.4) A crew shot's aim (AimMemory): reported once, as a hit or a miss, when the ball first strikes or is gone. */
+    private var aimTag: AimMemory.Tag? = null
+    private var aimReported = false
+
+    private fun reportAim(hit: Boolean) {
+        val tag = aimTag ?: return
+        if (aimReported) return
+        aimReported = true
+        (level() as? ServerLevel)?.let { AimMemory.report(it, tag, hit) }
+    }
+
+    // A crew member or passenger of the ship it was laid on counts as a hit on her.
+    private fun onTarget(who: Entity): Boolean {
+        val tag = aimTag ?: return false
+        val ships = (level() as? ServerLevel)?.shipObjectWorld?.loadedShips ?: return false
+        return tag.vessel.any { id ->
+            val hull = ships.getById(id) ?: return@any false
+            (AutoGunnery.hullDistanceSq(hull, who.position()) ?: return@any false) <= ON_TARGET_SQ
+        }
+    }
+
+    override fun remove(reason: Entity.RemovalReason) {
+        if (!level().isClientSide) reportAim(false)
+        super.remove(reason)
+    }
+
     override fun tick() {
         super.tick()
 
@@ -274,6 +300,7 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
                 armedAt(it.position()) && !aboardOwnVessel(it.position())
         }
         if (struck != null) {
+            reportAim(onTarget(struck))
             struck.hurt(damageSources().explosion(this, firedBy), load.maxBlocks.toFloat())
             pierced.add(struck.id)
             strike(struck.position(), null)
@@ -402,6 +429,7 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         level.sendParticles(ParticleTypes.LARGE_SMOKE, where.x, where.y, where.z, smoke, 1.0, 1.0, 1.0, 0.03)
 
         if (blockHit != null) {
+            aimTag?.let { tag -> reportAim(level.getShipManagingPos(blockHit)?.id?.let { it in tag.vessel } == true) }
             val bite = if (blockImpacts == 0) {
                 load.roll(level.random).also { baseRoll = it }
             } else {
@@ -521,6 +549,9 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
          * walls nobody is looking through. Was twelve; the trailing bursts still read as clutter.
          */
         private const val EFFECTS_PER_IMPACT = 4
+
+        // (0.1.4) Within this of her hull (squared, blocks) someone struck counts as aboard the ship the shot was laid on.
+        private const val ON_TARGET_SQ = 4.0
         private const val EFFECT_BUDGET = 8
 
         fun spawn(
@@ -533,9 +564,11 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
             firedBy: Entity? = null,
             gun: Array<BlockPos> = emptyArray(),
             ownVessel: Set<Long> = emptySet(),
-            speedOverride: Double? = null
+            speedOverride: Double? = null,
+            aimTag: AimMemory.Tag? = null
         ): CannonShot {
             val shot = CannonShot(EurekaEntities.CANNON_SHOT.get(), level)
+            shot.aimTag = aimTag
             shot.firedBy = firedBy
             shot.gun = gun
             shot.muzzle = from

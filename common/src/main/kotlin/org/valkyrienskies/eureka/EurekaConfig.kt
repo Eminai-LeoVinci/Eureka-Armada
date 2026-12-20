@@ -3144,6 +3144,21 @@ object EurekaConfig {
         var pirateCannonJitterBlocks = 1.5
 
         @JsonSchema(
+            description = "(0.1.4) Pirate gunners swing each gun 22.5 degrees left, straight ahead or right to whichever " +
+                "is likeliest to hit, as a player manning a gun can. Off, they fire only straight ahead. Their guns " +
+                "swing back when they lose their target. Default true."
+        )
+        var pirateCannonSwing = true
+
+        @JsonSchema(
+            description = "(0.1.4) Pirate gunners learn where to aim on a ship they are shooting at: they start at her " +
+                "deck and, as their shots miss, lay more and more of them low at her keel, where a hit counts three " +
+                "times (damageWeightKeel), always mixing the two. A minute without a shot at her and they start over. " +
+                "Off, they always aim at her deck. Default true."
+        )
+        var pirateCannonAdaptiveAim = true
+
+        @JsonSchema(
             description = "Pirate guns stop consuming powder and shot. The magazines must still be STOCKED " +
                 "-- an empty gun stays silent, and authored hulls still decide which guns can speak -- but " +
                 "nothing is deducted, so a long fight never runs the batteries dry. Default TRUE: a raider is " +
@@ -3208,6 +3223,20 @@ object EurekaConfig {
                 "the Sea should shoot a little better than press-ganged pillagers."
         )
         var fireAtWillJitterBlocks = 1.0
+
+        @JsonSchema(
+            description = "(0.1.4) Under Fire at Will, your gunners swing each gun 22.5 degrees left, straight ahead or " +
+                "right to whichever is likeliest to hit (a locked berth keeps the gun as it is). Their guns swing back " +
+                "when they lose the target or the order ends. Default true."
+        )
+        var fireAtWillSwing = true
+
+        @JsonSchema(
+            description = "(0.1.4) Under Fire at Will, your gunners learn where to aim on the raider they are shooting at, " +
+                "as pirates do (pirateCannonAdaptiveAim): her deck first, more of them low at her keel as shots miss. " +
+                "Default true."
+        )
+        var fireAtWillAdaptiveAim = true
 
         @JsonSchema(
             description = "Ticks between one gun of a Fire at Will battery speaking and the next. Every " +

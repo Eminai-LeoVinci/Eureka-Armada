@@ -5,7 +5,12 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
+import org.valkyrienskies.eureka.EurekaConfig
+import org.valkyrienskies.eureka.armada.ArmadaGroup
+import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
+import org.valkyrienskies.eureka.ship.EurekaShipControl
+import kotlin.math.ceil
 
 /**
  * Gun-laying without a hand on the breech: what a crew works out between a ship bearing up and the ball
@@ -49,16 +54,51 @@ object AutoGunnery {
      * ball strikes the near face on its way; a bore that misses converges on the nearest planking, and the
      * bearing gate is then free to decide that is no shot at all.
      */
-    fun aimFor(level: ServerLevel, gun: CannonBlockEntity, target: LoadedServerShip): Vec3? {
-        val bore = CannonSolver.boreOf(level, gun) ?: return null
+    fun aimFor(
+        level: ServerLevel,
+        gun: CannonBlockEntity,
+        target: LoadedServerShip,
+        /** (0.1.4) The traverse to aim swung to; by default, as she is. */
+        traverse: Int = CannonAim.traverseOf(gun.blockState),
+        /** (0.1.4) Lay at the top of her keel instead of her deck (AimMemory). */
+        low: Boolean = false
+    ): Vec3? = aimDetail(level, gun, target, traverse, low)?.point
+
+    /**
+     * (0.1.4) A gun's aim on a ship: the [point] to lay on, whether her bore line [crosses] the hull's footprint at all
+     * (only then can laying higher or lower turn a miss into a hit), and how far [offCentre] of her middle it runs, as a
+     * share of her half-width across it (0 through her centre, 1 at an end or beside her).
+     */
+    class Aim(val point: Vec3, val crosses: Boolean, val offCentre: Double)
+
+    /**
+     * (0.1.4) [aimFor], worked out exactly in the TARGET's ship space, where her box is axis-aligned: the bore ray against
+     * her footprint, a 2D slab test. Crossing it, the point is a block inside where the ray enters (half the chord on a
+     * thin hull); missing it, the point of her footprint nearest the ray -- the nearest planking, as before. Height: her
+     * deck, as the muzzle's height clamped into her box, or with [low] the top of her keel. The two-pass clamp-and-project
+     * this replaces left a residual sideways error at an angle, enough to refuse a bore that ran straight into her side.
+     */
+    fun aimDetail(
+        level: ServerLevel,
+        gun: CannonBlockEntity,
+        target: LoadedServerShip,
+        traverse: Int = CannonAim.traverseOf(gun.blockState),
+        low: Boolean = false
+    ): Aim? {
+        val bore = CannonSolver.boreOf(level, gun, traverse) ?: return null
         val box = target.shipAABB ?: return null
 
         val origin = Vector3d(bore.muzzle.x, bore.muzzle.y, bore.muzzle.z)
         target.worldToShip.transformPosition(origin)
         val line = Vector3d(bore.direction.x, 0.0, bore.direction.z)
         target.worldToShip.transformDirection(line)
-        if (line.lengthSquared() < 1.0e-12) return null
-        line.normalize()
+        val flat = Math.sqrt(line.x * line.x + line.z * line.z)
+        if (flat < 1.0e-6) return null
+        val ux = line.x / flat
+        val uz = line.z / flat
+        // How far the bore line climbs in her ship space per block along her deck: 0 on an even keel, and on a heeled or
+        // pitched hull what keeps the point at the muzzle's height in the world rather than in her tilted frame.
+        val slope = line.y / flat
 
         val minX = box.minX().toDouble()
         val minY = box.minY().toDouble()
@@ -67,30 +107,86 @@ object AutoGunnery {
         val maxY = box.maxY() + 1.0
         val maxZ = box.maxZ() + 1.0
 
-        val point = Vector3d(origin)
-        repeat(AIM_PASSES) {
-            // Clamp to the hull: the nearest planking to wherever we last were.
-            point.set(
-                point.x.coerceIn(minX, maxX),
-                point.y.coerceIn(minY, maxY),
-                point.z.coerceIn(minZ, maxZ)
-            )
-            // Project back onto the bore, forwards only -- a gun has no interest in what is behind it.
-            val along = (
-                (point.x - origin.x) * line.x +
-                    (point.y - origin.y) * line.y +
-                    (point.z - origin.z) * line.z
-                ).coerceAtLeast(0.0)
-            point.set(origin.x + line.x * along, origin.y + line.y * along, origin.z + line.z * along)
+        // The ray o + u t, t >= 0, against [minX,maxX] x [minZ,maxZ].
+        var enter = 0.0
+        var exit = Double.MAX_VALUE
+        var crosses = true
+        fun slab(o: Double, u: Double, lo: Double, hi: Double) {
+            if (Math.abs(u) < 1.0e-12) {
+                if (o < lo || o > hi) crosses = false
+                return
+            }
+            val t1 = (lo - o) / u
+            val t2 = (hi - o) / u
+            enter = maxOf(enter, minOf(t1, t2))
+            exit = minOf(exit, maxOf(t1, t2))
         }
-        point.set(
-            point.x.coerceIn(minX, maxX),
-            point.y.coerceIn(minY, maxY),
-            point.z.coerceIn(minZ, maxZ)
-        )
+        slab(origin.x, ux, minX, maxX)
+        slab(origin.z, uz, minZ, maxZ)
+        if (enter > exit) crosses = false
 
+        val px: Double
+        val pz: Double
+        val along: Double
+        if (crosses) {
+            // A block inside where the bore enters her -- and never nearer than point-blank range while it is still inside
+            // her, so a hull lying alongside (or overhanging the guns with her yards) is still a shot.
+            val t = maxOf(enter + minOf(AIM_INSET, (exit - enter) * 0.5), minOf(exit, POINT_BLANK))
+            px = origin.x + ux * t
+            pz = origin.z + uz * t
+            along = t
+        } else {
+            // The nearest point of her footprint to the ray: at the ray's start, or level with one of her corners.
+            var bestX = origin.x.coerceIn(minX, maxX)
+            var bestZ = origin.z.coerceIn(minZ, maxZ)
+            var bestD = (bestX - origin.x) * (bestX - origin.x) + (bestZ - origin.z) * (bestZ - origin.z)
+            for (cx in doubleArrayOf(minX, maxX)) for (cz in doubleArrayOf(minZ, maxZ)) {
+                val t = ((cx - origin.x) * ux + (cz - origin.z) * uz).coerceAtLeast(0.0)
+                val rx = origin.x + ux * t
+                val rz = origin.z + uz * t
+                val nx = rx.coerceIn(minX, maxX)
+                val nz = rz.coerceIn(minZ, maxZ)
+                val d = (nx - rx) * (nx - rx) + (nz - rz) * (nz - rz)
+                if (d < bestD) {
+                    bestD = d
+                    bestX = nx
+                    bestZ = nz
+                }
+            }
+            px = bestX
+            pz = bestZ
+            along = ((px - origin.x) * ux + (pz - origin.z) * uz).coerceAtLeast(0.0)
+        }
+        // (0.1.4) Laid low: the same spot along her side, at the top of her keel, where the hull-weighted damage makes a
+        // hit count three times. The middle of the top keel layer, so a shot that clips the box face still meets keel.
+        val py = if (low) keelTop(target, box.minY(), box.maxY()).coerceIn(minY + 0.5, maxY - 0.5)
+        else (origin.y + slope * along).coerceIn(minY, maxY)
+
+        // How far off her middle the bore runs, against her half-width across it.
+        val cx = (minX + maxX) * 0.5
+        val cz = (minZ + maxZ) * 0.5
+        val offset = Math.abs((cx - origin.x) * uz - (cz - origin.z) * ux)
+        val halfWidth = (Math.abs(uz) * (maxX - minX) + Math.abs(ux) * (maxZ - minZ)) * 0.5
+        val offCentre = if (halfWidth <= 1.0e-6) 1.0 else (offset / halfWidth).coerceIn(0.0, 1.0)
+
+        val point = Vector3d(px, py, pz)
         target.shipToWorld.transformPosition(point)
-        return Vec3(point.x, point.y, point.z)
+        return Aim(Vec3(point.x, point.y, point.z), crosses, offCentre)
+    }
+
+    /**
+     * (0.1.4) The middle of [target]'s top keel layer, in her shipyard Y: her damage bands as she was built
+     * (ShipIntegrity), else her box's bottom layer.
+     */
+    private fun keelTop(target: LoadedServerShip, boxMinY: Int, boxMaxY: Int): Double {
+        val control = target.getAttachment(EurekaShipControl::class.java)
+        val step = EurekaConfig.SERVER.damageKeelLayerStep.coerceAtLeast(1)
+        if (control == null || control.damageBandHeight <= 0) {
+            val height = boxMaxY - boxMinY + 1
+            return boxMinY + ceil(height.toDouble() / step) - 0.5
+        }
+        val layers = ceil(control.damageBandHeight.toDouble() / step)
+        return control.damageBandMinY + layers - 0.5
     }
 
     /**
@@ -139,7 +235,9 @@ object AutoGunnery {
         gun: CannonBlockEntity,
         target: Vec3,
         bearingToleranceDegrees: Double,
-        only: PowderCharge? = null
+        only: PowderCharge? = null,
+        /** (0.1.4) The traverse to solve swung to; by default, as she is. */
+        traverse: Int? = null
     ): Lay? {
         for (charge in (if (only != null) listOf(only) else PowderCharge.entries)) {
             if (gun.powderCount < charge.powder) continue
@@ -148,7 +246,8 @@ object AutoGunnery {
                 drag = charge.drag,
                 gravity = charge.gravity,
                 maxSpeed = charge.speed,
-                bearingToleranceDegrees = bearingToleranceDegrees
+                bearingToleranceDegrees = bearingToleranceDegrees,
+                traverse = traverse
             ) ?: continue
             return Lay(solution, charge)
         }
@@ -193,6 +292,95 @@ object AutoGunnery {
     }
 
     /**
+     * (0.1.4) One gun's best lay on a ship: the traverse it swings to, the point it aims at, the arc, and whether her bore
+     * crosses the hull at all (only those shots teach the crew where to aim -- AimMemory).
+     */
+    class Pick(val traverse: Int, val aim: Vec3, val lay: Lay, val crosses: Boolean)
+
+    /**
+     * (0.1.4) The best lay [gun] has on [target], trying each of her three traverses when [swing] is on (owner's request:
+     * crews swing a gun left, ahead or right to whichever is likeliest to hit), else only as she is.
+     *
+     * Likeliest to hit is the one whose ball passes nearest the point it is laid on -- 0 where the bore line crosses her
+     * hull -- then the one whose bore runs nearer her middle than an end, and between those near enough equal, the one
+     * with no swing to make, then straight ahead, then the shorter flight: a gun already bearing stays put rather than
+     * swinging every shot. [low] lays at her keel instead of her deck.
+     */
+    fun bestPick(
+        level: ServerLevel,
+        gun: CannonBlockEntity,
+        target: LoadedServerShip,
+        fallback: Vec3,
+        bearingToleranceDegrees: Double,
+        only: PowderCharge?,
+        swing: Boolean,
+        low: Boolean
+    ): Pick? {
+        val current = CannonAim.traverseOf(gun.blockState)
+        val options = if (swing) (0..2).toList() else listOf(current)
+        var best: Pick? = null
+        var bestScore = Double.MAX_VALUE
+        for (traverse in options) {
+            val detail = aimDetail(level, gun, target, traverse, low)
+            val aim = detail?.point ?: fallback
+            val lay = lay(level, gun, aim, bearingToleranceDegrees, only, traverse) ?: continue
+            val score = lay.solution.lateralMiss +
+                (detail?.offCentre ?: 1.0).let { it * it } * DEPTH_COST +
+                (if (traverse != current) SWING_COST else 0.0) +
+                (if (traverse != EurekaProperties.TRAVERSE_CENTRE) OFF_CENTRE_COST else 0.0) +
+                lay.solution.flightTicks * FLIGHT_COST
+            if (score < bestScore) {
+                bestScore = score
+                best = Pick(traverse, aim, lay, detail?.crosses == true)
+            }
+        }
+        return best
+    }
+
+    /**
+     * (0.1.4) Lay and fire [gun] on the ship [target] the way a crew does now: the best of her three traverses when
+     * [swing] is on, at the deck or (by what [AimMemory] has learned of this enemy when [adaptive] is on) at the keel, then
+     * the hand-tremble, and the shot tagged so it reports whether it struck. Null on a shot away, else the refusal, as
+     * [fireAt]. [shooter] is the firing ship's id.
+     */
+    fun fireOn(
+        level: ServerLevel,
+        gun: CannonBlockEntity,
+        target: LoadedServerShip,
+        fallback: Vec3,
+        shooter: Long,
+        jitterBlocks: Double,
+        bearingToleranceDegrees: Double,
+        consume: Boolean,
+        only: PowderCharge? = null,
+        cooldownTicks: Long? = null,
+        swing: Boolean = true,
+        adaptive: Boolean = true
+    ): Component? {
+        if (CannonShot.loadOf(gun.shot) == null) {
+            return Component.translatable("info.vs_eureka.cannon_no_shot")
+        }
+        val wantLow = adaptive && level.random.nextDouble() < AimMemory.lowChance(shooter, target.id, level.gameTime)
+        var low = wantLow
+        // Laid low and no arc reaches her keel (too close under the guns, say): at her deck instead.
+        val pick = (if (wantLow) bestPick(level, gun, target, fallback, bearingToleranceDegrees, only, swing, true) else null)
+            ?: bestPick(level, gun, target, fallback, bearingToleranceDegrees, only, swing, false).also { low = false }
+            ?: return Component.literal(CANNOT_BEAR)
+        // The tremble on the chosen point, solved on the chosen swing; a trembled point out of reach keeps the clean lay.
+        val lay = if (jitterBlocks > 0.0) {
+            lay(level, gun, jitter(level, pick.aim, jitterBlocks), bearingToleranceDegrees, only, pick.traverse) ?: pick.lay
+        } else pick.lay
+        gun.powderCharge = lay.charge
+        return CannonFire.fireAimed(
+            level, gun.blockPos, lay.solution.pitchDegrees, lay.solution.speed, consume,
+            cooldownTicks = cooldownTicks, traverse = pick.traverse,
+            // Only a shot whose bore crosses her teaches the crew anything about height; one passing beside her misses
+            // whatever height it was laid at. A hit on any hull of her armada is a hit on her.
+            aimTag = if (pick.crosses) AimMemory.Tag(shooter, target.id, low, ArmadaGroup.idsOf(level, target)) else null
+        )
+    }
+
+    /**
      * The deliberate hand-tremble: a uniform scatter in a horizontal disc plus half a block of height,
      * applied to the AIM POINT before solving -- so the error flows through the whole arc the way a real
      * mislay would, rather than being pasted onto the muzzle direction afterwards.
@@ -210,4 +398,19 @@ object AutoGunnery {
 
     /** Clamp-and-project passes in [aimFor]. Two settle this geometry; a third moves the point by microns. */
     private const val AIM_PASSES = 2
+
+    // (0.1.4) How far inside her footprint a crossing bore is laid, in blocks along it (half her chord if she is thinner).
+    private const val AIM_INSET = 1.0
+
+    // (0.1.4) Just over CannonSolver's point-blank floor (2 blocks), the nearest a crossing bore is laid.
+    private const val POINT_BLANK = 2.5
+
+    // (0.1.4) How [bestPick] weighs its options, in blocks of miss: a swing costs a little, off centre a little more
+    // (a swung gun is heavier to draw), and a tick of flight a hundredth of a block.
+    private const val SWING_COST = 0.75
+    // Squared off-centre share times this: a bore grazing her end (near 1) outweighs a full swing to one through her
+    // middle, while two bores both well inside her (0.6 or less) still prefer no swing.
+    private const val DEPTH_COST = 1.5
+    private const val OFF_CENTRE_COST = 0.25
+    private const val FLIGHT_COST = 0.01
 }

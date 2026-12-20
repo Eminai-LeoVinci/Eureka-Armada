@@ -98,6 +98,8 @@ object CannonFire {
         cooldownTicks: Long? = null,
         /** (0.1.4) The traverse the arc was solved swung to; the gun is swung there as she fires. Null: as she is. */
         traverse: Int? = null,
+        /** (0.1.4) A crew shot's aim, for the gunners to learn whether it struck (AimMemory). */
+        aimTag: AimMemory.Tag? = null
     ): Component? {
         val state = level.getBlockState(rear)
         if (state.block !is CannonBlock) return Component.translatable("info.vs_eureka.cannon_broken")
@@ -124,6 +126,7 @@ object CannonFire {
         cooldownTicks: Long?,
         traverseOverride: Int? = null,
         poseElevation: Int? = null,
+        aimTag: AimMemory.Tag? = null
     ): Component? {
         val state = level.getBlockState(rear)
         if (state.block !is CannonBlock) return Component.translatable("info.vs_eureka.cannon_broken")
@@ -244,7 +247,7 @@ object CannonFire {
         }
         // (0.1.4) A crew's lay is shown on the gun as she fires: the swing they chose and the elevation step, in one write.
         if (traverseOverride != null || poseElevation != null) CannonAim.pose(level, rear, traverseOverride, poseElevation)
-        CannonShot.spawn(level, from, direction, load, shown, charge, player, gun, vessel, speedOverride)
+        CannonShot.spawn(level, from, direction, load, shown, charge, player, gun, vessel, speedOverride, aimTag)
 
         level.playSound(null, from.x, from.y, from.z, SoundEvents.FLINTANDSTEEL_USE, SoundSource.BLOCKS, 1.0f, 1.2f)
         level.playSound(null, from.x, from.y, from.z, SoundEvents.GENERIC_EXPLODE, SoundSource.BLOCKS, 4.0f, 1.4f)

@@ -252,6 +252,9 @@ public class EurekaModFabric implements ModInitializer {
             // Same shape of map, rebuilt from entity tags instead of a ledger.
             GunnerMounts.INSTANCE.reset();
             org.valkyrienskies.eureka.cannon.CannonMounts.INSTANCE.reset();
+            // (0.1.4) And what the gunners had learned of their targets (AimMemory).
+            org.valkyrienskies.eureka.cannon.AimMemory.INSTANCE.reset();
+            org.valkyrienskies.eureka.crew.FireAtWill.INSTANCE.reset();
             // Reports hold block-entity references and chases hold ship ids from the stopped server; the
             // helm reports rebuild everything within a tick of the next world loading.
             PirateShips.INSTANCE.reset();

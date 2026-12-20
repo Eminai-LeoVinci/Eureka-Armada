@@ -917,6 +917,7 @@ object PirateShips {
             // (conquest owns the orderly version of this in M6; creative pickaxes exist today). Let go --
             // ShipFollows has already broken off, and the helm-less hull is physics' problem now.
             if (!fresh && now - (report?.lastSeen ?: 0L) > HELM_LOST_TICKS) {
+                PirateGunnery.standDown(level, pirate, chase)
                 control.pathRelease(true)
                 iterator.remove()
                 continue
@@ -926,6 +927,8 @@ object PirateShips {
             if (fresh && report != null && shootDownWheel(level, report, control)) continue
 
             if (chase.standingDown) {
+                // (0.1.4) Her guns go quiet here for good: any still swung to bear swing back before she comes apart.
+                PirateGunnery.standDown(level, pirate, chase)
                 // Never take the deck out from under a player -- the boarding fight IS the feature, and
                 // disassembly under someone's feet is the fall-through case. Wait them out.
                 if (ShipCrew.aboard(level, pirate).isNotEmpty()) continue
@@ -1011,6 +1014,8 @@ object PirateShips {
             // it, and it must not disassemble either -- it is a prize now, waiting to be conquered or for
             // its crew to respawn. The linger clock rides along frozen.
             if (report != null && report.helm.blockState.getValue(EurekaProperties.MARK) == HelmMark.TAKEN) {
+                // (0.1.4) No gunner left to scan with, so the guns swing back here rather than waiting on one.
+                PirateGunnery.standDown(level, pirate, chase)
                 ShipFollows.stopShip(pirate)
                 chase.leaderId = null
                 chase.lingerUntil = now + lingerTicks()
@@ -1025,6 +1030,8 @@ object PirateShips {
             // white), and which is left as it was. Raised from Peaceful she is herself again on the next tick: a
             // trespasser in her zone inside the window resumes the chase with no countdown, as for any lingerer.
             if (peaceful(level)) {
+                // (0.1.4) Her guns hold in Peaceful without a scan (PirateGunnery.tick): any swung to bear swing back.
+                PirateGunnery.standDown(level, pirate, chase)
                 ShipFollows.stopShip(pirate)
                 chase.leaderId = null
                 if (now >= chase.lingerUntil) {
@@ -1140,8 +1147,10 @@ object PirateShips {
             if (report != null) rationAsleep(level, report, berth)
             return
         }
-        chases.remove(shipId)
+        val chase = chases.remove(shipId)
         val loaded = level.shipObjectWorld.loadedShips.getById(shipId)
+        // (0.1.4) A prize's guns are hers no longer: any her gunners swung to bear swing back, as on any lost target.
+        if (chase != null && loaded != null) PirateGunnery.standDown(level, loaded, chase)
         // From here on her guns and engines are a prize, and a prize pays out a ration, not what she was
         // stocked with (backlog A5). Cut now, while she is loaded; anything that pays out before this sweep
         // reaches it cuts its own ration first (PirateFittings.ration), so it comes to the same thing.
