@@ -20,6 +20,8 @@ import org.valkyrienskies.eureka.block.ShipHelmBlock
 import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.crew.CrewRoll
 import org.valkyrienskies.eureka.crew.HelmNames
+import org.valkyrienskies.eureka.gui.PadMenu
+import org.valkyrienskies.eureka.gui.PadMenus
 import org.valkyrienskies.eureka.ship.ControlProfile
 import org.valkyrienskies.eureka.ship.HandlingMode
 import org.valkyrienskies.eureka.ship.HelmCap
@@ -54,7 +56,7 @@ import kotlin.math.roundToInt
  * borders, so a glance at the panel says what kind of ship you are standing on.
  */
 class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, text: Component) :
-    AbstractContainerScreen<ShipHelmScreenMenu>(handler, playerInventory, text) {
+    AbstractContainerScreen<ShipHelmScreenMenu>(handler, playerInventory, text), PadMenu {
 
     private lateinit var assembleButton: ShipHelmButton
     private lateinit var alignButton: ShipHelmButton
@@ -674,9 +676,13 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
      * client and nothing else. Read straight off the hardware (VS2's ShipGamepad), because a controller
      * mod's screen handling never reaches a custom screen. Submarines join the cycle when their tab is
      * live.
+     *
+     * (0.1.4) Not once Armada's Controlify compat is hooked up: it owns the pad then, and its own tab buttons reach [padTab]
+     * through Armada's compat, while D-pad right snaps its cursor (Crews & Operations is a click away).
      */
     override fun containerTick() {
         super.containerTick()
+        if (PadMenus.controlifyLoaded) return
         // Nothing under an open handling pop-up answers, the pad included.
         if (turnPopup.open || swayPopup.open || speedPopup.open || climbPopup.open || divePopup.open) return
         // D-pad right opens the book -- "choose", in the crew screens' pad language, and the one control
@@ -687,15 +693,36 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
             org.valkyrienskies.mod.client.ShipGamepad.drainPresses()
             return
         }
-        val step = when {
-            org.valkyrienskies.mod.client.ShipGamepad.bumperRightPressed() -> 1
-            org.valkyrienskies.mod.client.ShipGamepad.bumperLeftPressed() -> -1
-            else -> return
+        when {
+            org.valkyrienskies.mod.client.ShipGamepad.bumperRightPressed() -> padTab(1)
+            org.valkyrienskies.mod.client.ShipGamepad.bumperLeftPressed() -> padTab(-1)
         }
+    }
+
+    /**
+     * (0.1.4) The bumpers' step along Boats & Ships | Air Ships (| Submarine while her tab is live), wrapping, the
+     * same view change a click on the tab makes. Inert under a handling pop-up; an open crew list folds first, as
+     * it would under a click elsewhere.
+     */
+    override fun padTab(step: Int): Boolean {
+        if (turnPopup.open || swayPopup.open || speedPopup.open || climbPopup.open || divePopup.open) return false
         val tabs = mutableListOf(ControlProfile.BOAT, ControlProfile.AIRSHIP)
         if (submarineTab.active) tabs.add(ControlProfile.SUBMARINE)
-        val index = tabs.indexOf(viewedTab).coerceAtLeast(0)
-        viewedTab = tabs[(index + step + tabs.size) % tabs.size]
+        val next = tabs[(tabs.indexOf(viewedTab).coerceAtLeast(0) + step).mod(tabs.size)]
+        if (next == viewedTab) return false
+        crewList.close()
+        viewedTab = next
+        PadMenus.tabClick()
+        return true
+    }
+
+    /**
+     * (0.1.4) D-pad up / down scroll the crew list while it is open, wherever the cursor is. Otherwise false: the
+     * D-pad snaps Controlify's cursor between the buttons, as on any container screen.
+     */
+    override fun padScroll(notches: Int): Boolean {
+        if (turnPopup.open || swayPopup.open || speedPopup.open || climbPopup.open || divePopup.open) return false
+        return crewList.scrollBy(notches)
     }
 
     /**

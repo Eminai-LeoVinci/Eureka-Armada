@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.ChatScreen
+import net.minecraft.client.player.LocalPlayer
 import net.minecraft.network.chat.Component
 import net.minecraft.world.level.Level
 import net.minecraft.resources.ResourceLocation
@@ -17,10 +18,13 @@ import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaConfigLoader
 import org.valkyrienskies.eureka.EurekaMod
 import org.valkyrienskies.eureka.fabric.PathNetworkingFabric
+import org.valkyrienskies.eureka.fabric.client.pad.PadBridge
+import org.valkyrienskies.eureka.fabric.client.pad.RawPadBackend
 import org.valkyrienskies.eureka.path.ClientPathState
 import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.radial.RadialMenus
 import org.valkyrienskies.mod.client.ShipGamepad
+import org.valkyrienskies.mod.common.util.IEntityDraggingInformationProvider
 
 /**
  * The SHIFT hotkeys that drive routes, ship following, the guns and the crew, polled from the client tick.
@@ -68,6 +72,12 @@ import org.valkyrienskies.mod.client.ShipGamepad
  * through bound buttons instead, `hotkeysNeedSneak` (client config) drops the Sneak requirement entirely --
  * though without crouch armed, a double-bound button fires BOTH its meanings, so that mode wants the ship
  * actions on buttons of their own.
+ *
+ * (0.1.4) Crouched on a ship's deck, D-Right opens the ship's orders instead (RadialMenus.MASTER): one wheel whose
+ * four options open the Follow, Routes, Guns and Crew wheels, each on what the crosshair was on at the press. With
+ * Controlify that press comes from its own binding (Ship orders, live only crouched on foot on a ship, [padOrdersLive])
+ * and Controlify's radial menu on the same button is silenced there; without it, from VS2's raw D-pad as before.
+ * Ashore crouch + D-Right still opens the Routes wheel.
  *
  * ## Collisions
  * Where our keys collide with a vanilla binding it is one that reads CLICKS, which [suppressVanillaCollisions]
@@ -180,8 +190,8 @@ object PathKeybinds {
         //
         // The D-pad half reads the hardware itself (VS2's ShipGamepad) rather than any keybind, so it works
         // whether or not a controller mod deigns to deliver emulated presses: crouched and on foot, D-Left
-        // signs on the crew, D-Up follows the ship you're looking at, D-Right brings up the Routes wheel,
-        // D-Down orders the broadside. Standing only --
+        // signs on the crew, D-Up follows the ship you're looking at, D-Right brings up the Routes wheel (on a
+        // ship, (0.1.4) the ship's orders), D-Down orders the broadside. Standing only --
         // while mounted the wheel owns the D-pad (zoom and altitude, handled VS2-side), and a seated player
         // cannot crouch anyway. The keybind route feeds the same pending flags, so a press that arrives by
         // BOTH routes (pad read + a delivered keybind) is still exactly one action.
@@ -192,7 +202,15 @@ object PathKeybinds {
             // one wheel's articles when the crosshair is on either. See ACTION_CREW_ALL.
             if (ShipGamepad.consumeLeftPress()) pendingCrewAll = true
             if (ShipGamepad.consumeUpPress()) pendingFollow = true
-            if (ShipGamepad.consumeRightPress()) pendingRoutes = true
+            // (0.1.4) On a ship, D-Right is the ship's orders. With Controlify its own binding owns that press (read
+            // in `tick`), so the raw one is dropped there rather than open the wheel twice. Ashore: the Routes wheel.
+            if (ShipGamepad.consumeRightPress()) {
+                if (!onShip(client)) {
+                    pendingRoutes = true
+                } else if (PadBridge.backend === RawPadBackend) {
+                    pendingMaster = true
+                }
+            }
             if (ShipGamepad.consumeDownPress()) pendingBroadside = true
         }
         while (follow.consumeClick()) pendingFollow = true
@@ -214,7 +232,7 @@ object PathKeybinds {
             }
         }
         val claimed = pendingFollow || pendingCrew || pendingCrewAll || pendingShow || pendingBroadside ||
-            pendingRoutes || pendingRecord
+            pendingRoutes || pendingRecord || pendingMaster
         if (!claimed) return
         for (mapping in client.options.keyMappings) {
             if (ours.any { it === mapping }) continue
@@ -234,6 +252,9 @@ object PathKeybinds {
     private var pendingBroadside = false
     private var pendingRoutes = false
     private var pendingRecord = false
+
+    /** (0.1.4) The pad's crouch + D-Right on a ship: the ship's orders wheel. */
+    private var pendingMaster = false
 
     /**
      * Take one press of the crew key, deciding there and then which of the two crew actions it was.
@@ -270,6 +291,24 @@ object PathKeybinds {
             client.player?.isShiftKeyDown == true || client.player?.isCrouching == true
     }
 
+    /**
+     * (0.1.4) Whether the pad's crouch layer is armed on a ship: nothing on screen, on foot (not seated), not manning a
+     * gun, crouched ([sneakHeld], toggle-sneak included), and standing on a ship's deck. Controlify's Ship orders
+     * binding is live only while this holds (ArmadaPadBindings.CROUCH_ON_SHIP, asked once a tick).
+     */
+    @JvmStatic
+    fun padOrdersLive(client: Minecraft): Boolean {
+        val player = client.player ?: return false
+        if (client.screen != null || player.vehicle != null || CannonClient.manning(client)) return false
+        return sneakHeld(client) && onShip(client)
+    }
+
+    /** Standing on a ship's deck, by VS2's own record of the deck underfoot (it lapses about a second after stepping off). */
+    private fun onShip(client: Minecraft): Boolean {
+        val player: LocalPlayer = client.player ?: return false
+        return (player as? IEntityDraggingInformationProvider)?.draggingInformation?.isEntityBeingDraggedByAShip() == true
+    }
+
     // 1.21.1: a key category is a plain translation-key STRING (the modern branch registers a Category object).
     private val category: String = "key.categories.${EurekaMod.MOD_ID}.paths"
 
@@ -303,6 +342,9 @@ object PathKeybinds {
             screenWasUp = false
             refreshKeyLatch(client)
         }
+        // (0.1.4) Controlify's Ship orders press (crouch + D-Right on a ship), read at the tail of the tick, after
+        // Controlify polled the pad at its head. Its context is the crouch on a ship itself, so no gate is needed here.
+        if (PadBridge.backend.shipOrders()) pendingMaster = true
 
         // The one binding polled before the sneak gate, because it must NOT have sneak on it: a broadside is
         // ordered from the wheel, mid-turn, by the person doing the steering, with one key. Read here, ahead of
@@ -349,7 +391,7 @@ object PathKeybinds {
             val routesEdge = keyPressed(client, record)
             if (routesClicked || routesEdge) claimRoutes(client)
         } else if (!pendingFollow && !pendingCrew && !pendingCrewAll && !pendingShow && !pendingBroadside &&
-            !pendingRoutes && !pendingRecord
+            !pendingRoutes && !pendingRecord && !pendingMaster
         ) {
             drainClicks(show, follow, crew, record)
             // Pressed without sneak, so not ours; taken as seen, so sneaking afterwards is not a press of them.
@@ -364,6 +406,7 @@ object PathKeybinds {
         val doBroadside = pendingBroadside
         val doRoutes = pendingRoutes
         val doRecord = pendingRecord
+        val doMaster = pendingMaster
         pendingFollow = false
         pendingCrew = false
         pendingCrewAll = false
@@ -371,6 +414,7 @@ object PathKeybinds {
         pendingBroadside = false
         pendingRoutes = false
         pendingRecord = false
+        pendingMaster = false
 
         // Single presses, not holds: each needs the crosshair on a target, and asking someone to hold a key
         // steady on a ship that is moving relative to them would be the fiddliest part of the whole feature.
@@ -389,8 +433,10 @@ object PathKeybinds {
             PathNetworkingFabric.sendAction(PathNetworkingFabric.ACTION_CREW_ALL)
         }
         if (doShow) toggleShowAll(client)
-        // SHIFT+R, or the pad's crouch + D-Right: the Routes wheel. With CTRL, a recording without one.
+        // SHIFT+R, or the pad's crouch + D-Right ashore: the Routes wheel. With CTRL, a recording without one.
         if (doRoutes) openRadial(RadialMenus.ROUTES)
+        // (0.1.4) The pad's crouch + D-Right on a ship: the ship's orders, the wheel of the four wheels.
+        if (doMaster) openRadial(RadialMenus.MASTER)
         if (doRecord) {
             HelmShift.chord()
             PathNetworkingFabric.sendAction(PathNetworkingFabric.ACTION_RECORD_TOGGLE)
@@ -471,6 +517,7 @@ object PathKeybinds {
         pendingShow = false
         pendingRoutes = false
         pendingRecord = false
+        pendingMaster = false
     }
 
     /**
@@ -528,11 +575,12 @@ object PathKeybinds {
 
     /**
      * Ask the server for a wheel. It answers with what the wheel offers, and RadialScreen opens on that. The
-     * Routes wheel also says which route the Routes List picked, so its Playback and Follow fly that one.
+     * Routes wheel also says which route the Routes List picked, so its Playback and Follow fly that one; so does
+     * (0.1.4) the ship's orders, for the Routes wheel opened from it.
      */
     private fun openRadial(kind: Int) {
         HelmShift.chord()
-        val route = if (kind == RadialMenus.ROUTES) ClientPathState.preferredRouteId else 0L
+        val route = if (kind == RadialMenus.ROUTES || kind == RadialMenus.MASTER) ClientPathState.preferredRouteId else 0L
         PathNetworkingFabric.sendRadialOpen(kind, route)
     }
 

@@ -210,6 +210,16 @@ class CrewDropdown(
         return true
     }
 
+    /**
+     * (0.1.4) Scroll the open list by whole rows wherever the cursor is: the controller's D-pad up / down
+     * ([rows] +1 = up, as a wheel). Returns whether the list is open to take it.
+     */
+    fun scrollBy(rows: Int): Boolean {
+        if (!open) return false
+        scroll = (scroll - rows).coerceIn(0, maxScroll())
+        return true
+    }
+
     private fun inside(mx: Int, my: Int, bx: Int, by: Int, w: Int, h: Int) =
         mx >= bx && mx < bx + w && my >= by && my < by + h
 
