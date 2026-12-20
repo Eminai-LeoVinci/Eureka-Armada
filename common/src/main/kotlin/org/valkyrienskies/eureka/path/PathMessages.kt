@@ -41,7 +41,16 @@ object PathMessages {
          * flash past unreadably. Anything said a single time belongs on [GOOD], [WARN] or [ERROR], which stack
          * and hold for `EurekaConfig.CLIENT.messageSeconds`. This has now been got wrong twice.
          */
-        PROMPT(ChatFormatting.WHITE, 0xFFFFFFFF.toInt())
+        PROMPT(ChatFormatting.WHITE, 0xFFFFFFFF.toInt()),
+
+        /**
+         * (0.1.4) The helm-lost countdown ("Helm lost - sinking in 5"): fed once a second while a ship near the player
+         * rides out her helm-less hold, into the HUD's own countdown slot -- small and faint, in the halt line's style,
+         * where the gunner's line sits -- which lingers a second and a half past each feed. Its text is not a line but a
+         * lang key and a number ([countdown]), so each player reads it in their own language. APPENDED: the ordinal is
+         * on the wire, and an older client reads an unknown one as [GOOD].
+         */
+        COUNTDOWN(ChatFormatting.GRAY, 0xFFD0D0D0.toInt())
     }
 
     /**
@@ -121,6 +130,10 @@ object PathMessages {
         // (halt) The client's own Halting / Halted line, never sent (PathHud.halt). Last, so the topics that go over
         // the wire by their ordinal keep theirs.
         HELM_HALT({ EurekaConfig.MESSAGES.helmHalt }),
+
+        // (0.1.4) The helm-lost countdown (Kind.COUNTDOWN), sent by ShipFoundering. APPENDED after HELM_HALT, for the same
+        // reason: the topic's ordinal is on the wire.
+        HELM_LOST({ EurekaConfig.MESSAGES.helmLost }),
         ;
 
         /** Whether THIS player wants this message. Client-side only -- see the class KDoc. */
@@ -159,7 +172,27 @@ object PathMessages {
             // The topic is deliberately ignored here. This is a client with no HUD channel, so there is
             // nothing to read its preferences off -- and somebody who cannot be filtered is better
             // over-told than silenced.
-            player.displayClientMessage(Component.literal(message).withStyle(kind.formatting), true)
+            player.displayClientMessage(fallbackText(message, kind), true)
         }
     }
+
+    /**
+     * (0.1.4) A [Kind.COUNTDOWN] line as it goes on the wire: the lang [key] and the [seconds] it counts, joined by
+     * COUNTDOWN_JOIN. The client turns it back into its own language with [countdownText].
+     */
+    fun countdown(key: String, seconds: Int): String = key + COUNTDOWN_JOIN + seconds
+
+    /** (0.1.4) A line [countdown] made, read back into a translated line; anything else is shown as it is. */
+    fun countdownText(wire: String): Component {
+        val cut = wire.lastIndexOf(COUNTDOWN_JOIN)
+        if (cut <= 0) return Component.literal(wire)
+        return Component.translatable(wire.substring(0, cut), wire.substring(cut + 1))
+    }
+
+    /** What the action bar shows for [message] when the HUD channel is not there: a countdown translated, the rest as it is. */
+    fun fallbackText(message: String, kind: Kind): Component =
+        if (kind == Kind.COUNTDOWN) countdownText(message).copy().withStyle(kind.formatting)
+        else Component.literal(message).withStyle(kind.formatting)
+
+    private const val COUNTDOWN_JOIN = '|'
 }

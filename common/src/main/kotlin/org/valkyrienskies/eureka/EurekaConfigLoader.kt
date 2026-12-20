@@ -305,7 +305,15 @@ object EurekaConfigLoader {
             // the first numbers (200, 120, 280) from a test build move too.
             DefaultsChange(10, server(EurekaConfig.Server::followBreakRange, old = 200.0)),
             DefaultsChange(10, server(EurekaConfig.Server::followBreakDepth, old = 120.0)),
-            DefaultsChange(10, server(EurekaConfig.Server::followBreakHeight, old = 280.0))
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakHeight, old = 280.0)),
+            // 0.1.4 (12-14): 11 is the 1.21.x Auto-Shipwright waterline change (assemblerFloaterDraftShare 0.3 -> 0.5).
+            // 1.20.1 keeps its own floater count and has no such setting, so the number is held here empty: numbers are
+            // never reused, and a file stamped 11 by a later 1.20.1 build must mean the same thing.
+            DefaultsChange(11),
+            // 0.1.4 (12-16): a ship whose last helm goes holds for 5 s, not 15, counted down above the hotbar, before she
+            // sinks or falls -- every vessel, a pirate whose wheel breaks while her crew lives included. A server global,
+            // read off "server" alone, so one entry. Same number in every tree.
+            DefaultsChange(12, server(EurekaConfig.Server::helmlessGraceSeconds, old = 15.0))
         )
     }
 

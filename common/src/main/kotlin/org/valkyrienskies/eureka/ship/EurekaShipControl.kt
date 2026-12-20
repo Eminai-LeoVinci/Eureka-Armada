@@ -1152,6 +1152,21 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                 // (N19/N20 review) With the physics level, for the hulls bound to her (floatMembers).
                 holdAfloat(physShip, physLevel)
             } else {
+                // (0.1.4) The splash: a falling founder has just met water (ShipFoundering's per-tick probe). Her drain goes
+                // straight to the end, so she never bobs back up on her own wood, and her descent is cut over SPLASH_TICKS
+                // (the D06 pattern, on the vertical alone: 15 ticks leave 10%). From there she sinks under the same
+                // drained factor, downforce and fluid drag as any foundering boat, so her sinking speed is a boat's.
+                if (founderSplash) {
+                    founderSplash = false
+                    founderRamp = 1.0
+                    founderSplashLeft = SPLASH_TICKS
+                }
+                if (founderSplashLeft > 0) {
+                    founderSplashLeft--
+                    physShip.applyInvariantForce(
+                        Vector3d(0.0, -min(physShip.velocity.y(), 0.0) * physShip.mass * SPLASH_STEP / PHYS_DT, 0.0)
+                    )
+                }
                 if (founderInWater) {
                     founderRamp = min(
                         1.0,
@@ -1207,6 +1222,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // wheel loss seeds it afresh. Her grace is hers again, too.
         founderInWater = false
         graceSpent = false
+        // (0.1.4) And any splash still pending or running: a wheel set on a hull the instant she hit the water owes it nothing.
+        founderSplash = false
+        founderSplashLeft = 0
         // A claimed prize keeps no dip: the pirate manager sets it only while a hold runs.
         founderDip = 0.0
         founderNoHold = false
@@ -2983,8 +3001,18 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
 
     var helms = 0 // Amount of helms
         set(v) {
+            // (0.1.4) A hull that has had a wheel keeps her control for good ([governed]). Read off the OLD count as well as
+            // the new one: Jackson writes the saved field straight in (setters are invisible to it), so a ship loaded from
+            // an older save is marked by the very step that takes her last wheel away, before deleteIfEmpty looks.
+            if (field > 0 || v > 0) governed = true
             field = v; deleteIfEmpty()
         }
+
+    // (0.1.4) Whether this hull has ever had a wheel aboard. A governed hull keeps this control when her last wheel goes, so
+    // she founders, latches a wreck and comes apart like any other: a hull with no floaters, balloons or anchors used to
+    // lose it to deleteIfEmpty the moment her wheel broke, and was left a bare VS2 body that sank or floated on its own
+    // and never broke up (12-16, the uncategorized vessel on the seabed). PERSISTED. Game thread only.
+    var governed = false
 
     // How many of those helms are pirate-marked wheels. Nonzero means this hull is a raider, which is the
     // only thing the damage repercussions need to know to pick her thresholds (ShipIntegrity.band) -- and
@@ -3293,6 +3321,25 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     // Cleared if she is ever mended back over the line, so a second fall strikes again.
     @Volatile var freefallStruck = false
 
+    // (0.1.4) What she was when her last wheel went, judged once by ShipFoundering on its first pass over her helm-less
+    // (within a second of the loss) and PERSISTED, so a restart does not judge her again from wherever she has got to.
+    // [founderBare]: an uncategorized hull -- no floaters, balloons, engines, anchors or ballast, nor any VS2 block (1.20.1
+    // has no submarines to exempt). She gets no countdown and is never taken apart on land (a debug test hull stays a
+    // ship until a player removes her); in the water she sinks and wrecks like any other. [founderAirship]: she was
+    // flying as an airship (her category frozen at her last healthy tick), so the countdown says she falls rather than
+    // sinks. Cleared, with [founderJudged], when a wheel answers again. Game thread only.
+    var founderJudged = false
+    var founderBare = false
+    var founderAirship = false
+
+    // (0.1.4) Set by ShipFoundering's per-tick probe the tick a FALLING founder meets water (an airship dropping into the
+    // sea), read and cleared by the next physics tick: her drain jumps to the end (no bob back up) and her descent is cut
+    // over SPLASH_TICKS, after which she sinks as any foundering boat does. Not saved: a splash is one moment.
+    @JsonIgnore @Volatile var founderSplash = false
+
+    // (0.1.4) Physics ticks of that splash cut still to run. Physics thread only.
+    @JsonIgnore private var founderSplashLeft = 0
+
     // Engine fuel-tank aggregate for the helm's "Engine Power: X%" readout. Each engine reports its fuel level
     // (a 0..1 fraction of a full fuel slot) once per tick via [reportEngineFuel]; onServerTick averages last
     // tick's reports into [engineFuelPercent] (0..100). Double-buffered (accum vs accumNext) so the value is
@@ -3315,7 +3362,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     }
 
     private fun deleteIfEmpty() {
-        if (helms <= 0 && floaters <= 0 && anchors <= 0 && balloons <= 0) {
+        // (0.1.4) Not on a hull that has had a wheel ([governed]): her foundering, the wreck latch and the teardown all live
+        // on this control, so a hull of plain blocks whose wheel broke must keep it to go down and break up.
+        if (helms <= 0 && floaters <= 0 && anchors <= 0 && balloons <= 0 && !governed) {
             ship?.removeAttachment(EurekaShipControl::class.java)
         }
     }

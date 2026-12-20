@@ -98,6 +98,13 @@ object PirateShips {
     /** berthId -> the deadline for its vanished wheel to report back before the vanishing is a conquest. */
     private val vanished = HashMap<Long, Long>()
 
+    /**
+     * (0.1.4) Those of [vanished] whose wheel was still BLACK as it went -- broken while her crew lived (shot out, or struck
+     * as she went ungoverned), not the white wheel of a crew killed. Such a break opens no conquest window: she is left
+     * to ShipFoundering's helm-less hold and countdown, and goes down as a wreck. Kept beside [vanished] and cleared with it.
+     */
+    private val vanishedBroken = HashSet<Long>()
+
     // -1 = never, and the guard tests for it explicitly. NOT Long.MIN_VALUE: `now - MIN_VALUE` overflows
     // negative, which made the cooldown check refuse every wake-up the manager ever attempted -- the
     // countdown expired, nothing assembled, and the zone quietly re-armed. Found in the first field test.
@@ -170,6 +177,7 @@ object PirateShips {
         reports[berthId] = Report(pos, shipId, level.gameTime, helm)
         // A report is life: whatever vanished, it was a relocation, not a break.
         vanished.remove(berthId)
+        vanishedBroken.remove(berthId)
 
         // Remember where she IS, in the world, for the ring to be drawn at once she stops reporting. A
         // wheel's own address is a shipyard one the moment she assembles, so it is the transformed centre
@@ -1103,11 +1111,32 @@ object PirateShips {
      * tell a conquest from an assembly relocating the block -- so this opens a short grace, and the
      * relocated wheel clearing it by reporting from its new address is the disambiguation. A wheel that
      * stays silent past the grace was BROKEN, and that is the conquest.
+     *
+     * (0.1.4) [broken]: the wheel was still BLACK as it went, her crew alive -- shot out, or struck as she went
+     * ungoverned, as no hand can break a black wheel. That is no conquest: no window opens, and the hull is left to
+     * every vessel's helm-less hold and countdown, then goes down as a wreck. Only the white wheel of a crew killed
+     * opens the window, as it always has.
      */
-    fun helmVanished(level: ServerLevel, pos: BlockPos) {
+    fun helmVanished(level: ServerLevel, pos: BlockPos, broken: Boolean = false) {
         if (!EurekaConfig.SERVER.pirateShipsEnabled) return
         val berthId = reports.entries.firstOrNull { it.value.helmPos == pos }?.key ?: return
-        vanished.putIfAbsent(berthId, level.gameTime + VANISH_GRACE_TICKS)
+        // A black wheel over a crew already all dead is the crew's conquest all the same, a beat before the crew watch
+        // (once a second) turned it white: it opens the window as the white wheel would. No crew records at all (a
+        // set-mark'd test wheel) has no crew to kill, so it stays a broken wheel.
+        val crewAlive = reports[berthId]?.let { livingCrew(level, it.helm) != 0 } ?: true
+        if (vanished.putIfAbsent(berthId, level.gameTime + VANISH_GRACE_TICKS) == null) {
+            if (broken && crewAlive) vanishedBroken.add(berthId) else vanishedBroken.remove(berthId)
+        }
+    }
+
+    /**
+     * (0.1.4) Whether ship [shipId] has just lost a WHITE wheel that has yet to be judged a conquest (within
+     * VANISH_GRACE_TICKS): ShipFoundering stands aside for her until conquer() opens the window, so she is not counted
+     * down as a helm-less ship for the half second in between. A black wheel broken is never waited on.
+     */
+    fun awaitingConquest(shipId: Long): Boolean {
+        if (vanished.isEmpty()) return false
+        return vanished.keys.any { it !in vanishedBroken && reports[it]?.shipId == shipId }
     }
 
     private fun tickVanished(level: ServerLevel, now: Long) {
@@ -1116,7 +1145,7 @@ object PirateShips {
             val (berthId, deadline) = iterator.next()
             if (now < deadline) continue
             iterator.remove()
-            conquer(level, berthId, now)
+            conquer(level, berthId, now, broken = vanishedBroken.remove(berthId))
         }
     }
 
@@ -1126,8 +1155,13 @@ object PirateShips {
      * assembled hull is HELD for the conquest window: afloat and upright, settling a little by her size, with a
      * countdown. Placing any helm inside the window claims her (the pirate wheel is gone, so the placement ban
      * has already lifted) once her hull is above the integrity line; letting it close cuts her loose to founder.
+     *
+     * (0.1.4, 12-16) The window is for the white wheel alone. A [broken] one -- black, her crew alive -- is no
+     * conquest: the site still goes to its regeneration wait and her stores to a ration, but no hold opens and nothing
+     * is latched here. She is ShipFoundering's at once, like any vessel that lost her wheel: the five-second hold with
+     * its countdown, then she sinks (or falls, an airship) and wrecks, shatter and all.
      */
-    private fun conquer(level: ServerLevel, berthId: Long, now: Long) {
+    private fun conquer(level: ServerLevel, berthId: Long, now: Long, broken: Boolean = false) {
         val store = PirateStore.get(level)
         val berth = store.berth(berthId) ?: return
         berth.state = PirateStore.REGEN_WAIT
@@ -1165,12 +1199,26 @@ object PirateShips {
         // gets the window to come and claim her. wreckPirateHoldNeedsPlayer brings back the old rule, which held
         // her only for a boarder standing on her as the wheel went; under it a prize nobody boarded is a wreck,
         // and ShipFoundering has her on its very next pass.
-        val held = loaded != null &&
+        val held = !broken && loaded != null &&
             (!EurekaConfig.SERVER.wreckPirateHoldNeedsPlayer || ShipCrew.aboard(level, loaded).isNotEmpty())
         if (held) store.frozenShips[shipId] = now + freezeTicks()
         store.markDirty()
         loaded?.let {
             ShipFollows.stopShip(it)
+            // (0.1.4) A black wheel broken: none of the conquest's flags. ShipFoundering holds her, counts her down and
+            // sinks her; the wreck latch takes her once the sea has her.
+            // Where no hold follows -- she is already a wreck (the strike latched it by the players' line, or will on the
+            // next pass), or the grace is off -- her physics' pending window is ended here, as for an unboarded prize:
+            // left armed it held her afloat or in the air for its full three seconds, with no countdown, before she fell.
+            if (broken) {
+                val c = it.getAttachment(EurekaShipControl::class.java)
+                if (c != null && (c.wrecked || !EurekaConfig.SERVER.helmlessGraceEnabled ||
+                        (EurekaConfig.SERVER.wreckBurialEnabled && ShipIntegrity.freefall(c)))
+                ) {
+                    c.founderNoHold = true
+                }
+                return@let
+            }
             // The window is a HOLD, not a freeze: she keeps riding the water, settling a little by her size,
             // or hangs in the air -- the break only starts the clock. The first cut set isStatic and the user
             // watched a "conquered" ship stand rigid as if disassembled.
@@ -1203,6 +1251,7 @@ object PirateShips {
             }
         }
         when {
+            broken -> logger.debug("black wheel broken on ship {}, her crew alive; no conquest, she founders", shipId)
             held -> logger.debug("wheel broken on ship {}; conquest window open", shipId)
             loaded == null -> logger.debug("wheel broken on ship {}, not loaded; no hold opened", shipId)
             else -> logger.debug("wheel broken on ship {} with nobody aboard; she goes down where she is", shipId)
@@ -1408,6 +1457,8 @@ object PirateShips {
      * last 5. Not on the tick the hold opens, which has its own line. Never in Peaceful (12-08 request: no
      * countdowns there): the opening line already says how long she holds and how to claim her, and the window and
      * the claim run exactly as they always have.
+     * (0.1.4) Only a white wheel's window has these lines now; a black wheel broken gets ShipFoundering's countdown
+     * above the hotbar instead (Helm lost - sinking in 5).
      */
     private fun countDown(level: ServerLevel, ship: LoadedServerShip, ticksLeft: Long) {
         if (ticksLeft % 20L != 0L || ticksLeft >= freezeTicks() || peaceful(level)) return
@@ -1972,6 +2023,7 @@ object PirateShips {
             reports.remove(berthId)
             countdowns.remove(berthId)
             vanished.remove(berthId)
+            vanishedBroken.remove(berthId)
         }
         if (doomed.isNotEmpty()) store.markDirty()
         return doomed.map { it.second }
@@ -2051,6 +2103,7 @@ object PirateShips {
         chases.clear()
         mendWarned.clear()
         vanished.clear()
+        vanishedBroken.clear()
         levelTicks.clear()
         peacefulCrewTold.clear()
         lastAssemblyAt = -1L

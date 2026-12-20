@@ -9,6 +9,7 @@ import net.minecraft.core.registries.Registries
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.tags.FluidTags
 import net.minecraft.tags.TagKey
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.Clearable
@@ -17,14 +18,18 @@ import net.minecraft.world.entity.decoration.LeashFenceKnotEntity
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.BaseFireBlock
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.CandleCakeBlock
 import net.minecraft.world.level.block.ChestBlock
+import net.minecraft.world.level.block.SimpleWaterloggedBlock
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.ChestType
 import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.SnowLayerBlock
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.state.BlockState
-import net.minecraft.world.level.block.state.properties.BlockStateProperties
+import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.phys.AABB
 import org.joml.AxisAngle4d
 import org.joml.Matrix4d
@@ -435,8 +440,16 @@ object ShipAssembler {
      * A double chest moves as a PAIR and only as far as the shyer half can go. Letting the two halves fall
      * independently would tear the pair in two -- one block of a two-block thing, with the contents of both
      * behind whichever half kept the block entity.
+     *
+     * (0.1.4) Underwater a chest lands waterlogged as the water it fell into was, and the cell it fell out of goes back
+     * to the sea when it was the sea's before the wreck came ([wet]): relocateBlock leaves air there, an air bubble on
+     * the seabed.
      */
-    private fun settleCargo(level: ServerLevel, placed: Set<Triple<BlockPos, BlockPos, BlockState>>) {
+    private fun settleCargo(
+        level: ServerLevel,
+        placed: Set<Triple<BlockPos, BlockPos, BlockState>>,
+        wet: Set<BlockPos> = emptySet()
+    ) {
         val floor = level.minBuildHeight + 1
         val moved = HashSet<BlockPos>()
 
@@ -465,23 +478,59 @@ object ShipAssembler {
             if (drop <= 0) continue
 
             for (half in halves) {
-                level.relocateWithPoi(half, half.below(drop), true, null, Rotation.NONE)
+                val to = half.below(drop)
+                val landsWet = level.getFluidState(to).`is`(FluidTags.WATER)
+                level.relocateWithPoi(half, to, true, null, Rotation.NONE)
+                val landed = level.getBlockState(to)
+                if (landed.hasProperty(BlockStateProperties.WATERLOGGED) &&
+                    landed.getValue(BlockStateProperties.WATERLOGGED) != landsWet
+                ) {
+                    level.setBlock(to, landed.setValue(BlockStateProperties.WATERLOGGED, landsWet), Block.UPDATE_ALL)
+                }
+                if (half in wet) level.setBlock(half, Blocks.WATER.defaultBlockState(), Block.UPDATE_ALL)
                 moved.add(half)
             }
         }
     }
 
-    /** How far [pos] can fall before something stops it: open air and water are not something. */
+    /**
+     * How far [pos] can fall before something stops it: open air and water are not something.
+     * (0.1.4) Nor kelp or seagrass, but a WATERLOGGED block with a shape is: a wreck's own slabs and fences come out
+     * waterlogged underwater now, and a chest falling through them would overwrite them.
+     */
     private fun fallDistance(level: ServerLevel, pos: BlockPos, floor: Int): Int {
         var drop = 0
         val cursor = BlockPos.MutableBlockPos()
         while (pos.y - drop - 1 >= floor) {
             cursor.set(pos.x, pos.y - drop - 1, pos.z)
             val below = level.getBlockState(cursor)
-            if (!below.isAir && below.fluidState.isEmpty) break
+            if (!below.isAir && (below.fluidState.isEmpty || !below.getCollisionShape(level, cursor).isEmpty)) break
             drop++
         }
         return drop
+    }
+
+    /**
+     * (0.1.4) A hull taken apart underwater: every one of her blocks written where the world had water ([wet]) gets the
+     * water back. A waterloggable block is waterlogged through its own placeLiquid, which is also what puts out a
+     * campfire (and plays its hiss) or a candle; a lit candle cake is put out by hand, as it holds no water; fire is
+     * drowned; and a cell the block updates left empty (a torch that lost its wall) is the sea's again. Without this a
+     * sunk hull's slabs, fences and stairs came out dry, little pockets of air on the seabed, and her fires burned on.
+     */
+    private fun drownBlocks(level: ServerLevel, wet: Set<BlockPos>) {
+        val water = Fluids.WATER.getSource(false)
+        for (pos in wet) {
+            val state = level.getBlockState(pos)
+            val block = state.block
+            when {
+                state.isAir || block is BaseFireBlock ->
+                    level.setBlock(pos, Blocks.WATER.defaultBlockState(), Block.UPDATE_ALL)
+                block is SimpleWaterloggedBlock && state.hasProperty(BlockStateProperties.WATERLOGGED) ->
+                    if (!state.getValue(BlockStateProperties.WATERLOGGED)) block.placeLiquid(level, pos, state, water)
+                block is CandleCakeBlock && state.getValue(CandleCakeBlock.LIT) ->
+                    level.setBlock(pos, state.setValue(CandleCakeBlock.LIT, false), Block.UPDATE_ALL)
+            }
+        }
     }
 
     /** The world Y of the lowest corner of the ship's block box through [m]. */
@@ -513,6 +562,12 @@ object ShipAssembler {
      * down coming apart where it fell. A wreck MERGES with the ground -- see [WRECK_DISCARD] and
      * [WRECK_PRESERVE] -- rather than stamping a ship-shaped hole into it. It defaults false, so every
      * existing caller keeps the exact behaviour it had.
+     *
+     * (0.1.4) [drown]: she is coming apart underwater, so every block written where the world had water is
+     * waterlogged afterwards ([drownBlocks]); a hull on land has no water under her blocks, so it never matters there.
+     * [crash]: the land crash of a helm-less ship -- no roll, no burial, nothing struck off by tag, but the wreck
+     * shatter chances in full on her bottom half (by world height, as she lies) and crashTopShatterScale of them on her
+     * top half, sail blocks no line names rolling at the wood line's chance. Her chests settle as a wreck's do.
      */
     fun unfillShip(
         level: ServerLevel,
@@ -522,7 +577,9 @@ object ShipAssembler {
         wreck: Boolean = false,
         burialFraction: Double = 0.0,
         maxSink: Int = 0,
-        rollDegrees: Int = 0
+        rollDegrees: Int = 0,
+        drown: Boolean = false,
+        crash: Boolean = false
     ): Boolean {
         val rotation: Rotation = ship.transform.shipToWorldRotation
             .let(::AxisAngle4d)
@@ -538,6 +595,8 @@ object ShipAssembler {
         // blocks would silently delete the top of someone's build, and clamping them would fuse it into a slab.
         // The rotation is snapped to 90* here, so the ship's block AABB through this matrix is exact.
         val bounds = ship.shipAABB
+        // (0.1.4) The world height that splits a crashing hull into the half that ground into the land and the half above.
+        var crashMidY = Double.NaN
         if (bounds != null) {
             val probe = Vector3d()
             var lowest = Double.MAX_VALUE
@@ -556,6 +615,7 @@ object ShipAssembler {
             ) {
                 return false
             }
+            crashMidY = (lowest + highest) / 2.0
         }
 
         ship.isStatic = true
@@ -656,7 +716,13 @@ object ShipAssembler {
         // something the world would rather keep. Collected rather than cleared in place, because the walk
         // below is reading the very chunk sections a clear would rewrite.
         val discarded = ArrayList<BlockPos>()
-        val shatter = if (wreck) WreckDamage.rules() else emptyList()
+        val shatter = if (wreck || crash) WreckDamage.rules() else emptyList()
+        // (0.1.4) The land crash's two halves, and the sails it rolls as wood.
+        val crashTopScale = EurekaConfig.SERVER.crashTopShatterScale.coerceIn(0.0, 1.0)
+        val crashSails = if (crash) WreckDamage.sailBlocks() else emptySet()
+        val crashSailPercent = if (crash) WreckDamage.woodPercent(shatter) else 0
+        // (0.1.4) Where the world had water under one of her blocks, for drownBlocks.
+        val wet = HashSet<BlockPos>()
 
         ship.activeChunksSet.forEach { chunkX, chunkZ ->
             val chunk = level.getChunk(chunkX, chunkZ)
@@ -689,6 +755,15 @@ object ShipAssembler {
 
                             val inWorldBlockPos = BlockPos(inWorldPos.x.toInt(), inWorldPos.y.toInt(), inWorldPos.z.toInt())
 
+                            // (0.1.4) The land crash: her bottom half ground away as she settled, her top half a little.
+                            if (crash && !wreck) {
+                                val scale = if (inWorldPos.y + 0.5 < crashMidY) 1.0 else crashTopScale
+                                if (WreckDamage.crashShatters(state, shatter, level.random, scale, crashSails, crashSailPercent)) {
+                                    discarded.add(inShipPos)
+                                    continue
+                                }
+                            }
+
                             // The one place the world ever beats the ship. Everything else it lands on --
                             // sand, gravel, stone, water -- gives way, and that giving way is the burial.
                             if (wreck && level.getBlockState(inWorldBlockPos).`is`(WRECK_PRESERVE)) {
@@ -696,6 +771,8 @@ object ShipAssembler {
                                 continue
                             }
 
+                            // (0.1.4) Read before the write below overwrites it: was this the sea's?
+                            if (drown && level.getFluidState(inWorldBlockPos).`is`(FluidTags.WATER)) wet.add(inWorldBlockPos)
                             toUpdate.add(Triple(inShipPos, inWorldBlockPos, state))
                             level.relocateWithPoi(inShipPos, inWorldBlockPos, false, null, rotation)
                         }
@@ -726,7 +803,10 @@ object ShipAssembler {
             updateBlock(level, triple.first, triple.second, triple.third)
         }
 
-        if (wreck) settleCargo(level, toUpdate)
+        // (0.1.4) The water back into her, before her chests settle through it.
+        if (wet.isNotEmpty()) drownBlocks(level, wet)
+
+        if (wreck || crash) settleCargo(level, toUpdate, wet)
 
         // A sunk ship's engines are cold ones. Done HERE, on the world copy, rather than in the shipyard
         // before the move: relocateBlock rebuilds the block entity from a saved tag, so anything doused on
