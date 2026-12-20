@@ -454,7 +454,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
      * Where this ship keeps its articles: the SHIPYARD block position of the crew-station helm, packed with
      * `BlockPos.asLong()`, or [NO_CREW_STATION].
      *
-     * A ship may carry any number of helms and all of them steer; exactly one holds the crew, so bolting on
+     * A ship may carry up to three helms (0.1.4, HelmCap) and all of them steer; exactly one holds the crew, so bolting on
      * more wheels can never buy more berths. Claimed by the helm that assembles the ship, which is the "first
      * helm wins" rule stated plainly.
      *

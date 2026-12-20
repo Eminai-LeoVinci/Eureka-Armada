@@ -139,5 +139,8 @@ object ShipBearing {
         return "$index/$total"
     }
 
+    /** (0.1.4) The "of 8" half of a packed int, for the helm cap's note; 0 wherever [unpackNumber] reads null. */
+    fun unpackTotal(code: Int): Int = if (unpackNumber(code) == null) 0 else code and NUMBER_MAX
+
     // endregion
 }

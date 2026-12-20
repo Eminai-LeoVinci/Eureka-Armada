@@ -87,6 +87,7 @@ import org.valkyrienskies.eureka.ship.VerticalTuning
 import org.valkyrienskies.eureka.ship.ShipIntegrity
 import org.valkyrienskies.eureka.ship.HandlingMode
 import org.valkyrienskies.eureka.ship.HandlingModes
+import org.valkyrienskies.eureka.ship.HelmCap
 import org.valkyrienskies.eureka.util.BuoyancyMath
 import org.valkyrienskies.eureka.util.EurekaAssembler
 import org.valkyrienskies.eureka.util.HullFreeboard
@@ -848,7 +849,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     /**
      * Whether this is the wheel a ship's articles are kept at.
      *
-     * A ship can carry any number of helms and all of them steer, but exactly one holds the crew, so adding
+     * A ship can carry up to three helms (0.1.4, HelmCap) and all of them steer, but exactly one holds the crew, so adding
      * wheels can never add berths. Claimed by the helm that assembles the ship, which makes "the first one" the
      * simple rule the feature was asked for. If that helm is destroyed the ship has no crew station at all
      * until someone aims at another wheel and presses the crew key, which is the moment the articles are
@@ -1901,6 +1902,24 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
                     it,
                     "This hull answers to its pirate wheel -- break it before the ship can be yours.",
                     PathMessages.Kind.ERROR
+                )
+            }
+            return
+        }
+
+        // (0.1.4) The helm cap (HelmCap): a hull with more helms than a ship may carry is not raised. Before anything is
+        // changed or charged, like the seal check below, and for the same reason the menu closes and it is said in chat:
+        // the fix is to go and break helms. Not on a bottle's release (knownBlocks): that is an existing ship coming back,
+        // whatever she carried when she went in, and a refusal would strand her blocks in the world with the bottle spent.
+        // A pirate's own wake is held to it too -- her hull is authored with one wheel, so this is only the backstop.
+        if (knownBlocks == null && helmCount > HelmCap.MAX_HELMS_PER_SHIP) {
+            if (player != null) {
+                (player as? ServerPlayer)?.closeContainer()
+                player.displayClientMessage(HelmCap.assemblyRefusal(helmCount), false)
+            } else {
+                logger.warn(
+                    "pirate hull at {} has {} helms (cap {}) -- not assembled; re-author it with /vs pirate capture",
+                    blockPos, helmCount, HelmCap.MAX_HELMS_PER_SHIP
                 )
             }
             return
