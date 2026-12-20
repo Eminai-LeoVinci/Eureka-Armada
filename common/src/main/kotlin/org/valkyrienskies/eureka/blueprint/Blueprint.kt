@@ -60,6 +60,7 @@ object Blueprint {
     private const val BLOCKS_KEY = "vs_eureka:blueprint_blocks"
     private const val ITEMS_KEY = "vs_eureka:blueprint_items"
     private const val MASS_KEY = "vs_eureka:blueprint_mass"
+    private const val FLOATERS_KEY = "vs_eureka:blueprint_floaters"
     private const val TOP_SPEED_KEY = "vs_eureka:blueprint_top_speed"
     private const val PROFILE_KEY = "vs_eureka:blueprint_profile"
     private const val CENSUS_KEY = "vs_eureka:blueprint_census"
@@ -143,6 +144,8 @@ object Blueprint {
         tag.putInt(BLOCKS_KEY, manifest.blocks)
         tag.putInt(ITEMS_KEY, manifest.items)
         tag.putDouble(MASS_KEY, manifest.mass)
+        // (0.1.4) The floaters the Auto-Shipwright fits her with, worked out here off her blocks (the client has only her mass).
+        tag.putInt(FLOATERS_KEY, manifest.floatersToRideDry)
         // Rated here rather than on the page's own numbers: top speed reads the settings block for the
         // vessel's category, and a client has no business deciding what a hull it has never seen will be.
         tag.putDouble(TOP_SPEED_KEY, manifest.topSpeed)
@@ -180,6 +183,8 @@ object Blueprint {
         val blocks: Int,
         val items: Int,
         val mass: Double,
+        /** (0.1.4) Floaters the Auto-Shipwright fits her with, from the server at drafting; -1 on a page drawn before. */
+        val floaters: Int,
         /** Estimated top speed in m/s, rated on the server at drafting. */
         val topSpeed: Double,
         /** BOAT / AIRSHIP / SUBMARINE, as the hull will classify once built. */
@@ -251,6 +256,7 @@ object Blueprint {
             blocks = tag.getIntOr(BLOCKS_KEY, 0),
             items = tag.getIntOr(ITEMS_KEY, 0),
             mass = tag.getDoubleOr(MASS_KEY, 0.0),
+            floaters = tag.getIntOr(FLOATERS_KEY, -1),
             topSpeed = tag.getDoubleOr(TOP_SPEED_KEY, 0.0),
             profile = tag.getString(PROFILE_KEY).orElse(null)?.takeIf { it.isNotEmpty() } ?: "BOAT",
             census = census

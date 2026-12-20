@@ -61,6 +61,9 @@ object EurekaAssembler {
     // fast-converging fixpoint; this is a generous cap so it always terminates.
     private const val MAX_SOLVE_ITERATIONS = 32
 
+    // (0.1.4) The fewest floaters Fit Floaters leaves a hull with, so she always reads as a boat.
+    private const val MIN_FLOATERS = 1
+
     sealed interface Outcome
     class Cancelled(val message: Component) : Outcome
     class Applied(
@@ -166,7 +169,8 @@ object EurekaAssembler {
         existingBalloons: Int,
         floaterBonusPercent: Int = 0,
         balloonBonusPercent: Int = 0,
-        balloonReplaceAll: Boolean = false
+        balloonReplaceAll: Boolean = false,
+        plan: BuoyancyMath.FloatPlan? = null,
     ): Outcome {
         val cfg = EurekaConfig.SERVER
 
@@ -212,8 +216,14 @@ object EurekaAssembler {
                 else -> 0
             }
 
+            // (0.1.4) Against what her own blocks float her on, measured at her waterline (BuoyancyMath.FloatPlan): only
+            // what they fall short of. At least one floater, so a hull her wood carries alone still counts as a boat (the
+            // water and hybrid handling go by floaters aboard). Without a plan, the old mass-only count.
             targetF = if (floaterMode) {
-                ceil(BuoyancyMath.recommendedFloaters(finalMass) * floaterBonusMul).toInt()
+                val base = if (plan != null) BuoyancyMath.floatersForVolume(finalMass, plan.volume)
+                else BuoyancyMath.recommendedFloaters(finalMass)
+                // The + % box adds on top of the floor too, so it still does something on a hull her wood carries.
+                ceil(max(MIN_FLOATERS, base) * floaterBonusMul).toInt()
             } else 0
 
             val newPlaceF = min(max(0, targetF - existingFloaters), floaterCandidates.size)

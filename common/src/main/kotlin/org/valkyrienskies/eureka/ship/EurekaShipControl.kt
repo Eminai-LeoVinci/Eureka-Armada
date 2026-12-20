@@ -1368,6 +1368,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         var helmDiveCapable = diveCapable
         var pooledLiquidOverlap = physShip.liquidOverlap
         var pooledAnchorsActive = anchorsActive
+        // (0.1.4) The vessel's float volume: every member the body takes, or -1 once one of them is unmeasured.
+        var pooledVolume = if (floatVolume > 0.0) floatVolume else -1.0
 
         armada?.childShips?.forEach { (childId, childShip) ->
             val childControl = childShip.getAttachment(EurekaShipControl::class.java)
@@ -1392,6 +1394,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             // Eureka block drops its attachment, and leaving it out here would make it dead weight hanging off
             // one side -- which is exactly the off-centre load this whole design exists to avoid.
             body.add(childPhys)
+            val childVolume = childControl?.floatVolume ?: -1.0
+            pooledVolume = if (pooledVolume > 0.0 && childVolume > 0.0) pooledVolume + childVolume else -1.0
 
             if (childControl == null) return@forEach
             armadaMembers.add(childControl)
@@ -1416,6 +1420,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         for (member in armadaMembers) totalEngines += member.engines
         pooledEngines = totalEngines
         pooledMass = body.mass
+        pooledFloatVolume = pooledVolume
 
         // Anchors hold the VESSEL, so one dropped anywhere in the armada holds all of it -- see [armadaAnchored].
         val armadaAnchored = pooledAnchorsActive > 0
@@ -1757,8 +1762,14 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // floaters' share is the boosted one she floats on, and the balloons' lift the boosted, engine-capped force
         // above, so the floater counts the Auto-Shipwright fits and /vs get-ship-weight asks for give that draft.
         val floaterAdded = BuoyancyMath.floaterFactor(pooledFloaters, mass)
-        val floatFactor = 1.0 + floaterAdded +
-            (if (flightOff) BuoyancyMath.balloonFloat(balloonForceProvided, mass * -GRAVITY, floaterAdded) else 0.0)
+        // (0.1.4) Toward the float her own blocks need at her measured waterline, once a 0.1.4 assembly has measured her.
+        // The vessel's volume against the vessel's mass: a welded formation floats on every hull's blocks.
+        val wanted = if (pooledVolume > 0.0) BuoyancyMath.balloonWanted(mass, pooledVolume) else null
+        val floatFactor = 1.0 + floaterAdded + (
+            if (!flightOff) 0.0
+            else if (wanted != null) BuoyancyMath.balloonFloat(balloonForceProvided, mass * -GRAVITY, floaterAdded, wanted)
+            else BuoyancyMath.balloonFloat(balloonForceProvided, mass * -GRAVITY, floaterAdded)
+            )
         // Kept for a hold, should her wheel go: her own float, never the dive's neutral factor (N27). Dived, she keeps
         // neutral instead, which the hold reads as no float of her own to settle on: she hangs at her depth as the
         // dive held her, rather than taking her surface float fully under and shooting up (12-08 review).
@@ -3556,6 +3567,20 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     // halves are measured against these, never against the live shipAABB, which shrinks as she is shot away.
     var damageBandMinY = 0
     var damageBandHeight = 0
+
+    // (0.1.4) What her own blocks float her on, measured at assembly (BuoyancyMath.FloatPlan): m^3 of her solid blocks under
+    // the Auto-Shipwright's waterline, and under her freeboard less the deck guard. -1 until a 0.1.4 assembly measures her,
+    // and every reader then falls back to the old mass-only counts.
+    var floatVolume = -1.0
+    var floodVolume = -1.0
+
+    // (0.1.4) Her block count when that was measured: built onto or shot away by a tenth since, she is measured again
+    // (ShipHelmBlockEntity), and a hull from before 0.1.4 (-1) is measured on her first tick.
+    var floatBlocks = -1
+
+    // (0.1.4) The whole vessel's float volume, gathered in physTick with her mass: her own, plus every welded member's;
+    // -1 when any of them is unmeasured, NaN before the first gather.
+    @JsonIgnore @Volatile private var pooledFloatVolume = Double.NaN
 
     // Every counted loss not yet repaired, interleaved [shipyard pos, weight as double bits, ...], so that a
     // block put back exactly where one was lost repairs exactly that loss and nothing else. Saved; the index

@@ -311,7 +311,12 @@ object EurekaConfigLoader {
             // the first numbers (200, 120, 280) from a test build move too.
             DefaultsChange(10, server(EurekaConfig.Server::followBreakRange, old = 200.0)),
             DefaultsChange(10, server(EurekaConfig.Server::followBreakDepth, old = 120.0)),
-            DefaultsChange(10, server(EurekaConfig.Server::followBreakHeight, old = 280.0))
+            DefaultsChange(10, server(EurekaConfig.Server::followBreakHeight, old = 280.0)),
+            // 0.1.4 (12-14): the Auto-Shipwright's waterline from 30% to 50% of her side, calibrated on the hand-tuned
+            // pirate hulls. Real here too (1.21.11 has the new floater maths); 1.20.1 keeps its hand-tuned floaters and
+            // takes this number as an empty DefaultsChange(11). Kept real because a server can carry its config file
+            // between Minecraft versions.
+            DefaultsChange(11, server(EurekaConfig.Server::assemblerFloaterDraftShare, old = 0.3)),
         )
     }
 
