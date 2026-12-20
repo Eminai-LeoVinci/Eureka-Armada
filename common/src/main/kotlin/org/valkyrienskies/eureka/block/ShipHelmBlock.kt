@@ -39,6 +39,7 @@ import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.pirate.PirateShips
 import org.valkyrienskies.eureka.ship.EurekaShipControl
+import org.valkyrienskies.eureka.ship.HelmCap
 import org.valkyrienskies.eureka.util.DirectionalShape
 import org.valkyrienskies.eureka.util.RotShapes
 import org.valkyrienskies.mod.common.ValkyrienSkiesMod
@@ -286,6 +287,21 @@ class ShipHelmBlock(properties: Properties, val woodType: IWoodType) : BaseEntit
                         PathMessages.Kind.ERROR
                     )
                 }
+                return null
+            }
+        }
+        // (0.1.4) The helm cap (HelmCap): a ship carrying MAX_HELMS_PER_SHIP helms takes no more, and an older ship
+        // already over it keeps hers and takes no more either. Asked on BOTH sides, unlike the pirate gate above: a
+        // refusal from the server alone still lets the client predict the placement, which plays the sound and takes
+        // the wheel off the stack until something resyncs it (ShipHelmBlockItem.place does, as a safety net). The
+        // client counts the ship's own chunks as the server does, so it refuses first -- no ghost wheel, nothing used
+        // up -- and the server says why. Loose blocks are not a ship yet: their assembly is what counts them.
+        val onShip = level.getLoadedShipManagingPos(ctx.clickedPos)
+        if (onShip != null) {
+            val aboard = HelmCap.helmsOn(level, onShip)
+                ?: (onShip as? LoadedServerShip)?.getAttachment<EurekaShipControl>()?.helms
+            if (aboard != null && aboard >= HelmCap.MAX_HELMS_PER_SHIP) {
+                (ctx.player as? ServerPlayer)?.displayClientMessage(HelmCap.placeRefusal(aboard), true)
                 return null
             }
         }

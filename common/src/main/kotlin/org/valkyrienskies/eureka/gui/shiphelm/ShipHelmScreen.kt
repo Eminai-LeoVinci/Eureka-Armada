@@ -21,6 +21,7 @@ import org.valkyrienskies.eureka.crew.CrewRoll
 import org.valkyrienskies.eureka.crew.HelmNames
 import org.valkyrienskies.eureka.ship.ControlProfile
 import org.valkyrienskies.eureka.ship.HandlingMode
+import org.valkyrienskies.eureka.ship.HelmCap
 import org.valkyrienskies.eureka.ship.TurnTunings
 import org.valkyrienskies.mod.common.getShipManagingPos
 import java.util.Locale
@@ -132,6 +133,8 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
     private val handlingButtons = ArrayList<Pair<HandlingMode, ShipHelmSegmentButton>>()
     private var handlingTipState = -1
 
+    // (0.1.4) The helm count the Disassemble tooltip was last built for (see updateDisassembleTip); -1 = none yet.
+    private var disassembleTipHelms = -1
 
     private lateinit var renameButton: ShipHelmIconButton
     private lateinit var renameBox: EditBox
@@ -455,6 +458,7 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         disassembleButton.active = EurekaConfig.SERVER.allowDisassembly
         // (N19) A resize runs init again and every widget is new, with no tooltip: forget the Flight Off box's text.
         flightLockTipText = null
+        disassembleTipHelms = -1
         updateButtons()
     }
 
@@ -731,6 +735,7 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         assembleButton.active = !assembled && !childLocked && !inHand
         disassembleButton.active = EurekaConfig.SERVER.allowDisassembly && assembled && !childLocked
         alignButton.active = disassembleButton.active
+        updateDisassembleTip(assembled)
 
         applyAxisLabels(viewedTab)
 
@@ -901,6 +906,23 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         val tip = text?.let { Tooltip.create(it) }
         cruiseVerticalCheckbox.setTooltip(tip)
         cruiseVerticalBox.setTooltip(tip)
+    }
+
+    // (0.1.4) The Disassemble button's tooltip, only on a hull over the helm cap (HelmCap): taken apart she is loose
+    // blocks again, and her next assembly is held to the cap. Bottling her keeps every wheel. Rebuilt only when the
+    // count changes, like the others.
+    private fun updateDisassembleTip(assembled: Boolean) {
+        val helms = if (assembled) menu.helmTotal else 0
+        if (helms == disassembleTipHelms) return
+        disassembleTipHelms = helms
+        val tip = if (helms > HelmCap.MAX_HELMS_PER_SHIP) {
+            Tooltip.create(
+                Component.translatable("gui.vs_eureka.helm_cap.disassemble_tip", helms, HelmCap.MAX_HELMS_PER_SHIP)
+            )
+        } else {
+            null
+        }
+        disassembleButton.setTooltip(tip)
     }
 
     // The note under Sway Handling's boxes. (N03) The arrows sway her and Space and V climb and dive at any speed, so
@@ -1086,7 +1108,14 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         // per-wheel, and this says WHICH wheel. Absent on a wheel that is not on a ship, because an
         // unassembled wheel is not one of anything yet.
         menu.helmNumber?.let { number ->
-            val text = "Helm: $number"
+            // (0.1.4) An older hull over the helm cap keeps her wheels and takes no more: "Helm: 2/5 (max 3)", in red,
+            // says so where the count already is. At or under the cap the label is as it always was.
+            val overCap = menu.helmTotal > HelmCap.MAX_HELMS_PER_SHIP
+            val text: Component = if (overCap) {
+                Component.literal("Helm: $number ").append(HELM_CAP_MAX_TEXT)
+            } else {
+                Component.literal("Helm: $number")
+            }
             val pose = guiGraphics.pose()
             pose.pushPose()
             pose.scale(HELM_NUMBER_SCALE, HELM_NUMBER_SCALE, 1f)
@@ -1096,7 +1125,8 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
             val width = font.width(text) * HELM_NUMBER_SCALE
             val tx = (BOOK_X + (BOOK_W - width) / 2f) / HELM_NUMBER_SCALE
             val ty = HELM_NUMBER_Y / HELM_NUMBER_SCALE
-            guiGraphics.drawString(font, text, Math.round(tx), Math.round(ty), INFO_TEXT, false)
+            val colour = if (overCap) HELM_OVER_CAP_TEXT else INFO_TEXT
+            guiGraphics.drawString(font, text, Math.round(tx), Math.round(ty), colour, false)
             pose.popPose()
         }
 
@@ -1546,6 +1576,10 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
 
         /** Matches ShipHelmIconButton's own label scale, so "Helm: 6/6" reads at the same size as Summon Crew. */
         private const val HELM_NUMBER_SCALE = 0.65f
+        /** (0.1.4) The wheel's number on a hull over the helm cap, and its "(max 3)": the crew card's danger red. */
+        private const val HELM_OVER_CAP_TEXT = 0xFFA03030.toInt()
+        private val HELM_CAP_MAX_TEXT: Component =
+            Component.translatable("gui.vs_eureka.helm_cap.max", HelmCap.MAX_HELMS_PER_SHIP)
         private const val BOOK_W = 48
         private const val BOOK_H = 56
 

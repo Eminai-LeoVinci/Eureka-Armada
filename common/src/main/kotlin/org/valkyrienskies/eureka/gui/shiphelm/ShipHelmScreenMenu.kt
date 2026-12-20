@@ -123,6 +123,10 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     val helmNumber: String?
         get() = ShipBearing.unpackNumber(blockEntity?.fittingNumber ?: syncedHelmNumber)
 
+    /** (0.1.4) How many helms this wheel's hull carries, off the same synced int; 0 when it is not on a ship. */
+    val helmTotal: Int
+        get() = ShipBearing.unpackTotal(blockEntity?.fittingNumber ?: syncedHelmNumber)
+
     /**
      * The wheel this menu is open on, as the SERVER said -- or null on a client mirror the slots have not
      * reached yet. `0L` decodes to the origin at y=0, where no wheel lives, so treating the unsynced zero
