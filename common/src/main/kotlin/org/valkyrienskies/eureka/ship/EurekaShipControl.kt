@@ -3490,6 +3490,119 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     // feature existed then read 81% while the shipwright could plainly count 41% of it still standing.
     var blocksCounted = false
 
+    // ---- Hull-weighted damage (0.1.4). See ShipIntegrity. ----
+    // Which damage model this hull's numbers are in: 0 = before this existed (integrity is still the plain
+    // currentBlocks/assembledBlocks ratio until the helm's next tick folds the old losses in), DAMAGE_MODEL =
+    // weighted. Every assembly stamps the current model.
+    var damageModel = 0
+
+    // The weighted damage this hull carries (sum of the weights of the blocks lost and not yet put back), and
+    // how many blocks that is. Written on the game thread, read every physics tick by integrityPercent.
+    @Volatile var damageLost = 0.0
+    @Volatile var damageLostCount = 0
+
+    // Losses from before the weighted model, carried over at weight 1 with no positions known. Any block
+    // placed aboard repairs one of these first, which is how repairs worked when they were made.
+    var legacyLost = 0
+
+    // Blocks players took off her for free (out of a fight) while she still carried old losses. A placement with no
+    // loss recorded where it lands puts one of these back before it repairs an old loss, so breaking and replacing a
+    // block -- or harvesting cane that grows back -- comes out even, as it did under the old count.
+    var legacyCredit = 0
+
+    // Where a placement repaired one of those old losses. Mining that block back out for free puts the loss back, so placing
+    // blocks and taking them away again comes out even too. Saved; at most as many as the old losses carried over.
+    private var legacyHealed: ArrayList<Long> = ArrayList()
+    @JsonIgnore private var legacyHealedSet: HashSet<Long>? = null
+
+    private fun legacyHealedSet(): HashSet<Long> = legacyHealedSet ?: HashSet(legacyHealed).also { legacyHealedSet = it }
+
+    /** A placement at [pos] repaired an old loss: remember where. */
+    fun noteLegacyHealed(pos: Long) {
+        if (legacyHealedSet().add(pos)) legacyHealed.add(pos)
+    }
+
+    /** Whether any placement's repair of an old loss is still standing, to be taken back if it is mined out. */
+    fun hasLegacyHealed(): Boolean = legacyHealed.isNotEmpty()
+
+    /** Forget that [pos] repaired an old loss; true when it had. */
+    fun forgetLegacyHealed(pos: Long): Boolean {
+        if (!legacyHealedSet().remove(pos)) return false
+        legacyHealed.remove(pos)
+        return true
+    }
+
+    // The hull's height bands, in shipyard Y: the bottom layer and the height at assembly. The keel and the
+    // halves are measured against these, never against the live shipAABB, which shrinks as she is shot away.
+    var damageBandMinY = 0
+    var damageBandHeight = 0
+
+    // Every counted loss not yet repaired, interleaved [shipyard pos, weight as double bits, ...], so that a
+    // block put back exactly where one was lost repairs exactly that loss and nothing else. Saved; the index
+    // below is rebuilt from it on first use after a load. Game thread only.
+    private var hullDamage: ArrayList<Long> = ArrayList()
+
+    @JsonIgnore private var hullDamageIndex: HashMap<Long, Int>? = null
+
+    private fun hullIndex(): HashMap<Long, Int> {
+        hullDamageIndex?.let { return it }
+        val index = HashMap<Long, Int>(hullDamage.size)
+        var i = 0
+        while (i + 1 < hullDamage.size) {
+            index[hullDamage[i]] = i
+            i += 2
+        }
+        hullDamageIndex = index
+        return index
+    }
+
+    /** Record a counted loss at [pos] worth [weight]. A position already recorded is left as it was. */
+    fun recordHullDamage(pos: Long, weight: Double) {
+        val index = hullIndex()
+        if (index.containsKey(pos)) return
+        index[pos] = hullDamage.size
+        hullDamage.add(pos)
+        hullDamage.add(java.lang.Double.doubleToRawLongBits(weight))
+        damageLost += weight
+        damageLostCount += 1
+    }
+
+    /** A block is back at [pos]: repair the loss recorded there, if any. True when there was one. */
+    fun repairHullDamage(pos: Long): Boolean {
+        val index = hullIndex()
+        val at = index.remove(pos) ?: return false
+        val weight = java.lang.Double.longBitsToDouble(hullDamage[at + 1])
+        // Swap the last pair into the hole, so removal stays O(1).
+        val last = hullDamage.size - 2
+        if (at != last) {
+            hullDamage[at] = hullDamage[last]
+            hullDamage[at + 1] = hullDamage[last + 1]
+            index[hullDamage[at]] = at
+        }
+        hullDamage.removeAt(last + 1)
+        hullDamage.removeAt(last)
+        damageLost = (damageLost - weight).coerceAtLeast(0.0)
+        damageLostCount = (damageLostCount - 1).coerceAtLeast(0)
+        // Every positioned loss mended: whatever is left is the carried-over losses, exactly, with no rounding residue.
+        if (hullDamage.isEmpty()) {
+            damageLost = legacyLost.toDouble()
+            damageLostCount = legacyLost
+        }
+        return true
+    }
+
+    /** Forget every recorded loss: a fresh assembly, or the carry-over from the old model. */
+    fun clearHullDamage() {
+        hullDamage = ArrayList()
+        hullDamageIndex = null
+        damageLost = 0.0
+        damageLostCount = 0
+        legacyLost = 0
+        legacyCredit = 0
+        legacyHealed = ArrayList()
+        legacyHealedSet = null
+    }
+
     // The hull's integrity as physTick last computed it, and the settle rate it actually applied -- zero
     // when the ship is sound, out of the water (a beached boat cannot sink), or already ungoverned. Both
     // published for the game thread: the helm's readouts show what the physics is really doing rather than

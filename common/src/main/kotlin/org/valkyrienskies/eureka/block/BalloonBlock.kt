@@ -12,6 +12,7 @@ import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.BlockHitResult
 import org.valkyrienskies.core.api.attachment.getAttachment
 import org.valkyrienskies.eureka.EurekaConfig
+import org.valkyrienskies.eureka.ship.BreakCause
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 
@@ -42,13 +43,16 @@ class BalloonBlock(properties: Properties) : Block(properties) {
     override fun onProjectileHit(level: Level, state: BlockState, hit: BlockHitResult, projectile: Projectile) {
         if (level.isClientSide) return
 
-        level.destroyBlock(hit.blockPos, false)
-        Direction.entries.forEach {
-            val neighbor = hit.blockPos.relative(it)
-            if (level.getBlockState(neighbor).block == this &&
-                level.random.nextFloat() < EurekaConfig.SERVER.popSideBalloonChance
-            ) {
-                level.destroyBlock(neighbor, false)
+        // (0.1.4) A balloon shot through is a hit on her, for hull damage.
+        BreakCause.asHostile {
+            level.destroyBlock(hit.blockPos, false)
+            Direction.entries.forEach {
+                val neighbor = hit.blockPos.relative(it)
+                if (level.getBlockState(neighbor).block == this &&
+                    level.random.nextFloat() < EurekaConfig.SERVER.popSideBalloonChance
+                ) {
+                    level.destroyBlock(neighbor, false)
+                }
             }
         }
     }

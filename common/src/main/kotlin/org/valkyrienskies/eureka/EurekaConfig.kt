@@ -2474,15 +2474,66 @@ object EurekaConfig {
         // endregion
 
         // region Ship damage repercussions
-        // Integrity = the ship's current block count as a percentage of its count at assembly, so 100 is
-        // pristine and the numbers below are integrity thresholds, not damage amounts. Maintained live: every
-        // block shot off, burned away or mined lowers it the moment it happens; repairs raise it the same way.
+        // Integrity = 100 minus the damage taken, as a percentage of the ship's block count at assembly, so 100
+        // is pristine and the numbers below are integrity thresholds, not damage amounts. Each lost block counts
+        // by where it was on the hull (damageHullWeighting); maintained live, and a block put back where one was
+        // lost repairs exactly that loss. See ShipIntegrity.
 
         @JsonSchema(
             description = "Whether damage slows, sinks and eventually ungoverns a ship at all. Off, a hull " +
                 "shot half to pieces sails exactly like a new one. Default true."
         )
         var shipDamageRepercussions = true
+
+        @JsonSchema(
+            description = "Whether where a block was on the hull decides how much losing it costs. On, a lost " +
+                "block counts damageWeightKeel in the keel layers, damageWeightBottomHalf in the rest of the " +
+                "bottom half of the ship's height, damageWeightTopHalf in the top half, and wool and balloons " +
+                "always count damageWeightSoft -- so a holed hull sinks long before shot-up sails matter. Off, " +
+                "every block counts the same. A submarine (Submarine box ticked, with an air pocket) always " +
+                "counts every block the same. Default true."
+        )
+        var damageHullWeighting = true
+
+        @JsonSchema(
+            description = "How much losing one block in the top half of the ship's height counts, against a " +
+                "plain block's 1. Default 0.5."
+        )
+        var damageWeightTopHalf = 0.5
+
+        @JsonSchema(
+            description = "How much losing one block in the bottom half of the ship's height counts, against a " +
+                "plain block's 1. Default 2.0."
+        )
+        var damageWeightBottomHalf = 2.0
+
+        @JsonSchema(
+            description = "How much losing one block in the keel layers counts, against a plain block's 1. The " +
+                "keel is the bottom layer of a ship up to damageKeelLayerStep blocks tall, the bottom two up to " +
+                "twice that, and so on. Default 3.0."
+        )
+        var damageWeightKeel = 3.0
+
+        @JsonSchema(
+            description = "How much losing one wool or balloon block counts, wherever it is on the ship. Default 0.5."
+        )
+        var damageWeightSoft = 0.5
+
+        @JsonSchema(
+            description = "How many blocks of ship height buy one keel layer: a ship 1 to 12 tall has a 1-layer " +
+                "keel, 13 to 24 a 2-layer keel, 120 a 10-layer keel. A one-layer raft is all keel. Default 12."
+        )
+        var damageKeelLayerStep = 12
+
+        @JsonSchema(
+            description = "How long a ship counts as in a fight after she last took a hostile hit: a cannonball, any " +
+                "explosion (your own TNT and creepers included), fire burning through a block, or a projectile " +
+                "popping a balloon. In seconds. Other blocks lost to nobody (ice melting, a cactus breaking " +
+                "itself) still count as damage but do not start a fight. Blocks players break " +
+                "by hand, with tools or in creative are not damage, except while the ship is in a fight -- and " +
+                "on a pirate ship, where they always count. Default 30."
+        )
+        var damageCombatSeconds = 30
 
         @JsonSchema(
             description = "Ship integrity (percent of its assembled block count) at which damage starts to " +

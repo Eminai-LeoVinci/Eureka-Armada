@@ -36,6 +36,10 @@
     "MixinPlayerCrouchOnShips",
     "MixinPlayerListBottlesHome",
     "MixinMobLeavesShipBottles",
+    "MixinPlayerBreakCause",
+    "MixinPistonMoveCause",
+    "MixinExplosionHostileCause",
+    "MixinFireBurnHostileCause",
     "MixinWaveBuoyancySubmarine"
   ],
   "client": [

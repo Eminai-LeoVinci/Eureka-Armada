@@ -11,6 +11,7 @@ import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.mod.common.getShipManagingPos
 import org.valkyrienskies.mod.compat.voxy.VoxyLodRefresh
+import org.valkyrienskies.eureka.ship.BreakCause
 import org.valkyrienskies.eureka.ship.ShipCombat
 import kotlin.math.floor
 
@@ -61,8 +62,11 @@ object CannonDamage {
      * the cheapest mining tool in the game -- point it at a mountain and collect. Putting a ship back together
      * is the shipwright's job, which is exactly the loop the repair feature exists to close.
      */
-    fun punch(level: ServerLevel, origin: BlockPos, count: Int, effects: Int = Int.MAX_VALUE): Int {
-        if (count <= 0) return 0
+    fun punch(level: ServerLevel, origin: BlockPos, count: Int, effects: Int = Int.MAX_VALUE): Int =
+        BreakCause.asHostile { punchHull(level, origin, count, effects) }
+
+    private fun punchHull(level: ServerLevel, origin: BlockPos, rolled: Int, effects: Int): Int {
+        if (rolled <= 0) return 0
         ShipCombat.markHit(level, origin)
 
         val taken = ArrayList<BlockPos>(count)
@@ -130,8 +134,11 @@ object CannonDamage {
      * actually struck; it does not reach across into another. A shell that craters the seabed beside a ship
      * leaves the ship alone, which is the same rule the solid shot has always followed.
      */
-    fun burst(level: ServerLevel, origin: BlockPos, count: Int, effects: Int = Int.MAX_VALUE): Int {
-        if (count <= 0) return 0
+    fun burst(level: ServerLevel, origin: BlockPos, count: Int, effects: Int = Int.MAX_VALUE): Int =
+        BreakCause.asHostile { burstHull(level, origin, count, effects) }
+
+    private fun burstHull(level: ServerLevel, origin: BlockPos, rolled: Int, effects: Int): Int {
+        if (rolled <= 0) return 0
         ShipCombat.markHit(level, origin)
 
         val radius = blastRadius(count)
@@ -253,7 +260,9 @@ object CannonDamage {
      * test and already accounts for what the neighbouring block is made of -- a stone hull gives a round
      * almost nothing to catch, and a timber one gives it plenty.
      */
-    fun kindle(level: ServerLevel, origin: BlockPos, count: Int) {
+    fun kindle(level: ServerLevel, origin: BlockPos, count: Int) = BreakCause.asHostile { kindleHull(level, origin, count) }
+
+    private fun kindleHull(level: ServerLevel, origin: BlockPos, count: Int) {
         if (count <= 0) return
         ShipCombat.markHit(level, origin)
 
