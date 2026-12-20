@@ -22,6 +22,7 @@ import org.valkyrienskies.eureka.armada.ArmadaBody
 import org.valkyrienskies.eureka.armada.ArmadaShipControl
 import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.util.BuoyancyMath
+import org.valkyrienskies.eureka.util.FittedSails
 import org.valkyrienskies.eureka.util.HullFreeboard
 import org.valkyrienskies.mod.api.SeatedControllingPlayer
 import org.valkyrienskies.mod.common.util.toJOMLD
@@ -3587,6 +3588,26 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     // below is rebuilt from it on first use after a load. Game thread only.
     private var hullDamage: ArrayList<Long> = ArrayList()
 
+    // (0.1.4) Balloons the Auto-Shipwright fitted aboard, by SHIPYARD position, and the registry id of the sail each
+    // replaced (FittedSails) -- what Fit Sails puts back. Saved; every wheel aboard mirrors it in its own frame.
+    private var fittedSailPositions: ArrayList<Long> = ArrayList()
+    private var fittedSailBlocks: ArrayList<String> = ArrayList()
+
+    /** Bumped on every change to the fitted sails, so the wheels mirror them only then. */
+    @JsonIgnore
+    var fittedSailsVersion = 1
+        private set
+
+    val hasFittedSails: Boolean get() = fittedSailPositions.isNotEmpty()
+
+    fun fittedSails(): List<FittedSails.Entry> =
+        fittedSailPositions.indices.map { FittedSails.Entry(net.minecraft.core.BlockPos.of(fittedSailPositions[it]), fittedSailBlocks[it]) }
+
+    fun setFittedSails(entries: List<FittedSails.Entry>) {
+        fittedSailPositions = ArrayList(entries.map { it.pos.asLong() })
+        fittedSailBlocks = ArrayList(entries.map { it.block })
+        fittedSailsVersion++
+    }
     @JsonIgnore private var hullDamageIndex: HashMap<Long, Int>? = null
 
     private fun hullIndex(): HashMap<Long, Int> {

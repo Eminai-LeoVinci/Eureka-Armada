@@ -1,5 +1,7 @@
 package org.valkyrienskies.eureka.blockentity
 
+import org.valkyrienskies.eureka.util.FittedSails
+
 import net.minecraft.commands.arguments.EntityAnchorArgument
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -161,6 +163,10 @@ private const val DIVE_TUNING_KEY = "vs_eureka:dive_tuning"
 // (N19) The wheel's copy of her Flight Off box (ShipHelmBlockEntity.flightLockCopy). Written only when ticked, so an
 // ordinary wheel leaves no trace, and a wheel saved before the box reads unticked.
 private const val FLIGHT_LOCK_KEY = "vs_eureka:flight_lock"
+
+// (0.1.4) The wheel's copy of where the Auto-Shipwright fitted balloons and the sails they replaced (FittedSails), in the
+// wheel's own frame. Written only while there are some, so an ordinary wheel leaves no trace.
+private const val FITTED_SAILS_KEY = "vs_eureka:fitted_sails"
 
 // (0.1.4) Re-measuring her float: at least this many blocks' change (or a tenth), and never over more cells than this.
 private const val FLOAT_REMEASURE_MIN = 8
@@ -608,6 +614,23 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
     }
 
     /**
+     * (0.1.4) This wheel's copy of the balloons the Auto-Shipwright fitted aboard and the sails they replaced
+     * (EurekaShipControl.fittedSails), as offsets in this wheel's own frame ([FittedSails.toWheel]), so a disassembly, a
+     * bottle or a blueprint carries them and Fit Sails can put the sails back from any wheel aboard.
+     */
+    var fittedSailsCopy: List<FittedSails.Entry> = emptyList()
+        private set
+    private var fittedSailsMirrored = 0
+
+    private fun noteFittedSails(control: EurekaShipControl) {
+        if (control.fittedSailsVersion == fittedSailsMirrored) return
+        fittedSailsMirrored = control.fittedSailsVersion
+        val facing = blockState.getValue(HORIZONTAL_FACING)
+        fittedSailsCopy = control.fittedSails().map { FittedSails.Entry(FittedSails.toWheel(it.pos, blockPos, facing), it.block) }
+        setChanged()
+    }
+
+    /**
      * (0.1.4) Measure what her own blocks float her on again (BuoyancyMath.FloatPlan), off her blocks in the shipyard.
      * Skipped for a hull too big to read in one go; she keeps what she was measured at.
      */
@@ -632,6 +655,9 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         control.floatVolume = plan.volume
         control.floodVolume = plan.floodVolume
     }
+
+    /** (0.1.4) Whether her balloons were fitted by the Auto-Shipwright, so the helm's balloon box reads Fit Sails. */
+    val fittedSailsShown: Boolean get() = control?.hasFittedSails ?: fittedSailsCopy.isNotEmpty()
 
     /**
      * (S15 box) This wheel's Submarine box. Before assembly it is the wheel's own setting, ticked and unticked from
@@ -1024,7 +1050,10 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
      * a hot loop, and the alternative is a hand-built tag that has to be kept in step with [saveAdditional]
      * every time a field is added -- a bug waiting on the next feature, to save nothing worth saving.
      */
-    override fun getUpdateTag(registries: HolderLookup.Provider): CompoundTag = saveCustomOnly(registries)
+    // (0.1.4) Less the fitted-sails record: the client never reads it, and on a big airship it would run past the chunk
+    // packet's per-tag limit. Saves, templates and relocation go through the full save, so it still travels with her.
+    override fun getUpdateTag(registries: HolderLookup.Provider): CompoundTag =
+        saveCustomOnly(registries).also { it.remove(FITTED_SAILS_KEY) }
 
     override fun getUpdatePacket(): Packet<ClientGamePacketListener>? = ClientboundBlockEntityDataPacket.create(this)
 
@@ -1061,6 +1090,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             output.store(DIVE_TUNING_KEY, Codec.DOUBLE.listOf(), diveTuningCopy.toList())
         }
         if (flightLockCopy) output.putBoolean(FLIGHT_LOCK_KEY, true)
+        if (fittedSailsCopy.isNotEmpty()) output.store(FITTED_SAILS_KEY, Codec.STRING.listOf(), FittedSails.encode(fittedSailsCopy))
         if (submarineMark) output.putBoolean(SUBMARINE_KEY, true)
         // Written only when there is a binding, so an ordinary wheel leaves no trace -- which is also what
         // keeps unbound helms stacking with each other on the item side.
@@ -1097,6 +1127,7 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         diveTuningCopy =
             VerticalTuning.fromList(input.read(DIVE_TUNING_KEY, Codec.DOUBLE.listOf()).orElse(emptyList()))
         flightLockCopy = input.getBooleanOr(FLIGHT_LOCK_KEY, false)
+        fittedSailsCopy = FittedSails.decode(input.read(FITTED_SAILS_KEY, Codec.STRING.listOf()).orElse(emptyList()))
         submarineMark = input.getBooleanOr(SUBMARINE_KEY, false)
         loadCrewBindings(decodeCrewBindings(input.read(CREW_BINDINGS_KEY, Codec.STRING.listOf()).orElse(emptyList())))
         pirateTemplate = input.getString(PIRATE_TEMPLATE_KEY).orElse(null)?.takeIf { it.isNotEmpty() }
@@ -1574,6 +1605,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             noteDiveTuning(curControl.diveTuning)
             // (N19) And her Flight Off box, so it leaves with the wheel too (C8).
             noteFlightLock(curControl.flightLock)
+            // (0.1.4) And the balloons the Auto-Shipwright fitted, so Fit Sails can find them from any wheel.
+            noteFittedSails(curControl)
             // (S15 box) And her Submarine box, so it leaves with the wheel too: only her own explicit verdict, so a
             // hull saved before the box (null) ticks no wheel, and her next assembly needs a deliberate tick.
             noteSubmarineMark(curControl.submarine == true)
@@ -1912,13 +1945,34 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
         // floaters/balloons the ship needs (gated on inventory) BEFORE the ship is built. A shortfall aborts
         // the whole assembly -- no ship, no world changes -- with a chat message the player can re-read.
         val prefs = player?.let { AssemblerPreferences.get(it.uuid) }
-        if (player != null && prefs != null && prefs.enabled && (prefs.floater || prefs.balloon)) {
+        // (0.1.4) The balloons this wheel remembers the Auto-Shipwright fitting, back in the world where they stand: with the
+        // balloon box ticked they make it Fit Sails. Carried onto the ship as they are unless this assembly changes them.
+        val wheelFacing = blockState.getValue(HORIZONTAL_FACING)
+        // A wheel placed since (or never mirrored) has no copy: any other wheel aboard that has one stands in, read in its
+        // own frame, so assembling from a new wheel does not lose the record for the whole ship.
+        val sailsAtAssembly: Map<BlockPos, String>? = fittedSailsCopy.takeIf { it.isNotEmpty() }
+            ?.associate { FittedSails.fromWheel(it.pos, blockPos, wheelFacing) to it.block }
+            ?: blockPositions.firstNotNullOfOrNull { pos ->
+                val other = level.getBlockEntity(pos) as? ShipHelmBlockEntity ?: return@firstNotNullOfOrNull null
+                if (other === this || other.fittedSailsCopy.isEmpty()) return@firstNotNullOfOrNull null
+                val otherFacing = other.blockState.getValue(HORIZONTAL_FACING)
+                other.fittedSailsCopy.associate { FittedSails.fromWheel(it.pos, other.blockPos, otherFacing) to it.block }
+            }
+        var sailRecord: Map<BlockPos, String> = sailsAtAssembly ?: emptyMap()
+        // Fit Sails only from a wheel that shows it -- its own copy -- as the menu's box reads from it; another wheel's copy
+        // only carries the record over.
+        val ownSails = fittedSailsCopy.isNotEmpty()
+        var boxWrites: Map<BlockPos, List<net.minecraft.world.item.ItemStack>> = emptyMap()
+        // Not on a bottle release (knownBlocks): she was fitted when she was first built, and a refusal now would leave her
+        // standing in the world as loose blocks with the bottle spent -- the same reason the seal check above stands aside.
+        if (knownBlocks == null && player != null && prefs != null && prefs.enabled && (prefs.floater || prefs.balloon)) {
             when (
                 val outcome = EurekaAssembler.apply(
                     level, player, blockPositions, prefs.floater, prefs.balloon,
                     existingFloaters = floaterCount / 15, existingBalloons = balloonCount,
                     floaterBonusPercent = prefs.floaterBonusPercent, balloonBonusPercent = prefs.balloonBonusPercent,
                     balloonReplaceAll = prefs.balloonReplaceAll, plan = floatPlan,
+                    helmPos = blockPos, sails = if (prefs.balloon && ownSails) sailsAtAssembly else null
                 )
             ) {
                 is EurekaAssembler.Cancelled -> {
@@ -1933,7 +1987,15 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
                     // Replacements bypass onPlace, so fold the newly-placed buoyancy into the tally the
                     // applyControl below writes onto EurekaShipControl (floaters are stored in fifteenths).
                     floaterCount += outcome.floatersPlaced * 15
-                    balloonCount += outcome.balloonsPlaced
+                    balloonCount += outcome.balloonsPlaced - outcome.sailsRestored
+                    // (0.1.4) The record Fit Sails reads: the balloons just fitted, or none once the sails are back. Either
+                    // way the balloon box unticks, so her next assembly neither undoes nor redoes what this one did.
+                    val sailsRan = prefs.balloon && ownSails
+                    if (sailsRan) sailRecord = emptyMap()
+                    else if (outcome.fittedSails.isNotEmpty()) sailRecord = sailRecord + outcome.fittedSails
+                    if (sailsRan || outcome.balloonsPlaced > 0) AssemblerPreferences.setBalloon(player.uuid, false)
+                    // Chests and barrels that took swapped-out blocks are written once she is built (ShipwrightStock).
+                    boxWrites = outcome.boxWrites
                     // Report the swap in chat (overlay=false) like the cancel paths, so it survives in the
                     // scrollback. In creative nothing leaves the inventory, so this is the only feedback.
                     player.displayClientMessage(EurekaAssembler.placementSummary(outcome), false)
@@ -1982,6 +2044,14 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
 
         val assembled = ShipAssembler.finishAssembly(level, blockPositions)
         val builtShip = assembled.ship
+        // (0.1.4) The swapped-out blocks the Auto-Shipwright put in chests and barrels aboard, written now that assembly has
+        // marked her holds by what was in them, so a chest handed back planks or wool is not made her fuel store.
+        for ((pos, items) in boxWrites) {
+            val box = level.getBlockEntity(assembled.inShipyard(pos)) as? net.minecraft.world.Container ?: continue
+            for (i in items.indices) if (i < box.containerSize) box.setItem(i, items[i])
+            box.setChanged()
+        }
+        val sailRecordInShipyard = sailRecord.map { (pos, id) -> FittedSails.Entry(assembled.inShipyard(pos), id) }
 
         if (holdEntities) {
             EntityShipCollisionUtils.markWorldFreeze(level, holdAABB, 2_000_000_000L)
@@ -2043,6 +2113,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
             control.floatVolume = floatPlan?.volume ?: -1.0
             control.floodVolume = floatPlan?.floodVolume ?: -1.0
             control.floatBlocks = if (floatPlan != null) blockCount else -1
+            // (0.1.4) The balloons the Auto-Shipwright fitted, for Fit Sails.
+            control.setFittedSails(sailRecordInShipyard)
             control.crewStationPos = crewStation
             control.turnTuning = turnTuningAtAssembly
             control.swayTuning = swayTuningAtAssembly

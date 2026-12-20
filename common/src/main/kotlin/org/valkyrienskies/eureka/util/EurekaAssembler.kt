@@ -7,15 +7,17 @@ import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.BlockItem
+import net.minecraft.world.item.Item
+import net.minecraft.world.item.Items
 import net.minecraft.world.item.DyeColor
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.state.BlockState
 import org.valkyrienskies.eureka.EurekaBlocks
 import org.valkyrienskies.eureka.EurekaConfig
+import org.valkyrienskies.eureka.block.BalloonBlock
 import org.valkyrienskies.eureka.block.FloaterBlock
 import org.valkyrienskies.mod.common.BlockStateInfo
 import kotlin.math.ceil
@@ -73,7 +75,16 @@ object EurekaAssembler {
         val balloonsReplacedAll: Boolean = false,
         // What the floater and balloon boosts come to on her finished counts, for the summary (12-08 request).
         val floaterBoost: Double = 1.0,
-        val balloonBoost: Double = 1.0
+        val balloonBoost: Double = 1.0,
+        // (0.1.4) Fit Sails: how many balloons went back to sails.
+        val sailsRestored: Int = 0,
+        // (0.1.4) Each balloon fitted, by WORLD position, with the registry id of the sail it replaced (FittedSails).
+        val fittedSails: Map<BlockPos, String> = emptyMap(),
+        // (0.1.4) Survival: how many swapped-out blocks were handed back, how many went into which chest or barrel, and
+        // what those holds must hold once she is built (written then, at their shipyard spots -- ShipwrightStock).
+        val returned: Int = 0,
+        val boxUse: Map<String, Int> = emptyMap(),
+        val boxWrites: Map<BlockPos, List<ItemStack>> = emptyMap()
     ) : Outcome
 
     private fun massOf(state: BlockState): Double = BlockStateInfo.get(state)?.first ?: 0.0
@@ -171,6 +182,8 @@ object EurekaAssembler {
         balloonBonusPercent: Int = 0,
         balloonReplaceAll: Boolean = false,
         plan: BuoyancyMath.FloatPlan? = null,
+        helmPos: BlockPos? = null,
+        sails: Map<BlockPos, String>? = null
     ): Outcome {
         val cfg = EurekaConfig.SERVER
 
@@ -181,15 +194,27 @@ object EurekaAssembler {
 
         // Floaters fill lowest layer first (keep buoyancy at the keel); balloons fill highest layer first
         // (keep lift up top). Each layer is drained across the whole whitelist before the next -- see candidates().
+        // (0.1.4) Fit Sails: with balloons the Auto-Shipwright fitted aboard (her wheel remembers them -- [sails]), the
+        // balloon box swaps EVERY balloon back to the sail it replaced instead of fitting more: Replace All, in reverse.
+        val sailsMode = balloonMode && sails != null
+        val fitBalloons = balloonMode && !sailsMode
         val floaterCandidates =
             if (floaterMode) candidates(level, positions, cfg.assemblerFloaterReplaceWhitelist, bottomUp = true) else emptyList()
         val balloonCandidates =
-            if (balloonMode) candidates(level, positions, cfg.assemblerBalloonReplaceWhitelist, bottomUp = false) else emptyList()
+            if (fitBalloons) candidates(level, positions, cfg.assemblerBalloonReplaceWhitelist, bottomUp = false) else emptyList()
+        // Every balloon in the hull, and the sail it goes back as: the one it replaced, else the first of its colour.
+        val sailPlacements: List<Pair<BlockPos, Block>> = if (!sailsMode) emptyList() else positions.mapNotNull { pos ->
+            val state = level.getBlockState(pos)
+            if (state.block !is BalloonBlock) return@mapNotNull null
+            val remembered = sails?.get(pos)?.let(FittedSails::blockOf)
+            pos.immutable() to (remembered ?: FittedSails.defaultSailFor(dyeColorOf(state.block)?.serializedName, cfg.assemblerBalloonReplaceWhitelist))
+        }.sortedWith(compareBy<Pair<BlockPos, Block>> { it.first.y }.thenBy { it.first.x }.thenBy { it.first.z })
+        val sailMassDelta = sailPlacements.sumOf { (pos, sail) -> massOf(sail.defaultBlockState()) - massOf(level.getBlockState(pos)) }
 
-        val baseMass = positions.sumOf { massOf(level.getBlockState(it)) }
+        val baseMass = positions.sumOf { massOf(level.getBlockState(it)) } + sailMassDelta
         // Replace All takes every candidate there is, so there is no target to solve and no percentage to
         // add to it -- the answer does not depend on mass at all.
-        val replaceAll = balloonMode && balloonReplaceAll
+        val replaceAll = fitBalloons && balloonReplaceAll
         // Manual helm-menu nudges: each adds its % on top of the auto-calculated target for THIS assembly only.
         val floaterBonusMul = 1.0 + max(0, floaterBonusPercent) / 100.0
         val balloonBonusMul = 1.0 + max(0, balloonBonusPercent) / 100.0
@@ -212,7 +237,7 @@ object EurekaAssembler {
                 // The ascend factor already provides genuine climb headroom (>= 1 balloon of surplus for any
                 // real ship via ceil), so it supersedes a flat safety margin for balloons. The bonus
                 // multiplier then adds the player's manual % on top.
-                balloonMode -> ceil(BuoyancyMath.recommendedBalloons(finalMass) * balloonBonusMul).toInt()
+                fitBalloons -> ceil(BuoyancyMath.recommendedBalloons(finalMass) * balloonBonusMul).toInt()
                 else -> 0
             }
 
@@ -256,23 +281,62 @@ object EurekaAssembler {
 
         // Creative draws the floaters and balloons from the game's infinite supply, the same way placing a
         // block by hand is free there, so both the inventory gate below and the consumption further down are
-        // skipped. The BLOCK-availability check above still applies either way -- creative hands out items,
-        // not more hull to convert, so a ship without enough whitelisted blocks is still cancelled.
+        // skipped -- and (0.1.4) nothing is handed back either. The BLOCK-availability check above still applies either
+        // way -- creative hands out items, not more hull to convert, so a ship without enough whitelisted blocks is still
+        // cancelled.
         val creative = player.abilities.instabuild
 
-        // Not enough items in the player's inventory -> abort before touching anything. Balloons are
-        // matched per color, so each color is checked against its own item count.
-        val inv = player.inventory
+        // (0.1.4) Survival: the whole job is worked on a copy of her stores first (ShipwrightStock) -- what she takes, then
+        // where the blocks she swaps out go -- and only once it all fits is anything in the world or an inventory changed.
+        var stock: ShipwrightStock? = null
+        var returned = 0
         if (!creative) {
-            val haveF = if (floaterMode) countMatching(inv) { isFloaterItem(it) } else 0
+            val s = ShipwrightStock.of(level, player, positions, helmPos ?: positions.first())
+            // Not enough to fit -> abort before touching anything. Floaters and balloons come from the inventory, as they
+            // always have, balloons matched per colour; Fit Sails' sails from anywhere a sail may be (inventory, its
+            // shulker boxes, any chest or barrel aboard), plain stacks only.
+            val haveF = if (floaterMode) s.countInventory { isFloaterItem(it) } else 0
             val balloonShort = LinkedHashMap<Block, Pair<Int, Int>>()
             for ((target, need) in neededByBalloon) {
-                val have = countMatching(inv) { isSpecificBalloonItem(it, target) }
+                val have = s.countInventory { isSpecificBalloonItem(it, target) }
                 if (need > have) balloonShort[target] = need to have
             }
-            if ((floaterMode && needF > haveF) || balloonShort.isNotEmpty()) {
-                return Cancelled(inventoryShortfall(floaterMode, needF, haveF, balloonShort))
+            val sailsNeeded = LinkedHashMap<Item, Int>()
+            for ((_, sail) in sailPlacements) sail.asItem().takeIf { it !== Items.AIR }?.let { sailsNeeded.merge(it, 1, Int::plus) }
+            val sailShort = LinkedHashMap<Item, Pair<Int, Int>>()
+            for ((item, need) in sailsNeeded) {
+                val have = s.countAnywhere { isPlain(it, item) }
+                if (need > have) sailShort[item] = need to have
             }
+            if ((floaterMode && needF > haveF) || balloonShort.isNotEmpty() || sailShort.isNotEmpty()) {
+                return Cancelled(inventoryShortfall(floaterMode, needF, haveF, balloonShort, sailShort))
+            }
+            // Every take must come up full, or what was counted is not what is there: refuse rather than fit short.
+            var short = needF > 0 && s.takeFromInventory(needF) { isFloaterItem(it) } < needF
+            for ((target, need) in neededByBalloon) short = short || s.takeFromInventory(need) { isSpecificBalloonItem(it, target) } < need
+            for ((item, need) in sailsNeeded) short = short || s.takeAnywhere(need) { isPlain(it, item) } < need
+            if (short) return Cancelled(inventoryShortfall(floaterMode, needF, haveF, balloonShort, sailShort))
+            // What she hands back: the blocks her floaters and balloons replace, and the balloons Fit Sails takes down.
+            val back = LinkedHashMap<Item, Int>()
+            fun handBack(block: Block) {
+                block.asItem().takeIf { it !== Items.AIR }?.let { back.merge(it, 1, Int::plus) }
+            }
+            for (i in 0 until needF) handBack(floaterCandidates[i].block)
+            for (c in balloonCandidates.take(needB)) handBack(c.block)
+            for ((pos, _) in sailPlacements) handBack(level.getBlockState(pos).block)
+            var left = 0
+            for ((item, n) in back) {
+                var rest = n
+                val stack = ItemStack(item)
+                while (rest > 0) {
+                    val chunk = min(rest, stack.maxStackSize)
+                    left += s.put(stack.copyWithCount(chunk))
+                    rest -= chunk
+                }
+            }
+            returned = back.values.sum()
+            if (left > 0) return Cancelled(noRoom(returned, left))
+            stock = s
         }
 
         // Commit: swap the chosen blocks, then consume the items. onPlace is a no-op here (the block is
@@ -283,14 +347,12 @@ object EurekaAssembler {
         for ((pos, target) in balloonPlacements) {
             level.setBlock(pos, target.defaultBlockState(), Block.UPDATE_CLIENTS)
         }
-        // Creative pays nothing, so changedSlots stays empty and the re-sync below no-ops.
-        val changedSlots = ArrayList<Int>(needF + needB)
-        if (!creative) {
-            if (needF > 0) consumeMatching(inv, needF, changedSlots) { isFloaterItem(it) }
-            for ((target, need) in neededByBalloon) {
-                consumeMatching(inv, need, changedSlots) { isSpecificBalloonItem(it, target) }
-            }
+        for ((pos, sail) in sailPlacements) {
+            level.setBlock(pos, sail.defaultBlockState(), Block.UPDATE_CLIENTS)
         }
+        // Creative pays nothing, so changedSlots stays empty and the re-sync below no-ops. Survival writes the copy back.
+        val inv = player.inventory
+        val changedSlots = stock?.writeInventory(player) ?: emptyList()
         if (changedSlots.isNotEmpty() && player is ServerPlayer) {
             // Keep the server's inventoryMenu snapshot in step with the real inventory...
             player.inventoryMenu.broadcastChanges()
@@ -307,8 +369,15 @@ object EurekaAssembler {
         // The boosts on her finished counts, for the summary: they are why a big hull takes fewer than her weight
         // alone would say (12-08 request).
         val floaterBoost = if (floaterMode) BuoyancyMath.floaterBoost((existingFloaters + needF) * 15) else 1.0
-        val balloonBoost = if (balloonMode) BuoyancyMath.balloonBoost(existingBalloons + needB) else 1.0
-        return Applied(needF, needB, creative, replaceAll, floaterBoost, balloonBoost)
+        val balloonBoost = if (fitBalloons) BuoyancyMath.balloonBoost(existingBalloons + needB) else 1.0
+        return Applied(
+            needF, needB, creative, replaceAll, floaterBoost, balloonBoost,
+            sailsRestored = sailPlacements.size,
+            fittedSails = balloonCandidates.take(needB).associate { it.pos.immutable() to idOf(it.block) },
+            returned = returned,
+            boxUse = stock?.boxUse?.toMap() ?: emptyMap(),
+            boxWrites = stock?.changedBoxes() ?: emptyMap()
+        )
     }
 
     /**
@@ -322,6 +391,16 @@ object EurekaAssembler {
         if (outcome.balloonsPlaced > 0) parts.add("${outcome.balloonsPlaced} ${plural(outcome.balloonsPlaced, "balloon")}")
 
         val msg = Component.literal("Eureka Auto-Shipwright").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)
+        // (0.1.4) Fit Sails, said on its own.
+        if (outcome.sailsRestored > 0) {
+            msg.append(
+                Component.literal(" -- put ${outcome.sailsRestored} ${plural(outcome.sailsRestored, "sail")} back")
+                    .withStyle(ChatFormatting.GREEN)
+            )
+            if (parts.isNotEmpty()) msg.append(Component.literal(" and fitted ${parts.joinToString(" and ")}").withStyle(ChatFormatting.GREEN))
+            appendReturns(msg, outcome)
+            return msg
+        }
         if (parts.isEmpty()) {
             // The ship already met both targets, so nothing was swapped. Say so rather than nothing at all,
             // otherwise an enabled Auto-Shipwright looks broken when it was simply not needed.
@@ -353,7 +432,21 @@ object EurekaAssembler {
         if (outcome.fromCreative) {
             msg.append(Component.literal(" (Creative: no materials used)").withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC))
         }
+        appendReturns(msg, outcome)
         return msg
+    }
+
+    // (0.1.4) Where the blocks she swapped out went: the inventory, and any chest or barrel aboard by name.
+    private fun appendReturns(msg: net.minecraft.network.chat.MutableComponent, outcome: Applied) {
+        if (outcome.returned <= 0) return
+        val inBoxes = outcome.boxUse.values.sum()
+        val text = StringBuilder(". ${outcome.returned} swapped-out ${plural(outcome.returned, "block")} handed back")
+        if (inBoxes > 0) {
+            text.append(": ")
+            if (inBoxes < outcome.returned) text.append("${outcome.returned - inBoxes} to your inventory, ")
+            text.append(outcome.boxUse.entries.joinToString(", ") { "${it.value} into ${it.key}" })
+        }
+        msg.append(Component.literal(text.toString()).withStyle(ChatFormatting.GRAY))
     }
 
     private fun plural(n: Int, word: String): String = if (n == 1) word else "${word}s"
@@ -370,35 +463,8 @@ object EurekaAssembler {
         return item is BlockItem && item.block === block
     }
 
-    private inline fun countMatching(inv: Inventory, predicate: (ItemStack) -> Boolean): Int {
-        var count = 0
-        for (i in 0 until inv.containerSize) {
-            val stack = inv.getItem(i)
-            if (!stack.isEmpty && predicate(stack)) count += stack.count
-        }
-        return count
-    }
-
-    // Records each inventory slot it drew from into [changedSlots] so the caller can push a targeted
-    // client update for exactly those slots (the helm menu is open, so a blanket container sync won't do).
-    private inline fun consumeMatching(
-        inv: Inventory,
-        amount: Int,
-        changedSlots: MutableList<Int>,
-        predicate: (ItemStack) -> Boolean
-    ) {
-        var remaining = amount
-        for (i in 0 until inv.containerSize) {
-            if (remaining <= 0) break
-            val stack = inv.getItem(i)
-            if (!stack.isEmpty && predicate(stack)) {
-                val take = min(remaining, stack.count)
-                stack.shrink(take)
-                remaining -= take
-                changedSlots.add(i)
-            }
-        }
-    }
+    // (0.1.4) A plain stack of [item]: what Fit Sails takes, so a renamed or enchanted block is never used up as a sail.
+    private fun isPlain(stack: ItemStack, item: Item): Boolean = stack.item === item && stack.componentsPatch.isEmpty
 
     private fun newline() = Component.literal("\n")
 
@@ -438,7 +504,8 @@ object EurekaAssembler {
     private fun inventoryShortfall(
         floaterMode: Boolean,
         needF: Int, haveF: Int,
-        balloonShort: Map<Block, Pair<Int, Int>>
+        balloonShort: Map<Block, Pair<Int, Int>>,
+        sailShort: Map<Item, Pair<Int, Int>> = emptyMap()
     ): Component {
         val msg = Component.literal("Eureka Auto-Shipwright -- missing materials")
             .withStyle(ChatFormatting.RED, ChatFormatting.BOLD)
@@ -455,9 +522,38 @@ object EurekaAssembler {
                     .withStyle(ChatFormatting.YELLOW)
             )
         }
+        for ((item, nh) in sailShort) {
+            msg.append(newline())
+            msg.append(
+                Component.literal("Need ${nh.first} ${BuiltInRegistries.ITEM.getKey(item).path} to put the sails back (have ${nh.second})")
+                    .withStyle(ChatFormatting.YELLOW)
+            )
+        }
         msg.append(newline())
         msg.append(
-            Component.literal("Put these in your inventory, or turn it off with /vs auto-shipwright <floater|balloon> false.")
+            Component.literal(
+                if (sailShort.isEmpty()) "Put these in your inventory, or turn it off with /vs auto-shipwright <floater|balloon> false."
+                else "Sails can come from your inventory, its shulker boxes or any chest or barrel aboard."
+            ).withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC)
+        )
+        return msg
+    }
+
+    // (0.1.4) No room for the blocks she swaps out: the inventory, its shulker boxes and every chest and barrel aboard
+    // are full, so nothing is swapped.
+    private fun noRoom(total: Int, left: Int): Component {
+        val msg = Component.literal("Eureka Auto-Shipwright -- not enough inventory space to use it")
+            .withStyle(ChatFormatting.RED, ChatFormatting.BOLD)
+        msg.append(newline())
+        msg.append(
+            Component.literal(
+                "It hands back the $total ${plural(total, "block")} it swaps out, and $left would not fit in your " +
+                    "inventory, your shulker boxes or any chest or barrel aboard."
+            ).withStyle(ChatFormatting.YELLOW)
+        )
+        msg.append(newline())
+        msg.append(
+            Component.literal("Make room, put a chest aboard, or turn it off with /vs auto-shipwright.")
                 .withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC)
         )
         return msg

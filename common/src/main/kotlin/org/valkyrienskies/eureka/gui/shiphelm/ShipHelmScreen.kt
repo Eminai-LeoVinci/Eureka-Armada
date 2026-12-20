@@ -309,7 +309,8 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         )
         assemblerBalloonCheckbox = addRenderableWidget(
             ShipHelmCheckbox(
-                x + COL3_SUB_X, y + cruiseRowY(1), checkboxWidth(ASSEMBLER_BALLOON_TEXT),
+                x + COL3_SUB_X, y + cruiseRowY(1),
+                maxOf(checkboxWidth(ASSEMBLER_BALLOON_TEXT), checkboxWidth(ASSEMBLER_SAILS_TEXT)),
                 ASSEMBLER_BALLOON_TEXT, font, { menu.assemblerBalloon }
             ) { minecraft?.gameMode?.handleInventoryButtonClick(menu.containerId, 14) }
         )
@@ -319,7 +320,7 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         assemblerReplaceAllCheckbox = addRenderableWidget(
             ShipHelmCheckbox(
                 x + COL3_SUB2_X, y + cruiseRowY(2), checkboxWidth(ASSEMBLER_REPLACE_ALL_TEXT),
-                ASSEMBLER_REPLACE_ALL_TEXT, font, { menu.assemblerReplaceAll }
+                ASSEMBLER_REPLACE_ALL_TEXT, font, { menu.assemblerReplaceAll || menu.assemblerSails }
             ) { minecraft?.gameMode?.handleInventoryButtonClick(menu.containerId, 17) }
         )
         // Per-assembly "+ N%" bonus boxes, right of each sub-toggle (committed on Enter, reset to 0% after assemble).
@@ -924,14 +925,17 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         val asmOn = menu.assemblerEnabled && !inHand
         assemblerFloaterCheckbox.active = asmOn
         assemblerBalloonCheckbox.active = asmOn
-        assemblerReplaceAllCheckbox.active = asmOn && menu.assemblerBalloon
+        // (0.1.4) With her balloons fitted by the Auto-Shipwright the box is Fit Sails, which puts every one back: Replace All
+        // shows ticked and cannot be changed, and the % box has nothing to add to.
+        assemblerBalloonCheckbox.message = if (menu.assemblerSails) ASSEMBLER_SAILS_TEXT else ASSEMBLER_BALLOON_TEXT
+        assemblerReplaceAllCheckbox.active = asmOn && menu.assemblerBalloon && !menu.assemblerSails
         // The "+ N%" boxes are editable only when their sub is on; otherwise greyed (still show the synced
         // value). Replace All takes every convertible block there is, so a percentage on top of it means
         // nothing -- the balloon box greys out while it is ticked.
         updatePctBox(assemblerFloaterBox, asmOn && menu.assemblerFloater, menu.assemblerFloaterBonus)
         updatePctBox(
             assemblerBalloonBox,
-            asmOn && menu.assemblerBalloon && !menu.assemblerReplaceAll,
+            asmOn && menu.assemblerBalloon && !menu.assemblerReplaceAll && !menu.assemblerSails,
             menu.assemblerBalloonBonus
         )
         // Read-only weight readout (0 when this helm has no ship yet); thousands-separated like the Blocks box.
@@ -1683,6 +1687,7 @@ class ShipHelmScreen(handler: ShipHelmScreenMenu, playerInventory: Inventory, te
         private val ASSEMBLER_TEXT = Component.translatable("gui.vs_eureka.assembler")
         private val ASSEMBLER_FLOATER_TEXT = Component.translatable("gui.vs_eureka.assembler_floater")
         private val ASSEMBLER_BALLOON_TEXT = Component.translatable("gui.vs_eureka.assembler_balloon")
+        private val ASSEMBLER_SAILS_TEXT = Component.translatable("gui.vs_eureka.assembler_sails")
         private val ASSEMBLER_REPLACE_ALL_TEXT = Component.translatable("gui.vs_eureka.assembler_replace_all")
         private val SHIP_WEIGHT_TEXT = Component.translatable("gui.vs_eureka.ship_weight")
         private val SUMMON_TEXT = Component.translatable("gui.vs_eureka.crew_summon")
