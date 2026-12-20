@@ -321,6 +321,20 @@ object EurekaConfig {
         )
         var hotkeysNeedSneak = true
 
+        // (0.1.4) Ship lamp light on nearby mobs: fabric's MixinEntityRendererShipLampLight, after Armada's own
+        // MixinEntityRendererShipLight (common), which lights only what stands inside a ship's box.
+        @JsonSchema(
+            description = "(0.1.4) Mobs swimming or walking near a ship take the light of her lamps: a fish, squid or " +
+                "drowned beside a lit hull, or a mob passing a lantern-hung hull, is drawn lit instead of dark. " +
+                "The light is read from her own blocks, so it fades over the same up to 15 blocks a lamp's light " +
+                "does, her hull shades it as it shades her deck, and her glass lets it out. Mobs, players, dropped " +
+                "items and other entities take it; the seabed and plants stay dark, as does every other world " +
+                "block. Looks only, on this computer: mob spawning and plant growth still see the world's own light. " +
+                "Off, only what stands inside her block box takes her light, as before. Cheap: one light read per " +
+                "nearby ship for each mob on screen. Default true."
+        )
+        var shipLampsLightMobs = true
+
         // (0.1.4) Ship influence. On 1.20.1 the six influenceExtend faces are the ones above; this switch is read by
         // ShipInfluence (the carry test, ShipInfluence.insideBorder) and the fabric InfluenceBorder wireframe, both
         // through ShipInfluence.faceShift.

@@ -67,6 +67,7 @@
     "client.MixinMobRendererCrewNameTag",
     "client.MixinKeyboardInputHelmShift",
     "client.MixinLocalPlayerShiftAccess",
+    "client.MixinEntityRendererShipLampLight",
     "client.MixinGuiHotbarShipName"
   ],
   "injectors": {
