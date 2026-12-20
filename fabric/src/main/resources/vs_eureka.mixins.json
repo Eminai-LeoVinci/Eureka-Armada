@@ -24,7 +24,9 @@
     "MixinBlockPirateDrops",
     "MixinVillagerCrewDeath",
     "MixinVillagerCrewTenure",
-    "MixinYieldJobSite"
+    "MixinYieldJobSite",
+    "MixinPlayerListBottlesHome",
+    "MixinMobLeavesShipBottles"
   ],
   "client": [
     "client.MixinRaycastUtils",

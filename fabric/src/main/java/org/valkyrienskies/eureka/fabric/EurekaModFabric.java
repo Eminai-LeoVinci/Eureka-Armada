@@ -42,6 +42,8 @@ import org.valkyrienskies.eureka.ship.ShipKeepActive;
 import org.valkyrienskies.eureka.ship.ShipCombat;
 import org.valkyrienskies.eureka.ship.ShipSpawnGrace;
 import org.valkyrienskies.eureka.ship.ShipTeleportCarry;
+import org.valkyrienskies.eureka.bottle.BottleAnchors;
+import org.valkyrienskies.eureka.bottle.ThrownShipBottle;
 import org.valkyrienskies.eureka.crew.CrewOverboard;
 import org.valkyrienskies.eureka.EurekaItems;
 import org.valkyrienskies.eureka.EurekaMod;
@@ -205,7 +207,17 @@ public class EurekaModFabric implements ModInitializer {
         // Everyone aboard a teleported ship is put back on deck once it lands (see ShipTeleportCarry).
         ServerTickEvents.END_SERVER_TICK.register(ShipTeleportCarry::tick);
         ServerLifecycleEvents.SERVER_STOPPING.register(ShipKeepActive::clearAll);
+
+        // A Ship Bottle still in the air when its thrower leaves goes straight into their inventory: from
+        // MixinPlayerListBottlesHome for a player leaving, and from SERVER_STOPPING below for a shutdown, both on
+        // the server thread and before the player is saved. Under a return cap of -1 (or for a player leaving
+        // dead) the bottles stay in the world instead, noted in BottleAnchors, and wake again at login here.
+        // JOIN fires from inside PlayerList.placeNewPlayer, on the server thread.
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) ->
+            BottleAnchors.wake(handler.player));
+
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            ThrownShipBottle.sendAllHome(server);
             CrewOverboard.clear();
             ShipCombat.clear();
             ShipTeleportCarry.clear();
