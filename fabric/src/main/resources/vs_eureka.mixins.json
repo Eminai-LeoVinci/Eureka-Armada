@@ -39,6 +39,8 @@
     "MixinPistonMoveCause",
     "MixinExplosionHostileCause",
     "MixinFireBurnHostileCause",
+    "MixinShipyardFoliageSetBlock",
+    "MixinShipyardFoliageDense",
     "MixinLivingEntityGunnerHits"
   ],
   "client": [
