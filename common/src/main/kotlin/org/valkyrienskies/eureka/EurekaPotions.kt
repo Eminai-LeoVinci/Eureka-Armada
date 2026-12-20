@@ -16,6 +16,9 @@ import org.valkyrienskies.eureka.registry.RegistrySupplier
  * into a Ship Bottle, one shell for up to three bottles like any brew. That second step is not a potion-to-potion
  * mix vanilla can express, so the brewing stand asks [makesShipBottle] through MixinPotionBrewingShipBottle. The
  * first is an ordinary mix, registered with FabricBrewingRecipeRegistry in EurekaModFabric.
+ *
+ * (0.1.4) Gunpowder turns a Ship Bottle into a Splash Ship Bottle ([makesSplashShipBottle]), through the same mixin;
+ * MixinBrewingStandShipBottleSlot and MixinBrewingStandBlockEntityShipBottle let a Ship Bottle into the bottle slots.
  */
 object EurekaPotions {
     private val POTIONS = DeferredRegister.create(EurekaMod.MOD_ID, Registries.POTION)
@@ -50,6 +53,33 @@ object EurekaPotions {
     /** An empty Ship Bottle, as the crafting recipe used to make. */
     @JvmStatic
     fun shipBottle(): ItemStack = ItemStack(EurekaItems.SHIP_BOTTLE.get())
+
+    /**
+     * (0.1.4) The Splash Ship Bottle's brews, the two ways vanilla makes any splash potion: Gunpowder over a Ship Bottle
+     * (powder after the brew), or a Nautilus Shell over a Marine Splash Potion (powder before it). A marked Ship Bottle
+     * brews too and comes out unmarked -- a splash bottle has no use for a mark. A Bottled Ship is another item and
+     * never brews.
+     */
+    @JvmStatic
+    fun makesSplashShipBottle(potion: ItemStack, ingredient: ItemStack): Boolean =
+        (ingredient.`is`(Items.GUNPOWDER) && potion.`is`(EurekaItems.SHIP_BOTTLE.get())) ||
+            (ingredient.`is`(Items.NAUTILUS_SHELL) && potion.`is`(Items.SPLASH_POTION) &&
+                isMarine(PotionUtils.getPotion(potion)))
+
+    /**
+     * (0.1.4) [count] empty Splash Ship Bottles: as many as the Ship Bottles brewed. A brewing stand's own slot holds one,
+     * but a transfer mod can fill a slot through the hopper rule with a whole stack, and the brew must not eat the rest.
+     */
+    @JvmStatic
+    fun splashShipBottle(count: Int): ItemStack = ItemStack(EurekaItems.SPLASH_SHIP_BOTTLE.get(), count.coerceAtLeast(1))
+
+    /**
+     * (0.1.4) What a brewing stand's bottle slots take on top of vanilla's potions and glass bottles: a Ship Bottle,
+     * so one from the inventory -- by hand, shift-click or hopper -- can be brewed into a Splash Ship Bottle, not only
+     * one still standing in the stand from its own brew.
+     */
+    @JvmStatic
+    fun fitsBottleSlot(stack: ItemStack): Boolean = stack.`is`(EurekaItems.SHIP_BOTTLE.get())
 
     fun register() {
         POTIONS.applyAll()

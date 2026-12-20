@@ -25,6 +25,9 @@
     "MixinVillagerCrewDeath",
     "MixinVillagerCrewTenure",
     "MixinYieldJobSite",
+    "MixinBrewingStandShipBottleSlot",
+    "MixinBrewingStandMenuShipBottleShiftClick",
+    "MixinBrewingStandBlockEntityShipBottle",
     "MixinPlayerListBottlesHome",
     "MixinMobLeavesShipBottles"
   ],
