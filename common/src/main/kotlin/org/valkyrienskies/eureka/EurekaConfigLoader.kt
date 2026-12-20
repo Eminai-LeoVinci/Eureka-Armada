@@ -118,6 +118,7 @@ object EurekaConfigLoader {
             // Last, so every block is in: each change of defaults newer than the stamp moves its settings to
             // today's defaults, unless one of them was edited.
             upgradeOldDefaults(from)
+            correctOutOfRange()
             defaultsVersion = maxOf(from, newestDefaults)
             fileUnread = false
             LOGGER.info("Loaded Eureka config from {}", CONFIG_FILE.toAbsolutePath())
@@ -135,6 +136,21 @@ object EurekaConfigLoader {
             } else {
                 LOGGER.warn("Failed to write Eureka config at {} ({})", CONFIG_FILE.toAbsolutePath(), e.message, e)
             }
+        }
+    }
+
+    /**
+     * Settings whose readers already cope with a bad value, corrected in the file too so it says what the game
+     * does. Runs before the write-back below, which is what saves the correction.
+     */
+    private fun correctOutOfRange() {
+        // -1 is "never runs out"; there is no meaning below it, so anything lower is read, and written, as -1.
+        if (EurekaConfig.SERVER.shipBottleReturnSeconds < -1) {
+            LOGGER.info(
+                "shipBottleReturnSeconds was {}; corrected to -1 (never runs out)",
+                EurekaConfig.SERVER.shipBottleReturnSeconds
+            )
+            EurekaConfig.SERVER.shipBottleReturnSeconds = -1
         }
     }
 

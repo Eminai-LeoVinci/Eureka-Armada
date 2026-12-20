@@ -22,7 +22,7 @@ import kotlin.reflect.KMutableProperty0
 
 /**
  * "/armada cannons ...", "/armada cannonballs ..." and "/armada waves ..." -- live gunnery and ocean-swell tuning
- * from chat.
+ * from chat. Also "/armada shipwright ...", "/armada bottles ..." and (0.1.4) "/armada kelp-mower ...".
  *
  * Every leaf is a GET when bare and a SET with a value. A SET writes the live [EurekaConfig.SERVER]
  * singleton -- each firing site reads the config per shot, so the next shot obeys -- and then persists it
@@ -46,7 +46,34 @@ object ArmadaTuningCommand {
                 .then(cannonballs())
                 .then(waves())
                 .then(shipwright())
+                .then(bottles())
         )
+    }
+
+    /**
+     * /armada bottles return-seconds [seconds]: how long a thrown Ship Bottle has to get home before it appears in
+     * its thrower's inventory. -1 never runs out, 0 is at once. Saved to the config, and read by every bottle in
+     * the air on its next tick.
+     */
+    private fun bottles(): LiteralArgumentBuilder<CommandSourceStack> {
+        val cfg = EurekaConfig.SERVER
+        fun shown(seconds: Int) = when {
+            seconds < 0 -> "-1 (never runs out)"
+            seconds == 0 -> "0 (straight to the inventory)"
+            else -> "$seconds s"
+        }
+        return literal("bottles")
+            .requires { gate(it) }
+            .then(
+                literal("return-seconds")
+                    .executes { show(it, "bottle return-seconds", shown(cfg.shipBottleReturnSeconds)) }
+                    .then(
+                        argument("seconds", IntegerArgumentType.integer(-1)).executes { ctx ->
+                            val value = IntegerArgumentType.getInteger(ctx, "seconds")
+                            store(ctx, "bottle return-seconds", { cfg.shipBottleReturnSeconds = value }, shown(value))
+                        }
+                    )
+            )
     }
 
     /**
