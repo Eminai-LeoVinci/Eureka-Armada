@@ -19,6 +19,7 @@ import net.minecraft.network.chat.Component
 import net.minecraft.world.phys.AABB
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaConfigLoader
+import org.valkyrienskies.eureka.ship.ShipInfluence
 import org.valkyrienskies.eureka.ship.ShipInfluenceOrientation
 import org.valkyrienskies.mod.common.VSClientGameUtils
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -38,7 +39,9 @@ import kotlin.reflect.KMutableProperty0
  *
  * The wireframe is the exact box ShipInfluence.insideBorder tests: the ship-space hull box grown per face, Front/Back/
  * Left/Right following the helm (ShipInfluenceOrientation), drawn under the ship's render transform so it turns and
- * tilts with the hull.
+ * tilts with the hull. (0.1.4) With the client setting dynamicInfluence on, the four sides and the top grow by each
+ * ship's own dynamic border (ShipInfluence.faceShift, sized by her length); the bottom stays as configured. On 1.21.x
+ * the VS2 port owns the border and Armada patches its renderer; on 1.20.1 Armada owns both, so it is drawn here.
  *
  * Our VS2 build used to carry these; they live in Armada now so Armada runs on the official release.
  */
@@ -155,16 +158,19 @@ object InfluenceBorder {
 
         for (ship in level.shipObjectWorld.loadedShips) {
             val shipAABB = ship.shipAABB ?: continue
+            // (0.1.4) Her dynamic border's shift (0 with dynamicInfluence off), as insideBorder adds it.
+            val shift = ShipInfluence.faceShift(ship)
 
             // Same box as ShipInfluence.insideBorder; it can be lopsided, so centre on its own middle.
             val h = ShipInfluenceOrientation.horizontalExtents(
                 ShipInfluenceOrientation.forwardFor(ship.id),
-                cfg.influenceExtendFront, cfg.influenceExtendBack, cfg.influenceExtendLeft, cfg.influenceExtendRight
+                cfg.influenceExtendFront + shift, cfg.influenceExtendBack + shift,
+                cfg.influenceExtendLeft + shift, cfg.influenceExtendRight + shift
             )
             val minX = shipAABB.minX() - h[0]
             val maxX = shipAABB.maxX() + h[1]
             val minY = shipAABB.minY() - cfg.influenceExtendBottom
-            val maxY = shipAABB.maxY() + cfg.influenceExtendTop
+            val maxY = shipAABB.maxY() + cfg.influenceExtendTop + shift
             val minZ = shipAABB.minZ() - h[2]
             val maxZ = shipAABB.maxZ() + h[3]
 

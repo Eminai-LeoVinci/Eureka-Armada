@@ -320,6 +320,22 @@ object EurekaConfig {
                 "way. Default true."
         )
         var hotkeysNeedSneak = true
+
+        // (0.1.4) Ship influence. On 1.20.1 the six influenceExtend faces are the ones above; this switch is read by
+        // ShipInfluence (the carry test, ShipInfluence.insideBorder) and the fabric InfluenceBorder wireframe, both
+        // through ShipInfluence.faceShift.
+        @JsonSchema(
+            description = "(0.1.4) Size each ship's influence border by her length: how far past her hull a moving " +
+                "ship keeps carrying you while you are airborne. A raft or small boat gets 2 blocks, a medium ship " +
+                "about 4 to 6, a large one 6 to 8, and the biggest up to 12, worked out from the longest side of her " +
+                "block box as clamp(round(1.15 x square root of length - 3.4), 2, 12). It replaces the fixed 2 blocks " +
+                "on the four sides and the top; the bottom keeps its configured value. The per-face influenceExtend " +
+                "settings still shift it: a face set to 3 adds one block to that face of every ship, 0 takes two off. " +
+                "The border wireframe (/vs influence-border true) draws each ship's own box. Off, every ship uses " +
+                "the configured faces as they are. A dedicated server reads this from its own file (on by default), " +
+                "so with the default faces both sides agree. Default true."
+        )
+        var dynamicInfluence = true
     }
 
     /**
