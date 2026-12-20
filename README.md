@@ -30,10 +30,15 @@ gun happens at the gun:
 |---|---|
 | **Flint and steel** on the gun | Fires it |
 | **Gunpowder or a cannonball** in hand | Loads it where it stands |
-| **Empty hand** | Opens the magazine |
-| **Crouch + empty hand** | Cycles the barrel's elevation |
-| **G** at the helm | Fires every manned gun aboard |
-| **Crouch + G** anywhere on a ship | Fires every manned gun aboard |
+| **Empty hand** aboard a ship | Mans the gun |
+| **Crouch + empty hand** | Opens the magazine |
+| **SHIFT + scroll** while looking at the gun | Raises or lowers the barrel without manning it |
+| **SHIFT + G** on a ship | Opens the guns wheel: Fire at Will, On Mark or Cease Fire |
+| **G** on a ship | Carries out the gun order. On Mark fires every crewed, loaded gun. Under Fire at Will, holding G holds their fire. Two quick presses cease fire |
+
+While you man a gun, F fires it, Q and E swing it left or right, the mouse wheel raises or lowers the
+barrel, 1, 2 and 3 set the powder charge, A opens the ammo menu and R restocks the gun from your
+inventory and the ship's holds. G leaves a gun you man to you.
 
 Elevation runs from -45° to +45° in 5° steps. The barrel visibly swings to the new angle instead of
 snapping to it.
@@ -209,9 +214,11 @@ you, and fire back.
 
 - Their guns and engines never run dry while they're fighting, so a long chase doesn't end in a whimper.
 - Breaking a pirate gun or engine gives a token amount, not the whole magazine. They're not a coal mine.
-- **Kill the crew, then break the wheel** to take the ship. You get a one-minute window to claim her.
+- **Kill the crew, then break the wheel** to take the ship. You get 30 seconds to claim her. Break her
+  wheel while her crew still lives and there's no window to claim her.
 - Their chests carry loot. Shot-down ships sink and can be salvaged.
-- Damaged ships lose speed and settle in the water. A ship whose helm is destroyed falls.
+- Damaged ships lose speed and settle in the water. Any other ship that loses her last helm gets a
+  5 second countdown, then sinks or falls.
 
 You can't open a pirate's cannons or engines until you've broken her wheel. Take the ship first.
 
@@ -289,7 +296,7 @@ Gunnery and config-writing commands need OP. `bind`, `list` and `route` are open
 
 | Key | What it does |
 |---|---|
-| **G** | Fire! Every manned gun aboard. Works while seated at the wheel. |
+| **G** | Carries out the gun order set on the **SHIFT + G** wheel (see Cannons). Works while seated at the wheel. |
 | **Sneak + C** | Sign on a villager, or open a wheel's crew manifest. **+Ctrl** signs on everyone aboard. |
 | **Sneak + F** | Follow the ship you're looking at. |
 | **Sneak + R** | Record a route. Hold to discard. |
@@ -313,7 +320,7 @@ Two worth knowing:
   30 and 10. Bigger spacing is rarer. Takes effect next launch, and only on newly generated ground.
 - **`pirateHulls`** — which hulls generate and how often, weighted: `"pirate/pilpirsmall1*60"`.
 
-There are 38 message toggles if you'd rather the crew reported less.
+There are 39 message toggles if you'd rather the crew reported less.
 
 Every key, with its default and what it does, is listed in [EVERYTHING_CONFIG&COMMANDS.md](EVERYTHING_CONFIG%26COMMANDS.md).
 
