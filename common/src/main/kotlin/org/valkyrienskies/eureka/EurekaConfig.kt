@@ -2041,6 +2041,24 @@ object EurekaConfig {
         )
         var shipBottleStackSize = 16
 
+        @JsonSchema(
+            description = "How many seconds a thrown Ship Bottle has to get back to whoever threw it, counted " +
+                "from when it heads home. When the time runs out it appears straight in their inventory, " +
+                "wherever they are. While it is out, and its thrower is online, the bottle keeps the chunk it is " +
+                "in loaded, like an ender pearl. It flies home while the thrower is in its dimension and within 256 blocks; otherwise it " +
+                "waits in the air, still counting, until they come back within range, the time runs out, or " +
+                "another player walks into its chunk, which sends it to the thrower at once. A capture finishes " +
+                "even if the thrower leaves the dimension straight after throwing. If the thrower leaves the " +
+                "game it goes into their inventory, unless they leave dead or falling into the void, when it waits for their " +
+                "next login. 0 sends it straight to the inventory. -1 means it never runs " +
+                "out: once a bottle has had to wait it stays put, keeping its chunk loaded while its thrower is online, " +
+                "until a player walks into that chunk (the thrower: it flies to them; anyone else: it goes to " +
+                "the thrower). At -1 it also stays when its thrower logs off, and wakes at their next login. " +
+                "Anything below -1 is corrected to -1. The file is read when the game starts; /armada bottles " +
+                "return-seconds changes it while playing. Default 30."
+        )
+        var shipBottleReturnSeconds = 30
+
         // Cannonball damage. Damage is a LADDER, not a range: the guaranteed blocks always go, then every
         // entry in the chances list is rolled independently for one more block -- so a round lands near its
         // floor most shots and touches its ceiling rarely. The list is written as whole percents,

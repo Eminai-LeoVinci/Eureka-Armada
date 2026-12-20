@@ -32,6 +32,8 @@
     "MixinPotionBrewingShipBottle",
     "MixinPotionContentsMarine",
     "MixinPlayerCrouchOnShips",
+    "MixinPlayerListBottlesHome",
+    "MixinMobLeavesShipBottles",
     "MixinWaveBuoyancySubmarine"
   ],
   "client": [

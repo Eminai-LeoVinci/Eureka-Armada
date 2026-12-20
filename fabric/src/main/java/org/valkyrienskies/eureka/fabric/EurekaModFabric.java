@@ -16,6 +16,7 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
@@ -33,6 +34,8 @@ import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.EurekaConfigLoader;
 import org.valkyrienskies.eureka.EurekaEntities;
 import org.valkyrienskies.eureka.ship.ShipCombat;
+import org.valkyrienskies.eureka.bottle.BottleAnchors;
+import org.valkyrienskies.eureka.bottle.ThrownShipBottle;
 import org.valkyrienskies.eureka.crew.CrewOverboard;
 import org.valkyrienskies.eureka.EurekaItems;
 import org.valkyrienskies.eureka.EurekaMod;
@@ -186,8 +189,18 @@ public class EurekaModFabric implements ModInitializer {
         // does, which is the one moment both are true. See PirateWorldgen.
         ServerLifecycleEvents.SERVER_STARTING.register(PirateWorldgen.INSTANCE::apply);
 
+        // A Ship Bottle still in the air when its thrower leaves goes straight into their inventory: from
+        // MixinPlayerListBottlesHome for a player leaving, and from SERVER_STOPPING below for a shutdown, both on
+        // the server thread and before the player is saved. Under a return cap of -1 (or for a player leaving
+        // dead) the bottles stay in the world instead, noted in BottleAnchors, and wake again at login here.
+        // JOIN fires from inside PlayerList.placeNewPlayer, on the server thread.
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            BottleAnchors.wake(handler.player);
+        });
+
         // Crewman overboard bookkeeping lives for one server session.
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            ThrownShipBottle.sendAllHome(server);
             CrewOverboard.clear();
             ShipCombat.clear();
         });
