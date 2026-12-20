@@ -10,9 +10,11 @@ import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaScreens
 import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.blockentity.FIT_PERCENT_NONE
+import org.valkyrienskies.eureka.blockentity.HANDLING_USABLE
 import org.valkyrienskies.eureka.command.AssemblerPreferences
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.ship.ControlProfile
+import org.valkyrienskies.eureka.ship.HandlingMode
 import org.valkyrienskies.eureka.ship.ShipBearing
 import org.valkyrienskies.eureka.ship.SwayTuning
 import org.valkyrienskies.eureka.ship.SwayTunings
@@ -49,6 +51,8 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     // Ship category, bit-packed: bits 0-3 the ControlProfile ordinal, bit4 "this vessel is a hybrid and can
     // switch", bit5 "the whole vessel is under water".
     private var syncedProfile = 0
+    // (0.1.4) The Handling control (ShipHelmBlockEntity.handlingSlot): mode, usable, Dynamic size and heft.
+    private var syncedHandling = 0
     private var syncedEnginePower = -1 // -1 = ship has no engines (helm shows "--")
     // bit0 cruising, bit1 speedArmed, bit2 turnArmed, bit3 verticalArmed, bit4 swayArmed, bit5 the ship is
     // making little enough headway to sway.
@@ -189,6 +193,11 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
                 return f
             }
             override fun set(value: Int) { syncedProfile = value }
+        })
+        // (0.1.4) The Handling control: her mode, whether it can be changed here, and the size Dynamic reads her as.
+        addDataSlot(object : DataSlot() {
+            override fun get(): Int = blockEntity?.handlingSlot ?: 0
+            override fun set(value: Int) { syncedHandling = value }
         })
         // Engine power (fuel-tank %) 0..100, or -1 when the ship has no engines.
         addDataSlot(object : DataSlot() {
@@ -509,6 +518,16 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
     val flightLockWaiting: Boolean get() = flightBox and FLIGHT_BOX_WAITING != 0
     private val flightBox: Int get() = blockEntity?.flightLockFlags ?: syncedFlightBox
 
+    private val handlingBits: Int get() = blockEntity?.handlingSlot ?: syncedHandling
+    /** (0.1.4) Her handling mode, for the Handling control. */
+    val handlingMode: HandlingMode get() = HandlingMode.of(handlingBits and 3) ?: HandlingMode.DEFAULT
+    /** (0.1.4) Whether the mode can be changed at this wheel. */
+    val handlingUsable: Boolean get() = assembled && handlingBits and HANDLING_USABLE != 0
+    /** (0.1.4) The size Dynamic reads her as: 0 Small, 1 Medium, 2 Large, 3 Massive. */
+    val handlingSize: Int get() = (handlingBits ushr 3) and 3
+    /** (0.1.4) Her heft, in percent. */
+    val handlingHeft: Int get() = (handlingBits ushr 5) and 0x7F
+
     // Environment readouts, in blocks; -1 = not known.
     val seabedDistance: Int get() = blockEntity?.seabedDistance ?: syncedSeabed
     val surfaceDistance: Int get() = blockEntity?.surfaceDistance ?: syncedSurface
@@ -652,6 +671,12 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         if (id == BUTTON_FLIGHT_LOCK_ON && server) { blockEntity.clickFlightLock(true); return true }
         if (id == BUTTON_FLIGHT_LOCK_OFF && server) { blockEntity.clickFlightLock(false); return true }
 
+        // (0.1.4) The Handling control: one id per mode, the state wanted rather than a flip.
+        handlingModeOf(id)?.let { mode ->
+            if (server && assembled) blockEntity.setHandlingMode(mode)
+            return true
+        }
+
         return super.clickMenuButton(player, id)
     }
 
@@ -696,8 +721,10 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
         // release. 17 (Replace All) is a per-player preference like 12/13/14, so it isn't locked.
         // (N19) 21, the Flight Off box's tick, is locked too: a child flies with her lead. (N19/N20 review) 22, its
         // untick, is not: a child may always clear her own box, so it cannot take hold when she is let go.
-        private val CHILD_LOCKED_IDS =
-            setOf(0, 1, 3, 4, 8, 9, 10, 11, 15, BUTTON_SWAY, BUTTON_FLIGHT_LOCK_ON)
+        private val CHILD_LOCKED_IDS = setOf(
+            0, 1, 3, 4, 8, 9, 10, 11, 15, BUTTON_SWAY,
+            BUTTON_FLIGHT_LOCK_ON, BUTTON_HANDLING_DEFAULT, BUTTON_HANDLING_MANUAL, BUTTON_HANDLING_DYNAMIC
+        )
 
         /** The Crew & Operations book. One of the two ids the old Advanced/Vanilla radio freed up. */
         const val BUTTON_CREW_BOOK = 6
@@ -711,6 +738,24 @@ class ShipHelmScreenMenu(syncId: Int, playerInv: Inventory, private val blockEnt
          */
         const val BUTTON_FLIGHT_LOCK_ON = 21
         const val BUTTON_FLIGHT_LOCK_OFF = 22
+
+        /** (0.1.4) The Handling control: Default, Manual and Dynamic, one id each. Child-locked: a child runs no law. */
+        const val BUTTON_HANDLING_DEFAULT = 23
+        const val BUTTON_HANDLING_MANUAL = 24
+        const val BUTTON_HANDLING_DYNAMIC = 25
+
+        fun handlingButton(mode: HandlingMode): Int = when (mode) {
+            HandlingMode.DEFAULT -> BUTTON_HANDLING_DEFAULT
+            HandlingMode.MANUAL -> BUTTON_HANDLING_MANUAL
+            HandlingMode.DYNAMIC -> BUTTON_HANDLING_DYNAMIC
+        }
+
+        fun handlingModeOf(id: Int): HandlingMode? = when (id) {
+            BUTTON_HANDLING_DEFAULT -> HandlingMode.DEFAULT
+            BUTTON_HANDLING_MANUAL -> HandlingMode.MANUAL
+            BUTTON_HANDLING_DYNAMIC -> HandlingMode.DYNAMIC
+            else -> null
+        }
 
         /** (N19) The Flight Off box's data slot: ticked, clickable, and the vessel has a balloon. */
         const val FLIGHT_BOX_TICKED = 1

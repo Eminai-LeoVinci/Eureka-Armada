@@ -574,6 +574,13 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     @Volatile
     private var pooledMass = 0.0
 
+    // (0.1.4) The vessel's balloons, floaters (fifteenths) and assembled blocks, gathered with the mass above and published
+    // for Dynamic handling, so an armada's heft and lift are measured on the same body her mass is. -1 before the first
+    // gather, when this hull's own counts stand in.
+    @JsonIgnore @Volatile private var pooledBalloonCount = -1
+    @JsonIgnore @Volatile private var pooledFloaterCount = -1
+    @JsonIgnore @Volatile private var pooledBlockCount = -1
+
     // Real-world water contact at the keel, sampled on the GAME thread (ShipHelmBlockEntity.tick) and
     // read here on the physics thread. VS2 core's liquidOverlap is the submerged fraction measured
     // against the dimension's flat sea-level plane, so it reads 0 for water bodies away from sea level
@@ -761,6 +768,33 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
             speedHalt = value.halt
         }
 
+    // (0.1.4) Her handling mode as chosen at the helm, a HandlingMode ordinal; -1 for a ship nobody has chosen one for,
+    // which reads Manual if she has any handling of her own set (so nothing tuned before this changes) and Default
+    // otherwise. Saved, and carried on her wheels like the tunings above (ShipHelmBlockEntity.handlingModeCopy).
+    @JsonProperty("handlingMode") @Volatile var handlingModeRaw = -1
+
+    /** (0.1.4) The mode she handles by. A pirate always runs Dynamic (pirateDynamicHandling). See HandlingMode. */
+    val handlingMode: HandlingMode
+        get() {
+            if (pirateHelms > 0 && EurekaConfig.SERVER.pirateDynamicHandling) return HandlingMode.DYNAMIC
+            HandlingMode.of(handlingModeRaw)?.let { return it }
+            return if (anyOwnHandling()) HandlingMode.MANUAL else HandlingMode.DEFAULT
+        }
+
+    /** Whether any of her own handling values is set, in any pop-up. (1.20.1 has no Climb or Dive pop-ups.) */
+    fun anyOwnHandling(): Boolean =
+        doubleArrayOf(
+            turnTopSpeed, turnHoldTime, turnRampTime, turnCutoff, swayGate, swayTop, swayTurnCut, swaySpeedCut,
+            speedHold, speedRamp, speedCutoff, speedBrake, speedAstern, speedHalt
+        ).any { it >= 0.0 }
+
+    /**
+     * (0.1.4) One of her own handling values as the resolution reads it: itself on Manual, unset (her default, or her
+     * Dynamic value) on Default and Dynamic. Every read of an own value that decides how she handles goes through here;
+     * the composite getters above do not, so the pop-ups and wheels still see -- and keep -- what she has stored.
+     */
+    private fun own(value: Double): Double = if (handlingMode == HandlingMode.MANUAL) value else -1.0
+
     // (0.1.4) Marine potions on her (EurekaPotions, ShipMarine): the game time each ship effect ends, 0 for none. Saved, so
     // an effect outlives a restart; an older save reads 0. A new dose keeps the later of the two ends. Game time is the
     // same in every dimension and only moves forward. Server thread only (her tick, the fire and freeze hooks), and
@@ -796,6 +830,44 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     fun ownedBy(player: Player) {
         ownerUuid = player.uuid.toString()
         ownerName = player.gameProfile.name
+    }
+
+    // (0.1.4) Her Dynamic handling as of the last server tick, or DynamicHandling.NONE when she is not on Dynamic.
+    // Immutable and published whole: the physics reads it.
+    @JsonIgnore @Volatile var dynamic: DynamicHandling = DynamicHandling.NONE
+        private set
+
+    /** Her Dynamic multipliers if she is on Dynamic, else none (all 1). */
+    private fun dynamicNow(): DynamicHandling =
+        if (handlingMode == HandlingMode.DYNAMIC) dynamic else DynamicHandling.NONE
+
+    /** (0.1.4) Her Dynamic handling and her SpeedLaw, worked out again now: her mode has changed. Game thread. */
+    fun refreshHandling() {
+        refreshDynamic()
+        speedLaw = resolveSpeedLaw()
+    }
+
+    /** (0.1.4) Work her Dynamic handling out from what she is now. Game thread (onServerTick). */
+    // Worked out whatever her mode -- only Dynamic uses it (dynamicNow), but the helm shows the size it reads her as on
+    // every mode, so a captain can see what Dynamic would make of her before choosing it.
+    private fun refreshDynamic() {
+        val c = cfg
+        val engineCount = if (pooledEngines >= 0) pooledEngines else engines
+        val mass = (if (pooledMass > 0.0) pooledMass else ship?.inertiaData?.mass) ?: 0.0
+        val capTop = if (capAheadGoal.isNaN()) c.topSpeedCap else capAheadGoal
+        val surplus = if (capTop > 0.0 && engineCount > 0 && mass > 0.0)
+            throttleSpeed(c, 1.0, steadyEnginePower(c, engineCount, mass)) / capTop else Double.NaN
+        // Her lift against what she needs: her balloons while they fly her, else her floaters.
+        val vesselBalloons = if (pooledBalloonCount >= 0) pooledBalloonCount else balloons
+        val vesselFloaters = if (pooledFloaterCount >= 0) pooledFloaterCount else floaters
+        val vesselBlocks = if (pooledBlockCount >= 0) pooledBlockCount else assembledBlocks
+        // (1.20.1) Her floaters against the mass-only count, as the helm's floater readout reads them: 1.20.1 keeps its
+        // own floater numbers and never measures a waterline from her hull volume.
+        val fit = if (mass <= 0.0) null else if (activeProfile == ControlProfile.AIRSHIP && vesselBalloons > 0)
+            BuoyancyMath.fitPercent(vesselBalloons, BuoyancyMath.recommendedBalloons(mass))
+        else if (vesselFloaters > 0) BuoyancyMath.fitPercent(vesselFloaters / 15, BuoyancyMath.recommendedFloaters(mass))
+        else null
+        dynamic = DynamicHandling.of(mass, vesselBlocks, surplus, fit)
     }
 
     // (speed) The six times she runs on, with the speeds they are timed against: her SpeedLaw, worked out whole on the
@@ -1249,6 +1321,11 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         for (member in armadaMembers) totalEngines += member.engines
         pooledEngines = totalEngines
         pooledMass = body.mass
+        pooledBalloonCount = pooledBalloons
+        pooledFloaterCount = pooledFloaters
+        var totalBlocks = assembledBlocks
+        for (member in armadaMembers) totalBlocks += member.assembledBlocks
+        pooledBlockCount = totalBlocks
 
         // Anchors hold the VESSEL, so one dropped anywhere in the armada holds all of it -- see [armadaAnchored].
         val armadaAnchored = pooledAnchorsActive > 0
@@ -2137,7 +2214,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         }
         // The tap law keeps the config's own delay rather than the ship's hold time: it sizes how far a TAP
         // turns the ship, which is a matter of feel rather than of when a held turn starts to speed up.
-        val delay = cfg.turnAccelDelay.coerceAtLeast(0.05)
+        val delay = (cfg.turnAccelDelay * dynamicNow().turnRampMul).coerceAtLeast(0.05)
         val tapRate = baseCap / delay
         val held = abs(turnHold) // continuous turn-hold seconds (measured game-side at fixed 20 TPS)
         val turnKeyHeld = control.leftImpulse != 0.0f
@@ -2176,7 +2253,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // -- it reads as "not turning". Cap the maintain approach at the turnAcceleration rate so a typed rate
         // is reached in ~a second regardless of ship size; the tiny-gap C-cruise hold is unaffected (its
         // error stays well under this cap, so the applied alpha is unchanged).
-        val maintainChase = max(tapRate, cfg.turnAcceleration / r)
+        // (0.1.4) Off Manual, the hull's own default ramp rate -- exactly turnAcceleration / r on Default, and on Dynamic
+        // the slower climb her heft gives her, so a path or typed turn picks up no faster than a held one.
+        val categoryRate = if (handlingMode == HandlingMode.MANUAL) cfg.turnAcceleration / r else rampRate.coerceAtMost(cfg.turnAcceleration / r)
+        val maintainChase = max(tapRate, categoryRate)
 
         // A live path command outranks both cruise cases but never the pilot: grabbing the wheel always
         // wins, and pure pursuit simply re-acquires the line once the key is released.
@@ -2287,7 +2367,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // commands, so the roll out of a turn never exceeds the roll into it, and a ship tuned to spin up
         // faster does not roll any harder for it. Nothing the turn law commanded before the cut-off went past
         // the cap, so an untuned ship banks exactly as it did.
-        val bankCap = max(tapRate, cfg.turnAcceleration / r)
+        val bankCap = max(tapRate, categoryRate)
 
         // The commanded yaw acceleration (which covers both the turn and the brake back to centre, since they
         // share idealAlphaY) plus the cosmetic roll into it. The two are about perpendicular axes, so they add
@@ -2385,6 +2465,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         } else if (!halting && (oldSpeed != speedCmdThrottle || (speedCmdUnpowered && enginePower != 0.0))) {
             if (law.limited && cruiseTargetSpeedMps != null && !speedCmdThrottle.isNaN()) {
                 speedRecovering = true
+            } else if (dynamicTypedRise(enginePower)) {
+                // (0.1.4) On Dynamic a speed typed above the way she has on is not taken up at a jump either: the
+                // typed loop's rise is held to her ramp in loopTo, so a heavy hull gets there at her own pace. A typed
+                // speed below it is taken up at once, as ever.
             } else {
                 speedCmd = throttleSpeed(cfg, oldSpeed, enginePower)
                 speedCmdUnpowered = enginePower == 0.0
@@ -2465,7 +2549,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                             (oldSpeed + (followTarget * swaySpeedScale - headway) / topRef * CRUISE_SPEED_TRIM)
                                 .coerceIn(-1.0, 1.0)
                         ),
-                        followTarget * swaySpeedScale, law, enginePower
+                        loopAim(followTarget), law, enginePower
                     )
                 }
                 SPEED_LOOP
@@ -2522,7 +2606,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                                 (oldSpeed + (target * swaySpeedScale - headway) / topRef * CRUISE_SPEED_TRIM)
                                     .coerceIn(-1.0, 1.0)
                             ),
-                            target * swaySpeedScale, law, enginePower
+                            loopAim(target), law, enginePower
                         )
                     }
                 } else {
@@ -3351,7 +3435,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
                 // CRUISE_TURN_DEG_MAX ceiling. The top speed alone reached ~86 deg/s on large ships, which
                 // the pilot found far too aggressive; CRUISE_TURN_DEG_MAX keeps the tightest cruise turn sane.
                 val physMax = Math.toRadians(turnTopSpeedDeg()) // rad/s
-                val maxOmega = minOf(physMax, CRUISE_TURN_DEG_MAX * PI / 180.0)
+                // (0.1.4) Dynamic's lower top turn rate lowers this ceiling too, or it would hide it.
+                val maxOmega = minOf(physMax, CRUISE_TURN_DEG_MAX * dynamicNow().turnTopMul * PI / 180.0)
                 val omega = (value * PI / 180.0).coerceIn(-maxOmega, maxOmega)
                 cruiseTurnOmega = omega
                 // Also seed the persisted mirror: if the resume block ever rebuilds cruiseTurnOmega (it fires
@@ -3400,7 +3485,7 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
 
     /** The yaw-rate ceiling for this hull, rad/s -- the same cap a typed cruise turn is clamped to. */
     val pathTurnCap: Double @JsonIgnore get() =
-        minOf(Math.toRadians(turnTopSpeedDeg()), CRUISE_TURN_DEG_MAX * PI / 180.0)
+        minOf(Math.toRadians(turnTopSpeedDeg()), CRUISE_TURN_DEG_MAX * dynamicNow().turnTopMul * PI / 180.0)
 
     /**
      * The world-space direction thrust actually pushes along, written into [dest]; null when the ship has no
@@ -3659,11 +3744,11 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
 
     /** The fastest a held turn gets, deg/s. The default is the old fixed ceiling, an edge speed of 24 m/s. */
     fun turnTopSpeedDeg(r: Double = turnRadius()): Double =
-        if (turnTopSpeed >= 0.0) turnTopSpeed else Math.toDegrees(TURN_OMEGA_MAX_LINEAR / r)
+        own(turnTopSpeed).let { if (it >= 0.0) it else Math.toDegrees(TURN_OMEGA_MAX_LINEAR / r) * dynamicNow().turnTopMul }
 
     /** Seconds a turn key is held before the turn starts to speed up. */
     fun turnHoldSeconds(): Double =
-        if (turnHoldTime >= 0.0) turnHoldTime else cfg.turnHoldTime.coerceAtLeast(0.0)
+        own(turnHoldTime).let { if (it >= 0.0) it else cfg.turnHoldTime.coerceAtLeast(0.0) }
 
     /**
      * Seconds the turn then takes to climb from the base rate to the top speed. The default is however long
@@ -3671,31 +3756,31 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
      * so it is the same for every size of hull -- and never, for a category with no acceleration at all.
      */
     fun turnRampSeconds(): Double = when {
-        turnRampTime >= 0.0 -> turnRampTime
+        own(turnRampTime) >= 0.0 -> turnRampTime
         cfg.turnAcceleration > 0.0 ->
-            (TURN_OMEGA_MAX_LINEAR - cfg.turnSpeed).coerceAtLeast(0.0) / cfg.turnAcceleration
+            (TURN_OMEGA_MAX_LINEAR - cfg.turnSpeed).coerceAtLeast(0.0) / cfg.turnAcceleration * dynamicNow().turnRampMul
         else -> Double.POSITIVE_INFINITY
     }
 
     /** Seconds a let-go turn takes to stop: the release cut-off. */
     fun turnCutoffSeconds(): Double =
-        if (turnCutoff >= 0.0) turnCutoff else cfg.turnReleaseCutoff.coerceAtLeast(0.0)
+        own(turnCutoff).let { if (it >= 0.0) it else cfg.turnReleaseCutoff.coerceAtLeast(0.0) * dynamicNow().turnCutoffMul }
 
     /** (N03) Headway in m/s under which the arrows sway her: the ship's own, else the server's swayGateSpeed. */
     fun swayGateMps(): Double =
-        (if (swayGate >= 0.0) swayGate else EurekaConfig.SERVER.swayGateSpeed).coerceIn(0.0, SwayTuning.speedCap())
+        (own(swayGate).let { if (it >= 0.0) it else EurekaConfig.SERVER.swayGateSpeed }).coerceIn(0.0, SwayTuning.speedCap())
 
     /** The fastest the ship sways, m/s: her own, else the server's swayMaxSpeed. (N15) Never above 5 (B3). */
     fun swayTopMps(): Double =
-        (if (swayTop >= 0.0) swayTop else EurekaConfig.SERVER.swayMaxSpeed).coerceIn(0.0, SwayTuning.TOP_CEILING)
+        (own(swayTop).let { if (it >= 0.0) it else EurekaConfig.SERVER.swayMaxSpeed }).coerceIn(0.0, SwayTuning.TOP_CEILING)
 
     /** How much of her turning a swaying ship gives up, in percent. */
     fun swayTurnCutPct(): Double =
-        (if (swayTurnCut >= 0.0) swayTurnCut else EurekaConfig.SERVER.swayTurnReduction).coerceIn(0.0, 100.0)
+        (own(swayTurnCut).let { if (it >= 0.0) it else EurekaConfig.SERVER.swayTurnReduction }).coerceIn(0.0, 100.0)
 
     /** How much of her speed ahead and astern a swaying ship gives up, in percent. */
     fun swaySpeedCutPct(): Double =
-        (if (swaySpeedCut >= 0.0) swaySpeedCut else EurekaConfig.SERVER.swaySpeedReduction).coerceIn(0.0, 100.0)
+        (own(swaySpeedCut).let { if (it >= 0.0) it else EurekaConfig.SERVER.swaySpeedReduction }).coerceIn(0.0, 100.0)
 
     /**
      * (D04) Her land speed in m/s by [mass]: landSpeedLight up to landMassLight, landSpeedHeavy from landMassHeavy,
@@ -3751,6 +3836,28 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
      * is aiming at ([aim], m/s), until it has caught the loop up; and the throttle is solved back from it, which also
      * keeps the loop from winding up. Returns the throttle to write, or NaN to solve it.
      */
+    /**
+     * (0.1.4) Whether a typed speed's seed (setCruiseValueMenu) asks a ship on Dynamic for more way than she has on, or for
+     * way the other way: then it is not taken up at a jump, and the typed loop takes her there at her ramp (loopTo) -- a
+     * reversal by way of 0, at once, as any loop's fall is.
+     */
+    private fun dynamicTypedRise(enginePower: Double): Boolean {
+        if (handlingMode != HandlingMode.DYNAMIC || dynamic.speedRampMul <= 1.0) return false
+        if (cruiseTargetSpeedMps == null || speedCmdThrottle.isNaN() || oldSpeed == speedCmdThrottle) return false
+        val seed = throttleSpeed(cfg, oldSpeed, enginePower)
+        return seed * speedCmd < 0.0 || abs(seed) > abs(speedCmd)
+    }
+
+    /**
+     * (0.1.4) The speed a loop aims for, in the units of her command ([speedCmd]): the command is cut by damage after the
+     * law (ShipIntegrity.speedMultiplier), so a damaged hull must be commanded more than she is to make. A sway's cut is
+     * on the loop's target as well, and cancels. Read by loopTo's held paths, which time their step toward it.
+     */
+    private fun loopAim(target: Double): Double {
+        val damage = max(ShipIntegrity.speedMultiplier(damageIntegrity, pirateHelms > 0), DAMAGED_AIM_FLOOR)
+        return capSpeed(target / damage)
+    }
+
     private fun loopTo(next: Double, aim: Double, law: SpeedLaw, power: Double): Double {
         // (N05)(N15) Never past her caps, and a loop that meets one winds no further: its throttle is the cap's, so a
         // Follow or typed speed asking for more than she may make eases off at once below it (the leader slows, the
@@ -3758,11 +3865,33 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         val raw = throttleSpeed(cfg, next, power)
         val want = capSpeed(raw)
         val held = if (want != raw) throttleFor(cfg, want, power) else next
+        // The aim, never past her full-throttle command -- the goal a held key's Ramp times toward. A target she cannot make
+        // (typed above her top, or damage cutting her short of it) would otherwise pull every held step faster than her ramp.
+        val full = capSpeed(throttleSpeed(cfg, if (aim < 0.0) -1.0 else 1.0, power))
+        val reach = if (aim < 0.0) max(aim, full) else min(aim, full)
+        // (0.1.4) On Dynamic a heavy hull gets under way at her own pace in a loop too -- Follow, a pirate's pursuit, a
+        // typed speed -- or Dynamic would never reach any of them. Only the rise is held to her ramp: a loop that has to
+        // slow (a follower dropping back into station) slows at once, as it always has.
+        if (!law.limited && !speedRecovering && handlingMode == HandlingMode.DYNAMIC && dynamic.speedRampMul > 1.0) {
+            // A loop that wants her the other way: down to 0 at once, as any loop's fall is, and up the far side held.
+            if (want * speedCmd < 0.0) {
+                speedCmd = 0.0
+                return Double.NaN
+            }
+            if (abs(want) > abs(speedCmd)) {
+                // Timed toward the speed the loop is aiming at, as a held key would take her: a loop creeps its want a
+                // little each tick, and stepping toward that alone would take several times her ramp. The hold fades in
+                // over the first stretch of her ramp multiplier, so a hull just past small is held next to not at all.
+                val fade = ((dynamic.speedRampMul - 1.0) / DYNAMIC_LOOP_FADE).coerceIn(0.0, 1.0)
+                speedCmd = limitSpeed(speedCmd, want, reach, law, law.ramp * fade)
+                return Double.NaN
+            }
+        }
         if (!law.limited && !speedRecovering) {
             speedCmd = want
             return held
         }
-        speedCmd = limitSpeed(speedCmd, want, aim, law)
+        speedCmd = limitSpeed(speedCmd, want, reach, law)
         if (speedCmd == want) speedRecovering = false
         return Double.NaN
     }
@@ -3828,23 +3957,29 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         val tauPress = min(tauMass, max(c.throttleRampSeconds, PHYS_DT))
         val o95 = min(abs(throttleFor(c, 0.95 * top, power)), SPEED_O95_MAX)
         val o05 = max(abs(throttleFor(c, 0.05 * top, power)), SPEED_O05_MIN)
-        val coast = tauMass * ln(max(oTop / o05, 1.0))
-        val cap = c.throttleCoastMaxSeconds
+        // (0.1.4) On Dynamic her heft stretches the old law's time constants -- never a value of her own, so she stays on
+        // the old throttle law (heat sag and all) and Follow treats her as untuned. See DynamicHandling.
+        val dyn = dynamicNow()
+        val rampTau = tauPress * dyn.speedRampMul
+        val brakeTau = tauPress * dyn.brakeMul
+        val coastTau = tauMass * dyn.coastMul
+        val coast = coastTau * ln(max(oTop / o05, 1.0))
+        val cap = c.throttleCoastMaxSeconds * dyn.coastMul
         val capped = cap > 0.0 && coast > cap
-        val t = speedTuning
+        val t = if (handlingMode == HandlingMode.MANUAL) speedTuning else SpeedTuning.DEFAULT
         val cutoff = if (t.cutoff >= 0.0) t.cutoff else if (capped) cap else coast
         return SpeedLaw(
             hold = if (t.hold >= 0.0) t.hold else c.throttleHoldSeconds.coerceAtLeast(0.0),
-            ramp = if (t.ramp >= 0.0) t.ramp else tauPress * ln(1.0 / (1.0 - o95)),
+            ramp = if (t.ramp >= 0.0) t.ramp else rampTau * ln(1.0 / (1.0 - o95)),
             cutoff = cutoff,
-            brake = if (t.brake >= 0.0) t.brake else tauPress * ln(1.0 + oTop),
+            brake = if (t.brake >= 0.0) t.brake else brakeTau * ln(1.0 + oTop),
             astern = if (t.astern >= 0.0) t.astern else c.throttleAsternDelay.coerceAtLeast(0.0),
             halt = if (t.halt >= 0.0) t.halt else cutoff,
             top = top,
             creep = (c.baseSpeed * c.linearCasualSpeed / 3.0).coerceIn(0.0, top),
-            rampTau = if (t.ramp >= 0.0) 0.0 else tauPress,
-            brakeTau = if (t.brake >= 0.0) 0.0 else tauPress,
-            coastTau = if (t.cutoff >= 0.0 || capped) 0.0 else tauMass,
+            rampTau = if (t.ramp >= 0.0) 0.0 else rampTau,
+            brakeTau = if (t.brake >= 0.0) 0.0 else brakeTau,
+            coastTau = if (t.cutoff >= 0.0 || capped) 0.0 else coastTau,
             coastTail = o05,
             limited = t.isSet(SpeedTuning.RAMP) || t.isSet(SpeedTuning.CUTOFF) || t.isSet(SpeedTuning.BRAKE)
         )
@@ -4154,9 +4289,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
          * then eases there at her Ramp time, as a held key would take her, never passing [want].
          */
         @JvmStatic
-        fun limitSpeed(from: Double, want: Double, aim: Double, law: SpeedLaw): Double {
+        fun limitSpeed(from: Double, want: Double, aim: Double, law: SpeedLaw, ramp: Double = law.ramp): Double {
             if (from * want < 0.0) return approachSpeed(from, 0.0, law.cutoff, law.top)
-            val time = if (abs(want) > abs(from)) law.ramp else law.cutoff
+            val time = if (abs(want) > abs(from)) ramp else law.cutoff
             val toward = if ((aim - from) * (want - from) > 0.0 && abs(aim - from) > abs(want - from)) aim else want
             val next = approachSpeed(from, toward, time, law.top)
             return if ((next - want) * (from - want) <= 0.0) want else next
@@ -4182,6 +4317,14 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         }
 
         private const val ALIGN_THRESHOLD = 0.01
+
+        // (0.1.4) A loop's aim is never scaled up more than 1 / this for damage, so a hull all but stopped by it does
+        // not aim at an absurd command.
+        private const val DAMAGED_AIM_FLOOR = 0.05
+
+        // (0.1.4) Dynamic's loop hold fades in over this much of her speed-ramp multiplier above 1 (0.6 is heft 0.15 at
+        // the default dynamicMassiveSpeedRamp of 5), so one block past small is not a step in how a loop runs.
+        private const val DYNAMIC_LOOP_FADE = 0.6
         private const val DISASSEMBLE_THRESHOLD = 0.02
 
         // The default top turn speed, as an edge LINEAR speed (m/s); divided by the ship's turn radius to get
@@ -4504,6 +4647,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         engineFuelAccumNext = 0.0
         engineFuelCountNext = 0
 
+        // (0.1.4) Her Dynamic handling first, since the SpeedLaw below is built on it.
+        refreshDynamic()
         // (speed) Her SpeedLaw for the ticks to come: her tuning, her category, her pooled mass and engines as of now.
         speedLaw = resolveSpeedLaw()
     }

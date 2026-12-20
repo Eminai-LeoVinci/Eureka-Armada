@@ -121,6 +121,8 @@ object TurnTunings {
 
         control.turnTuning =
             if (field == TurnTuning.RESET_ALL) TurnTuning.DEFAULT else control.turnTuning.with(field, value)
+        // (0.1.4) A value typed on Default or Dynamic is asking for her own handling: she goes to Manual.
+        if (field != TurnTuning.RESET_ALL) HandlingModes.typed(level, ship, control)
 
         // Onto every wheel aboard now rather than at their next tick, so a disassembly ordered in the same
         // breath still carries the new values off with the wheels.

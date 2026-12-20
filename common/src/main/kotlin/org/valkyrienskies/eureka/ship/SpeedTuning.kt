@@ -162,6 +162,8 @@ object SpeedTunings {
 
         control.speedTuning =
             if (field == SpeedTuning.RESET_ALL) SpeedTuning.DEFAULT else control.speedTuning.with(field, value)
+        // (0.1.4) A value typed on Default or Dynamic is asking for her own handling: she goes to Manual.
+        if (field != SpeedTuning.RESET_ALL) HandlingModes.typed(level, ship, control)
         // Her law at once, so the pop-up reads the value back without waiting for her next server tick.
         control.refreshSpeedLaw()
 
