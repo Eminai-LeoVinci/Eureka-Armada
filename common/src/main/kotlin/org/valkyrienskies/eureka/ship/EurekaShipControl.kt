@@ -931,6 +931,10 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     @JsonIgnore @Volatile var atAnchor = false
         private set
 
+    // (0.1.5) Held in the ice of a Freeze round (ShipFreeze, on the game thread, which clears it too). Read by physTick
+    // as an anchor down. Never saved: a ship saved in the ice wakes up free of it.
+    @JsonIgnore @Volatile var frozenNow = false
+
     // (halt) Set on the game thread (updateInputHolds) when a halt ends because nobody sits at the helm any more -- the
     // pilot stood up -- and taken by the physics as the halt ends: no letting go of H, so she finishes it (haltStands).
     @JsonIgnore @Volatile private var haltSeatLost = false
@@ -1346,7 +1350,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         pooledBlockCount = totalBlocks
 
         // Anchors hold the VESSEL, so one dropped anywhere in the armada holds all of it -- see [armadaAnchored].
-        val armadaAnchored = pooledAnchorsActive > 0
+        // (0.1.5) So does the ice of a Freeze round (ShipFreeze), which marks every hull of hers.
+        val frozen = frozenNow
+        val armadaAnchored = pooledAnchorsActive > 0 || frozen
 
         val mass = body.mass
         val omega: Vector3dc = body.angularVelocity
@@ -1707,6 +1713,13 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
         // at its own rate at once. A replay waits at anchor too (atAnchor, PathFollower, ShipPaths.checkBlocked).
         atAnchor = armadaAnchored
         if (armadaAnchored) {
+            // (0.1.5) Frozen in, her cruise is over rather than parked: the ice letting go must not sail her off.
+            if (frozen && isCruising) {
+                val sets = automatedSets()
+                isCruising = false
+                clearCruiseLatches()
+                showCruiseStatus(sets)
+            }
             if (isCruising && !cruiseParked) {
                 cruiseParked = true
                 cruiseParkedMps = when {
@@ -2130,6 +2143,8 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
      * ticks run in.
      */
     private fun armadaAnchored(parent: LoadedServerShip): Boolean {
+        // (0.1.5) The ice of a Freeze round is written on every hull it holds, so hers is hers to read.
+        if (frozenNow) return true
         if ((parent.getAttachment(EurekaShipControl::class.java)?.anchorsActive ?: 0) > 0) return true
         val parentArmada = ArmadaShipControl.get(parent) ?: return false
         for (member in parentArmada.childShips.values) {
@@ -3066,6 +3081,9 @@ class EurekaShipControl : ShipPhysicsListener, ServerTickListener {
     var opsFireMode = 0
     var opsAmmoBall = -1
     var opsAmmoCharge = -1
+
+    // (0.1.5) What that round is enchanted with (RoundEnchants.signature), "" for nothing.
+    var opsAmmoEnchants = ""
 
     // The decks those three scopes point at, 0 = all. Beside the sides because they are half of the same
     // knob -- a side remembered without its deck is the half-answer that made re-opening the book feel

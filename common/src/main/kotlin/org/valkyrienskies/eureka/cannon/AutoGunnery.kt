@@ -9,6 +9,7 @@ import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.armada.ArmadaGroup
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
+import org.valkyrienskies.eureka.item.RoundEnchants
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import kotlin.math.ceil
 
@@ -239,13 +240,16 @@ object AutoGunnery {
         /** (0.1.4) The traverse to solve swung to; by default, as she is. */
         traverse: Int? = null
     ): Lay? {
+        // (0.1.5) Solved for the round in her: a Velocity round flies on numbers of its own.
+        val enchants = RoundEnchants.of(gun.shot)
         for (charge in (if (only != null) listOf(only) else PowderCharge.entries)) {
             if (gun.powderCount < charge.powder) continue
+            val flight = RoundFlight.of(charge, enchants)
             val solution = CannonSolver.solveForGun(
                 level, gun, target,
-                drag = charge.drag,
-                gravity = charge.gravity,
-                maxSpeed = charge.speed,
+                drag = flight.drag,
+                gravity = flight.gravity,
+                maxSpeed = flight.speed,
                 bearingToleranceDegrees = bearingToleranceDegrees,
                 traverse = traverse
             ) ?: continue

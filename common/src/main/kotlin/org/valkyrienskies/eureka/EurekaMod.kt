@@ -27,6 +27,7 @@ object EurekaMod {
         EurekaBlocks.register()
         EurekaBlockEntities.register()
         EurekaItems.register()
+        EurekaEnchantments.register()
         EurekaPotions.register()
         EurekaScreens.register()
         EurekaEntities.register()

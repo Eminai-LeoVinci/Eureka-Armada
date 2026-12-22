@@ -234,6 +234,10 @@ public class EurekaModFabric implements ModInitializer {
             // (0.1.4) Marine potions on ships: once a second, which ships are thawing or fire resistant; every 5 ticks,
             // the ice melting around each thawing ship. Self-silences to an empty set while no ship is under one.
             ShipMarine.INSTANCE.tick(level);
+            // (0.1.5) Enchanted cannonballs: ships held in the ice, and storms still falling on the ships they were
+            // called down on. Each self-silences to an empty list.
+            org.valkyrienskies.eureka.ship.ShipFreeze.INSTANCE.tick(level);
+            org.valkyrienskies.eureka.cannon.StormCaller.INSTANCE.tick(level);
             PathNetworkingFabric.INSTANCE.broadcast(level);
         });
 
@@ -259,6 +263,8 @@ public class EurekaModFabric implements ModInitializer {
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             ThrownShipBottle.sendAllHome(server);
+            // (0.1.5) Ice left in a saved world would have nobody to melt it.
+            org.valkyrienskies.eureka.ship.ShipFreeze.INSTANCE.releaseAll(server);
             CrewOverboard.clear();
             ShipCombat.clear();
             ShipTeleportCarry.clear();
@@ -300,6 +306,10 @@ public class EurekaModFabric implements ModInitializer {
             ShipFoundering.INSTANCE.reset();
             // (0.1.4) The marine potion index is keyed by ship id too (the effects themselves are saved on the ships).
             ShipMarine.INSTANCE.reset();
+            // (0.1.5) So are frozen ships, called storms, and the ships fire may spread on.
+            org.valkyrienskies.eureka.ship.ShipFreeze.INSTANCE.reset();
+            org.valkyrienskies.eureka.cannon.StormCaller.INSTANCE.reset();
+            org.valkyrienskies.eureka.util.ShipFireSpread.INSTANCE.reset();
             PathNetworkingFabric.INSTANCE.resetServer();
         });
     }
@@ -310,6 +320,16 @@ public class EurekaModFabric implements ModInitializer {
         @Override
         public void onInitializeClient() {
             EurekaMod.initClient();
+
+            // (0.1.5) A round's enchantments go straight under its name, as on a sword, and its own lines below them.
+            net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback.EVENT.register(
+                org.valkyrienskies.eureka.fabric.client.RoundTooltip::arrange);
+            // A cannonball enchantment never comes on a book, so there is no book of one to pick out in creative either.
+            net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents.modifyEntriesEvent(
+                net.minecraft.world.item.CreativeModeTabs.INGREDIENTS).register(entries -> {
+                    entries.getDisplayStacks().removeIf(org.valkyrienskies.eureka.item.RoundEnchanting::isBookOfOurs);
+                    entries.getSearchTabStacks().removeIf(org.valkyrienskies.eureka.item.RoundEnchanting::isBookOfOurs);
+                });
 
             // A marked Ship Bottle tips the other way in the inventory: its model override reads this.
             net.minecraft.client.renderer.item.ItemProperties.register(

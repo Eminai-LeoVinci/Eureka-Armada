@@ -2,6 +2,7 @@ package org.valkyrienskies.eureka.item
 
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.item.Item
 import net.minecraft.world.level.Level
 import net.minecraft.world.item.ItemStack
@@ -72,6 +73,48 @@ class CannonballItem(val ball: Cannonball, val charge: CannonCharge, properties:
                 Component.translatable("item.vs_eureka.cannonball.armor_piercing", load.impacts)
                     .withStyle(ChatFormatting.AQUA)
             )
+            // (0.1.5) The range line already shows the raised floor; this says where it came from. A round whose
+            // enchantments make it explode says how wide, as an explosive one does.
+            CannonCharge.EMERALD -> {
+                adder.add(
+                    Component.translatable("item.vs_eureka.cannonball.emerald", load.certainRungs)
+                        .withStyle(ChatFormatting.GREEN)
+                )
+                val loaded = Load(ball, charge, RoundEnchants.of(stack))
+                if (loaded.detonates) {
+                    adder.add(
+                        Component.translatable(
+                            "item.vs_eureka.cannonball.burst",
+                            String.format("%.1f", CannonDamage.blastRadius(loaded.maxBlast, loaded.blastExtraRadius))
+                        ).withStyle(ChatFormatting.GREEN)
+                    )
+                }
+                val held = stack.enchantmentTags.size
+                val room = maxRoundEnchants - held
+                if (room > 0) {
+                    adder.add(
+                        (if (held == 0) Component.translatable("item.vs_eureka.cannonball.enchantable", maxRoundEnchants)
+                        else Component.translatable("item.vs_eureka.cannonball.enchant_room", room))
+                            .withStyle(ChatFormatting.DARK_GRAY)
+                    )
+                }
+            }
         }
     }
+
+    /**
+     * (0.1.5) Emerald rounds go in an enchanting table, by the stack: every ball in it takes the same enchantment. Up to
+     * the config's limit each, so an enchanted stack goes back in for more until it is full. The table's own rules for
+     * them are the Fabric side's MixinEnchantmentMenu.
+     */
+    override fun isEnchantable(stack: ItemStack): Boolean =
+        charge == CannonCharge.EMERALD && stack.enchantmentTags.size < maxRoundEnchants
+
+    /** 1.20.1: the order the enchantments are listed in is part of the stack here; see [RoundEnchants.tidy]. */
+    override fun inventoryTick(stack: ItemStack, level: Level, entity: Entity, slot: Int, selected: Boolean) {
+        if (charge == CannonCharge.EMERALD && !level.isClientSide && level.gameTime % 20L == 0L) RoundEnchants.tidy(stack)
+    }
+
+    /** What the table's costs ask of an item before they are worth anything; iron's own number. Only emerald rounds have it. */
+    override fun getEnchantmentValue(): Int = if (charge == CannonCharge.EMERALD) 14 else 0
 }

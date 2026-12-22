@@ -24,6 +24,7 @@ import org.valkyrienskies.eureka.block.CannonBlock
 import org.valkyrienskies.eureka.block.CannonPart
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.eureka.item.CannonCharge
+import org.valkyrienskies.eureka.item.RoundEnchants
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
 import net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING
@@ -225,7 +226,11 @@ object CannonFire {
         // The shot flies as the PLAIN ball of its metal. A charge is inside the shell, so an explosive round
         // in the air is still just an iron ball -- and the gunpowder pip on the item sprite is a label for
         // the player's inventory, not something you would see going past you.
-        val shown = ItemStack(EurekaItems.cannonball(load.ball, CannonCharge.PLAIN))
+        //
+        // (0.1.5) A coat is on the outside, so the diamond and emerald rounds fly as what they look like, and an
+        // enchanted one glints.
+        val shown = ItemStack(EurekaItems.cannonball(load.ball, if (load.charge.coats) load.charge else CannonCharge.PLAIN))
+        RoundEnchants.apply(shown, load.enchants.signature)
         if (consume) {
             magazine.consumePowder(charge.powder)
             magazine.shot.shrink(1)

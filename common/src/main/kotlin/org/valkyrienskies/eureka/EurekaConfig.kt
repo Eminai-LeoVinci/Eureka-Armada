@@ -2155,6 +2155,106 @@ object EurekaConfig {
                 "losing steam)."
         )
         var cannonArmorPiercingStrikePercents = "100,75,50,25"
+
+        // region (0.1.5) Emerald cannonballs
+        // The one round that takes enchantments, at an enchanting table and nowhere else. The enchantments' rarity,
+        // costs and level counts are in RoundEnchant; what each does is here.
+        // Every list below is by level, first entry level I; a level past the end of its list uses the last entry.
+
+        @JsonSchema(
+            description = "How many emerald cannonballs stack in an inventory slot, 1 to 64, and so how many one " +
+                "enchanting covers: a stack in the table takes one enchantment between them. Applied when " +
+                "items register, so changing it needs a game restart. Default 16."
+        )
+        var emeraldCannonballStackSize = 16
+
+        @JsonSchema(
+            description = "How many of a metal's chance rungs an emerald coat makes certain. It raises the lowest roll " +
+                "by this much and never the highest, so the damage is steadier rather than bigger. Default 2."
+        )
+        var cannonEmeraldBonusGuaranteed = 2
+
+        @JsonSchema(
+            description = "The most enchantments an enchanting table will put on one emerald cannonball, one per visit. " +
+                "Commands are not held to it. Default 3."
+        )
+        var emeraldCannonballMaxEnchantments = 3
+
+        @JsonSchema(
+            description = "Homing: how hard a round steers for its target, 0 to 100. At 0 it does not; at 100 it flies " +
+                "straight at her and only something in the way stops it. Between them the turn per tick grows " +
+                "with the square of this (10.8 degrees at 60, 2.7 at 30) and its drop shrinks to match. " +
+                "Default 60."
+        )
+        var cannonEnchantHomingStrength = 60
+
+        @JsonSchema(
+            description = "Homing: how far ahead of itself a round looks for a ship, in blocks. It takes the one " +
+                "nearest its line of flight, never a ship of the vessel that fired it. Default 256.0."
+        )
+        var cannonEnchantHomingRange = 256.0
+
+        @JsonSchema(
+            description = "Velocity I to V: extra muzzle speed, in percent. Default \"25,50,80,115,160\"."
+        )
+        var cannonEnchantVelocitySpeedPercents = "25,50,80,115,160"
+
+        @JsonSchema(
+            description = "Velocity I to V: how much of the powder charge's gravity and drag the round still feels, in " +
+                "percent. Lower is flatter. Default \"85,65,45,25,8\"."
+        )
+        var cannonEnchantVelocityDropPercents = "85,65,45,25,8"
+
+        @JsonSchema(
+            description = "Velocity: how far a round flies before it is gone, in blocks, on top of the flight-time cap " +
+                "every shot has. It loads the chunks ahead of it while cannonballChunkLoading is on. Default " +
+                "1024.0."
+        )
+        var cannonEnchantVelocityRange = 1024.0
+
+        @JsonSchema(
+            description = "Incendiary I to III: how many blocks the hit sets alight. Default \"6,11,16\"."
+        )
+        var cannonEnchantIncendiaryBlocks = "6,11,16"
+
+        @JsonSchema(
+            description = "Incendiary I to III: how long fire spreads on the ship it hit, in seconds, as if " +
+                "shipFireSpreads were on for her alone. The crew still fights it. Default \"20,40,60\"."
+        )
+        var cannonEnchantIncendiarySpreadSeconds = "20,40,60"
+
+        @JsonSchema(
+            description = "Storm Caller I to III: how many bolts strike the ship it hit, one after another over a few " +
+                "seconds, wherever her outside is open to the sky or the sea. The bolts do not hurt anyone. " +
+                "Default \"6,10,14\"."
+        )
+        var cannonEnchantStormStrikes = "6,10,14"
+
+        @JsonSchema(
+            description = "Storm Caller: the most blocks one bolt sets alight; each sets 1 to this many. These fires do " +
+                "not spread. Default 3."
+        )
+        var cannonEnchantStormFires = 3
+
+        @JsonSchema(
+            description = "Freeze: the longest a ship stays locked in the ice, in seconds. She is free sooner if most " +
+                "of the ice melts or is broken, and at once from a potion of Thawing. Default 20.0."
+        )
+        var cannonEnchantFreezeSeconds = 20.0
+
+        @JsonSchema(
+            description = "Breach: how many blocks more than an explosive round of the same metal its explosion is " +
+                "worth. Default 1."
+        )
+        var cannonEnchantBreachBonusBlocks = 1
+
+        @JsonSchema(
+            description = "Bomb I to III: how much wider than an explosive round of the same metal its explosion is, in " +
+                "blocks of radius. cannonExplosiveMaxBlastRadius still caps it. Default \"0.75,1.5,2.25\"."
+        )
+        var cannonEnchantBombRadius = "0.75,1.5,2.25"
+
+        // endregion
         // endregion
 
         @JsonSchema(

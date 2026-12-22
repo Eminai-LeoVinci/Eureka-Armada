@@ -13,7 +13,6 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.InteractionHand
-import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
@@ -23,7 +22,6 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties.HOR
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
-import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.EurekaProperties.CANNON_PART
 import org.valkyrienskies.eureka.EurekaProperties.ELEVATION
@@ -35,9 +33,7 @@ import org.valkyrienskies.eureka.crew.GunStations
 import org.valkyrienskies.eureka.crew.GunnerMounts
 import org.valkyrienskies.eureka.crew.HoldTag
 import org.valkyrienskies.eureka.entity.DeckSeat
-import org.valkyrienskies.eureka.item.Cannonball
-import org.valkyrienskies.eureka.item.CannonCharge
-import org.valkyrienskies.eureka.item.CannonballItem
+import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
@@ -84,11 +80,13 @@ object CannonMounts {
         /** That round, in the gun and on hand together. */
         val rounds: Int,
         /** Powder in the gun and on hand together. */
-        val powder: Int
+        val powder: Int,
+        /** (0.1.5) What that round is enchanted with (RoundEnchants.signature), "" for nothing. */
+        val roundEnchants: String = ""
     )
 
     /** One kind of round the gunner can switch to, and how many there are. */
-    class AmmoOffer(val ball: Int, val charge: Int, val count: Int)
+    class AmmoOffer(val ball: Int, val charge: Int, val count: Int, val enchants: String = "")
 
     /** The ammo menu: every round on hand, the gun's charge and choice, and each charge's reload in tenths of a second. */
     class AmmoMenu(
@@ -96,7 +94,8 @@ object CannonMounts {
         val chosenBall: Int,
         val chosenCharge: Int,
         val reloadTenths: IntArray,
-        val offers: List<AmmoOffer>
+        val offers: List<AmmoOffer>,
+        val chosenEnchants: String = ""
     )
 
     /** Sends a gunner their [View], or null to say they are no longer manning a gun. Installed by the Fabric side. */
@@ -297,15 +296,11 @@ object CannonMounts {
     fun ammoMenu(player: ServerPlayer) {
         val (level, mount, gun) = current(player) ?: return
         val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
-        val onHand = GunnerSupply.of(level, player, ship).tally(HoldTag.CANNONBALLS) { it.item is CannonballItem }
-        val offers = ArrayList<AmmoOffer>()
-        for (item in ROUND_ORDER()) {
-            val round = item as CannonballItem
-            var count = onHand[item] ?: 0
-            if (gun.shot.item === item) count += gun.shot.count
-            if (count > 0) offers.add(AmmoOffer(round.ball.ordinal, round.charge.ordinal, count))
-        }
-        val chosen = (gun.shot.takeUnless { it.isEmpty }?.item ?: gun.chosenRound) as? CannonballItem
+        val onHand = HashMap(GunnerSupply.of(level, player, ship).rounds())
+        RoundKind.of(gun.shot)?.let { onHand.merge(it, gun.shot.count, Int::plus) }
+        val offers = onHand.entries.filter { it.value > 0 }.sortedWith(compareBy(RoundKind.ORDER) { it.key })
+            .map { (round, count) -> AmmoOffer(round.ball.ordinal, round.charge.ordinal, count, round.enchants) }
+        val chosen = RoundKind.of(gun.shot) ?: gun.chosenRound
         ammoSender(
             player,
             AmmoMenu(
@@ -313,7 +308,8 @@ object CannonMounts {
                 chosenBall = chosen?.ball?.ordinal ?: -1,
                 chosenCharge = chosen?.charge?.ordinal ?: -1,
                 reloadTenths = PowderCharge.entries.map { ((it.reloadTicks * 10L + 10L) / 20L).toInt() }.toIntArray(),
-                offers = offers
+                offers = offers,
+                chosenEnchants = chosen?.enchants ?: ""
             )
         )
     }
@@ -322,21 +318,19 @@ object CannonMounts {
      * Switch the gun to another kind of round: whatever is in her shot slot goes to the gunner (at their feet if they
      * have no room), and she is loaded with the new kind from the holds and the gunner's inventory.
      */
-    fun pickAmmo(player: ServerPlayer, ball: Int, charge: Int) {
+    fun pickAmmo(player: ServerPlayer, ball: Int, charge: Int, enchants: String = "") {
         val (level, mount, gun) = current(player) ?: return
-        val metal = Cannonball.entries.getOrNull(ball) ?: return
-        val kind = CannonCharge.entries.getOrNull(charge) ?: return
-        val item = EurekaItems.cannonball(metal, kind)
+        val round = RoundKind.read(ball, charge, enchants) ?: return
         val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
-        if (!gun.shot.isEmpty && gun.shot.item !== item) {
+        if (!gun.shot.isEmpty && !round.matches(gun.shot)) {
             val old = gun.shot.copy()
             gun.setItem(CannonBlockEntity.SHOT, ItemStack.EMPTY)
             giveBack(player, old)
         }
-        gun.chosenRound = item
+        gun.chosenRound = round
         if (gun.shot.isEmpty) {
-            val got = GunnerSupply.of(level, player, ship).take(HoldTag.CANNONBALLS, { it.item === item }, 1)
-            if (got > 0) loadOrReturn(player, gun, ItemStack(item, got))
+            val got = GunnerSupply.of(level, player, ship).take(HoldTag.CANNONBALLS, round::matches, 1)
+            if (got > 0) loadOrReturn(player, gun, round.stack(got))
         }
         gun.setChanged()
         sendView(level, player, mount)
@@ -372,14 +366,15 @@ object CannonMounts {
             if (got > 0) powder = loadCounted(player, gun, ItemStack(Items.GUNPOWDER, got))
         }
         var rounds = 0
-        val shotRoom = if (gun.shot.isEmpty || plain(gun.shot)) CannonBlockEntity.MAGAZINE_CAPACITY - gun.shot.count else 0
-        val round = gun.shot.takeUnless { it.isEmpty }?.item ?: run {
-            val onHand = supply.tally(HoldTag.CANNONBALLS) { it.item is CannonballItem }
-            gun.chosenRound?.takeIf { (onHand[it] ?: 0) > 0 } ?: ROUND_ORDER().firstOrNull { (onHand[it] ?: 0) > 0 }
-        }
-        if (round != null && shotRoom > 0) {
-            val got = supply.take(HoldTag.CANNONBALLS, { it.item === round && plain(it) }, shotRoom)
-            if (got > 0) rounds = loadCounted(player, gun, ItemStack(round, got))
+        // (0.1.5) A round's own enchantments are part of what it is, not something done to the stack: the room is for more
+        // of exactly the same.
+        val round = RoundKind.of(gun.shot) ?: nextRound(gun, supply.rounds())
+        val pattern = round?.stack()
+        fun same(stack: ItemStack) = pattern != null && ItemStack.isSameItemSameTags(stack, pattern)
+        val shotRoom = if (gun.shot.isEmpty || same(gun.shot)) CannonBlockEntity.MAGAZINE_CAPACITY - gun.shot.count else 0
+        if (pattern != null && shotRoom > 0) {
+            val got = supply.take(HoldTag.CANNONBALLS, ::same, shotRoom)
+            if (got > 0) rounds = loadCounted(player, gun, pattern.copyWithCount(got))
         }
         gun.setChanged()
         when {
@@ -451,14 +446,16 @@ object CannonMounts {
             if (got > 0) loadOrReturn(player, gun, ItemStack(Items.GUNPOWDER, got))
         }
         if (gun.shot.isEmpty) {
-            val onHand = supply.tally(HoldTag.CANNONBALLS) { it.item is CannonballItem }
-            val chosen = gun.chosenRound?.takeIf { (onHand[it] ?: 0) > 0 }
-            val round = chosen ?: ROUND_ORDER().firstOrNull { (onHand[it] ?: 0) > 0 } ?: return
-            val got = supply.take(HoldTag.CANNONBALLS, { it.item === round }, 1)
-            if (got > 0) loadOrReturn(player, gun, ItemStack(round, got))
+            val round = nextRound(gun, supply.rounds()) ?: return
+            val got = supply.take(HoldTag.CANNONBALLS, round::matches, 1)
+            if (got > 0) loadOrReturn(player, gun, round.stack(got))
         }
         gun.setChanged()
     }
+
+    /** The round an empty gun takes next: the chosen one while there is any, else the first kind on hand in menu order. */
+    private fun nextRound(gun: CannonBlockEntity, onHand: Map<RoundKind, Int>): RoundKind? =
+        gun.chosenRound?.takeIf { (onHand[it] ?: 0) > 0 } ?: onHand.filterValues { it > 0 }.keys.minWithOrNull(RoundKind.ORDER)
 
     /** Put [stack] into the magazine and answer how much went in; anything it will not take goes back to the gunner. */
     private fun loadCounted(player: ServerPlayer, gun: CannonBlockEntity, stack: ItemStack): Int {
@@ -486,11 +483,11 @@ object CannonMounts {
         val state = level.getBlockState(mount.rear)
         val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
         val supply = GunnerSupply.of(level, player, ship)
-        val round = (gun.shot.takeUnless { it.isEmpty }?.item ?: gun.chosenRound) as? CannonballItem
+        val round = RoundKind.of(gun.shot) ?: gun.chosenRound
         var rounds = 0
         if (round != null) {
-            rounds = supply.count(HoldTag.CANNONBALLS) { it.item === round }
-            if (gun.shot.item === round) rounds += gun.shot.count
+            rounds = supply.count(HoldTag.CANNONBALLS, round::matches)
+            if (round.matches(gun.shot)) rounds += gun.shot.count
         }
         val powder = gun.powderCount + supply.count(HoldTag.GUNPOWDER) { it.`is`(Items.GUNPOWDER) }
         viewSender(
@@ -504,7 +501,8 @@ object CannonMounts {
                 roundBall = round?.ball?.ordinal ?: -1,
                 roundCharge = round?.charge?.ordinal ?: -1,
                 rounds = rounds,
-                powder = powder
+                powder = powder,
+                roundEnchants = round?.enchants ?: ""
             )
         )
     }
@@ -541,9 +539,4 @@ object CannonMounts {
 
     private fun say(player: ServerPlayer, message: String) =
         PathMessages.send(player, message, PathMessages.Kind.WARN)
-
-    /** Every round in the ammo menu's order: plain copper to netherite, then explosive, incendiary, armor-piercing. */
-    @Suppress("FunctionName")
-    private fun ROUND_ORDER(): List<Item> =
-        CannonCharge.entries.flatMap { charge -> Cannonball.entries.map { ball -> EurekaItems.cannonball(ball, charge) } }
 }

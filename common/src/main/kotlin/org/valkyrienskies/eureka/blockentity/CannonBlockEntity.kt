@@ -23,11 +23,11 @@ import org.valkyrienskies.eureka.EurekaBlockEntities
 import org.valkyrienskies.eureka.EurekaConfig
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.ResourceLocation
-import net.minecraft.world.item.Item
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.PowderCharge
 import org.valkyrienskies.eureka.gui.cannon.CannonScreenMenu
 import org.valkyrienskies.eureka.item.CannonballItem
+import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.eureka.util.KtContainerData
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 
@@ -206,9 +206,9 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
 
     /**
      * (0.1.4) The round a gunner chose for this gun from the ammo menu (CannonMounts): what she reloads with once her
-     * shot slot runs dry. Null for a gun nobody has chosen one for. Saved by item id.
+     * shot slot runs dry. Null for a gun nobody has chosen one for. Saved by item id, (0.1.5) and its enchantments.
      */
-    var chosenRound: Item? = null
+    var chosenRound: RoundKind? = null
 
     override fun createMenu(containerId: Int, inventory: Inventory): AbstractContainerMenu {
         // Stamp the gun's current name just before the menu syncs it; see [gunLabelCode].
@@ -248,7 +248,10 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
         if (pirate) output.putBoolean("Pirate", true)
         // Written either way on a raider's fitting: its absence marks one saved before rationing existed.
         if (pirate) output.putBoolean("PirateRationed", rationed)
-        chosenRound?.let { output.putString("ChosenRound", BuiltInRegistries.ITEM.getKey(it).toString()) }
+        chosenRound?.let {
+            output.putString("ChosenRound", BuiltInRegistries.ITEM.getKey(it.item).toString())
+            if (it.enchants.isNotEmpty()) output.putString("ChosenEnchants", it.enchants)
+        }
     }
 
     override fun load(input: CompoundTag) {
@@ -267,7 +270,8 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
         chosenRound = input.getStringOr("ChosenRound", "").takeIf { it.isNotEmpty() }
             ?.let { ResourceLocation.tryParse(it) }
             ?.let { BuiltInRegistries.ITEM.getOptional(it).orElse(null) }
-            ?.takeIf { it is CannonballItem }
+            ?.let { it as? CannonballItem }
+            ?.let { RoundKind(it.ball, it.charge, input.getStringOr("ChosenEnchants", "")) }
     }
 
     /**

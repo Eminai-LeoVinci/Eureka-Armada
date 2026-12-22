@@ -13,6 +13,8 @@ import net.minecraft.server.level.ServerPlayer
 import org.valkyrienskies.eureka.EurekaMod
 import org.valkyrienskies.eureka.cannon.CannonMounts
 import org.valkyrienskies.eureka.fabric.client.CannonClient
+import org.valkyrienskies.eureka.item.RoundEnchants
+import org.valkyrienskies.eureka.item.RoundKind
 
 /**
  * (0.1.4) The wire for players manning cannons ([CannonMounts]).
@@ -82,7 +84,10 @@ object CannonNetworkingFabric {
                     ELEVATE -> CannonMounts.elevate(player, a)
                     CHARGE -> CannonMounts.charge(player, a)
                     AMMO_MENU -> CannonMounts.ammoMenu(player)
-                    AMMO_PICK -> CannonMounts.pickAmmo(player, a, b)
+                    // (0.1.5) The round's enchantments follow the three bytes, as text; none for a plain one.
+                    AMMO_PICK -> if (data.size <= 3 + RoundEnchants.MAX_SIGNATURE) {
+                        CannonMounts.pickAmmo(player, a, b, String(data, minOf(3, data.size), maxOf(0, data.size - 3), Charsets.UTF_8))
+                    }
                     RESTOCK -> CannonMounts.restock(player, fromMenu = a == 1)
                     LAY_AT -> if (data.size >= LAY_AT_SIZE) CannonMounts.layAt(player, BlockPos.of(readLong(data, 3)), a)
                 }
@@ -110,6 +115,15 @@ object CannonNetworkingFabric {
     fun send(action: Byte, a: Int = 0, b: Int = 0) {
         if (!ClientPlayNetworking.canSend(INPUT_RL)) return
         ClientPlayNetworking.send(INPUT_RL, wrap(byteArrayOf(action, a.toByte(), b.toByte())))
+    }
+
+    /** (0.1.5) Client: switch the gun to [round] ([AMMO_PICK]). */
+    @Environment(EnvType.CLIENT)
+    fun sendPick(round: RoundKind) {
+        if (!ClientPlayNetworking.canSend(INPUT_RL)) return
+        val data = byteArrayOf(AMMO_PICK, round.ball.ordinal.toByte(), round.charge.ordinal.toByte()) +
+            round.enchants.toByteArray(Charsets.UTF_8)
+        ClientPlayNetworking.send(INPUT_RL, wrap(data))
     }
 
     /** (0.1.4) Client: lay the gun at [pos] one step ([direction] +1 up, -1 down) without manning it ([LAY_AT]). */
@@ -146,6 +160,7 @@ object CannonNetworkingFabric {
             buf.writeByte(view.roundCharge)
             buf.writeVarInt(view.rounds)
             buf.writeVarInt(view.powder)
+            buf.writeUtf(view.roundEnchants.take(RoundEnchants.MAX_SIGNATURE))
         }
         ServerPlayNetworking.send(player, VIEW_RL, wrap(bytes(buf)))
     }
@@ -158,11 +173,14 @@ object CannonNetworkingFabric {
         buf.writeByte(menu.chosenCharge)
         buf.writeVarInt(menu.reloadTenths.size)
         for (t in menu.reloadTenths) buf.writeVarInt(t)
-        buf.writeVarInt(menu.offers.size)
-        for (offer in menu.offers) {
+        buf.writeUtf(menu.chosenEnchants.take(RoundEnchants.MAX_SIGNATURE))
+        val offers = menu.offers.take(MAX_OFFERS)
+        buf.writeVarInt(offers.size)
+        for (offer in offers) {
             buf.writeByte(offer.ball)
             buf.writeByte(offer.charge)
             buf.writeVarInt(offer.count)
+            buf.writeUtf(offer.enchants.take(RoundEnchants.MAX_SIGNATURE))
         }
         ServerPlayNetworking.send(player, AMMO_RL, wrap(bytes(buf)))
     }
@@ -180,7 +198,8 @@ object CannonNetworkingFabric {
             roundBall = buf.readByte().toInt(),
             roundCharge = buf.readByte().toInt(),
             rounds = buf.readVarInt(),
-            powder = buf.readVarInt()
+            powder = buf.readVarInt(),
+            roundEnchants = buf.readUtf(RoundEnchants.MAX_SIGNATURE)
         )
     }
 
@@ -190,11 +209,21 @@ object CannonNetworkingFabric {
         val chosenBall = buf.readByte().toInt()
         val chosenCharge = buf.readByte().toInt()
         val reloads = IntArray(buf.readVarInt().coerceIn(0, 8)) { buf.readVarInt() }
-        val n = buf.readVarInt().coerceIn(0, 64)
+        val chosenEnchants = buf.readUtf(RoundEnchants.MAX_SIGNATURE)
+        val n = buf.readVarInt().coerceIn(0, MAX_OFFERS)
         val offers = ArrayList<CannonMounts.AmmoOffer>(n)
-        repeat(n) { offers.add(CannonMounts.AmmoOffer(buf.readByte().toInt(), buf.readByte().toInt(), buf.readVarInt())) }
-        return CannonMounts.AmmoMenu(charge, chosenBall, chosenCharge, reloads, offers)
+        repeat(n) {
+            offers.add(
+                CannonMounts.AmmoOffer(
+                    buf.readByte().toInt(), buf.readByte().toInt(), buf.readVarInt(), buf.readUtf(RoundEnchants.MAX_SIGNATURE)
+                )
+            )
+        }
+        return CannonMounts.AmmoMenu(charge, chosenBall, chosenCharge, reloads, offers, chosenEnchants)
     }
+
+    /** (0.1.5) The most kinds of round one ammo menu lists: enchantments make far more kinds than there are items. */
+    private const val MAX_OFFERS = 128
 
     private fun bytes(buf: FriendlyByteBuf): ByteArray {
         val out = ByteArray(buf.readableBytes())
