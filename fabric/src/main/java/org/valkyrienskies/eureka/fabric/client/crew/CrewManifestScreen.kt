@@ -1806,13 +1806,15 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
 
     /**
      * (0.1.5) A round and its [count] in a row [width] wide. An enchanted one leads with its metal and names what it holds,
-     * which is what tells two stacks apart; the count is always whole, and a list too long for the row ends in dots.
+     * which is what tells two stacks apart, and one named at an anvil goes by its name; the count is always whole, and a
+     * list too long for the row ends in dots.
      */
     private fun ammoLine(kind: RoundKind, count: String, width: Int): String {
-        val name = ItemStack(kind.item).hoverName.string
-        val held = RoundEnchants.names(kind.enchants)?.string ?: return name + count
+        val given = RoundEnchants.givenName(kind.enchants)
+        val held = RoundEnchants.names(kind.enchants)?.string
+        if (held == null && given == null) return ItemStack(kind.item).hoverName.string + count
         val room = ((width - 10) / SMALL).toInt() - font.width(count)
-        val text = "${kind.ball.metal.replaceFirstChar { it.uppercase() }}: $held"
+        val text = listOfNotNull(given ?: kind.ball.metal.replaceFirstChar { it.uppercase() }, held).joinToString(": ")
         if (font.width(text) <= room) return text + count
         return font.plainSubstrByWidth(text, room - font.width("...")).trimEnd(' ', ',') + "..." + count
     }

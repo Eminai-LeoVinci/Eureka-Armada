@@ -96,6 +96,8 @@ object CrewDuties {
             .filter { it.blockPos.asLong() in stations }
             // (0.1.4) A gun a player is manning is theirs to fire, not the crew's.
             .filterNot { org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, it.blockPos) }
+            // (0.1.5) Nor does a gun fire whose gunner went over with his last ball.
+            .filterNot { org.valkyrienskies.eureka.cannon.Boarding.gunLeft(it.blockPos) }
         // (0.1.4) Guns players are manning, anywhere aboard: neither the crew's to fire nor unmanned.
         val byPlayers = guns.count { org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, it.blockPos) }
         if (manned.isEmpty()) {
@@ -207,7 +209,7 @@ object CrewDuties {
             // The refusal is dropped on purpose. A gun that has been shot off its mounting, or emptied by
             // somebody else between the order and its turn, has nothing useful to say to a captain mid-volley --
             // and the count they were given when they gave the order already told them what to expect.
-            CannonFire.fire(level, gun, level.server.playerList.getPlayer(volley.by))
+            CannonFire.fire(level, gun, level.server.playerList.getPlayer(volley.by), byHand = false)
             volley.nextAt = now + staggerTicks()
 
             if (volley.guns.isEmpty()) iterator.remove()

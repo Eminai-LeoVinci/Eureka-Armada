@@ -323,7 +323,9 @@ object EurekaConfigLoader {
             DefaultsChange(12, server(EurekaConfig.Server::helmlessGraceSeconds, old = 15.0)),
             // 0.1.5 (12-22): fire spreads for half as long after an Incendiary round. Only test builds ever wrote the old
             // numbers. The same change 13 in all three trees.
-            DefaultsChange(13, server(EurekaConfig.Server::cannonEnchantIncendiarySpreadSeconds, old = "20,40,60"))
+            DefaultsChange(13, server(EurekaConfig.Server::cannonEnchantIncendiarySpreadSeconds, old = "20,40,60")),
+            // 0.1.5 (12-22, later): Homing at full strength, so it always hits. The same change 14 in all three trees.
+            DefaultsChange(14, server(EurekaConfig.Server::cannonEnchantHomingStrength, old = 60))
         )
     }
 

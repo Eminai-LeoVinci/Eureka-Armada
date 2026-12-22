@@ -1536,6 +1536,13 @@ object PirateShips {
             for (id in helm.pirateCrewUuids) {
                 val raider = level.getEntity(id) as? Mob ?: continue
                 if (!raider.isAlive) continue
+                // (0.1.5) Fighting on somebody else's deck with a Boarding round: still hers, so her wheel is not to be had
+                // while he lives, but neither overboard nor to be hauled back.
+                if (org.valkyrienskies.eureka.cannon.Boarding.visiting(id)) {
+                    living++
+                    PirateCombat.outfit(level, raider)
+                    continue
+                }
                 val dx = raider.x - centre.x
                 val dy = raider.y - centre.y
                 val dz = raider.z - centre.z

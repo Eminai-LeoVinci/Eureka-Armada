@@ -23,8 +23,9 @@ import kotlin.math.max
  * (MixinEnchantmentMenu); the rules are here.
  *
  *  - The whole stack goes in, and every ball in it takes the same enchantment: a gamble with sixteen balls on it.
- *  - One enchantment a visit, up to emeraldCannonballMaxEnchantments on a ball, never one it already has. So a stack
- *    that has some goes back in for more, which vanilla allows nothing else to do.
+ *  - One enchantment a visit, up to emeraldCannonballMaxEnchantments on a ball, never one it already has nor one that does
+ *    not go with what it has ([RoundEnchant.clash]). So a stack that has some goes back in for more, which vanilla allows
+ *    nothing else to do.
  *  - It costs one level, whichever row is pressed, though the row still asks for the level it shows. Lapis as usual.
  *  - No hint of what it will be: with one enchantment to a visit, the usual hint would be the answer.
  *
@@ -76,10 +77,14 @@ object RoundEnchanting {
         val base = cost + 1 + random.nextInt(spread) + random.nextInt(spread)
         val power = max(cost, Math.round(base * (1.0f + (random.nextFloat() + random.nextFloat() - 1.0f) * 0.15f)))
         val held = stack.enchantments
+        val on = RoundEnchants.of(stack)
+        val has = RoundEnchant.entries.filter { on.has(it) }
         val draw = ArrayList<EnchantmentInstance>()
         for (holder in rounds) {
             val enchantment = holder.value()
             if (held.getLevel(holder) > 0 || cost < enchantment.getMinCost(enchantment.minLevel)) continue
+            val ours = holder.unwrapKey().orElse(null)?.let { RoundEnchant.byId(it.identifier().toString()) }
+            if (ours != null && has.any { RoundEnchant.clash(ours, it) }) continue
             val level = (enchantment.maxLevel downTo enchantment.minLevel).firstOrNull { power >= enchantment.getMinCost(it) }
             draw.add(EnchantmentInstance(holder, level ?: continue))
         }

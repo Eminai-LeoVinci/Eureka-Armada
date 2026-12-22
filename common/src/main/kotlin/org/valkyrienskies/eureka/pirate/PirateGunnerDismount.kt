@@ -132,6 +132,17 @@ object PirateGunnerDismount {
         mob.target = attacker
     }
 
+    /**
+     * (0.1.5) [mob], a gunner of the pirate ship [shipId], went with a Boarding round he fired: off his gun as if he had been
+     * fought off it, and back to it by the same rules once he is home. Until then Boarding keeps him.
+     */
+    fun gone(level: ServerLevel, mob: Mob, shipId: Long) {
+        grit.remove(mob.uuid)
+        GunnerMounts.standOff(mob)
+        away[mob.uuid] = Away(shipId, level.dimensionId, level.gameTime)
+        PirateCombat.outfit(level, mob)
+    }
+
     /** Whether [mob] is a gunner off his gun. */
     fun isAway(mob: Mob): Boolean = mob.uuid in away
 
