@@ -8,15 +8,15 @@ import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
-import net.minecraft.world.level.block.Block
-import net.minecraft.world.level.block.state.properties.BlockStateProperties
+import net.minecraft.server.level.ServerLevel
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.EurekaScreens
-import org.valkyrienskies.eureka.block.CannonBlock
-import org.valkyrienskies.eureka.block.CannonPart
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
+import org.valkyrienskies.eureka.cannon.CannonAim
 import org.valkyrienskies.eureka.cannon.PowderCharge
 import org.valkyrienskies.eureka.item.CannonballItem
+import org.valkyrienskies.eureka.pirate.PirateHelm
+import org.valkyrienskies.eureka.pirate.PirateShips
 import org.valkyrienskies.eureka.util.KtContainerData
 import org.valkyrienskies.eureka.util.inventorySlots
 
@@ -103,39 +103,19 @@ class CannonScreenMenu(syncId: Int, playerInv: Inventory, val blockEntity: Canno
                 return true
             }
             BUTTON_ANGLE -> {
-                // The same both-halves re-pose the crouch-click gesture makes, minus its sound and
-                // actionbar line -- the button's own label answering is the feedback in here.
-                val level = gun.level ?: return false
-                val state = gun.blockState
-                if (state.block !is CannonBlock) return false
-                val facing = state.getValue(BlockStateProperties.HORIZONTAL_FACING)
-                val next = (state.getValue(EurekaProperties.ELEVATION) + 1) % EurekaProperties.ELEVATION.possibleValues.size
-                for (part in CannonPart.entries) {
-                    val pos = gun.blockPos.relative(facing, part.ordinal)
-                    val there = level.getBlockState(pos)
-                    if (there.block !is CannonBlock) continue
-                    level.setBlock(pos, there.setValue(EurekaProperties.ELEVATION, next), Block.UPDATE_CLIENTS)
+                // One step up, wrapping from the top back to the bottom. No sound and no actionbar line: the
+                // button's own label answering is the feedback in here.
+                val level = gun.level as? ServerLevel ?: return false
+                // (0.1.5) A sleeping raider's own guns are not to be laid, by this or by SHIFT + scroll (CannonMounts.layAt).
+                if (gun.pirate && PirateShips.nearDormantPirateHull(level, gun.blockPos)) {
+                    PirateHelm.denyGunsThrottled(player)
+                    return false
                 }
-                gun.elevationIndex = next
+                CannonAim.pose(level, gun.blockPos, null, (gun.elevation + 1) % (EurekaProperties.ELEVATION_TOP + 1))
                 return true
             }
             else -> return super.clickMenuButton(player, id)
         }
-    }
-
-    /**
-     * The elevation mirror is refreshed here, every server broadcast while the menu is open, because the
-     * truth lives on the BLOCK and can move without this menu hearing -- a crouch-click at the gun, or
-     * the Operations tab laying the whole battery.
-     */
-    override fun broadcastChanges() {
-        blockEntity?.let { gun ->
-            val state = gun.blockState
-            if (state.block is CannonBlock) {
-                gun.elevationIndex = state.getValue(EurekaProperties.ELEVATION)
-            }
-        }
-        super.broadcastChanges()
     }
 
     /**

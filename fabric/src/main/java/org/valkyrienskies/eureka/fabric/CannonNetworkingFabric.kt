@@ -11,6 +11,7 @@ import net.minecraft.network.FriendlyByteBuf
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
 import org.valkyrienskies.eureka.EurekaMod
+import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.cannon.CannonMounts
 import org.valkyrienskies.eureka.fabric.client.CannonClient
 import org.valkyrienskies.eureka.item.RoundEnchants
@@ -188,7 +189,11 @@ object CannonNetworkingFabric {
     private fun decodeView(data: ByteArray): CannonMounts.View {
         val buf = FriendlyByteBuf(Unpooled.wrappedBuffer(data))
         val seat = buf.readVarInt()
-        if (seat < 0) return CannonMounts.View(-1, 1, 1, 9, 0, -1, -1, 0, 0)
+        if (seat < 0) {
+            return CannonMounts.View(
+                -1, 1, EurekaProperties.TRAVERSE_CENTRE, EurekaProperties.ELEVATION_LEVEL, 0, -1, -1, 0, 0
+            )
+        }
         return CannonMounts.View(
             seatId = seat,
             charge = buf.readByte().toInt(),

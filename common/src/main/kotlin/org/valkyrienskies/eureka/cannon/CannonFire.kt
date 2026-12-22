@@ -18,7 +18,6 @@ import org.joml.Vector3d
 import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.EurekaProperties.CANNON_PART
-import org.valkyrienskies.eureka.EurekaProperties.ELEVATION
 import org.valkyrienskies.eureka.armada.ArmadaShipControl
 import org.valkyrienskies.eureka.block.CannonBlock
 import org.valkyrienskies.eureka.block.CannonPart
@@ -74,7 +73,8 @@ object CannonFire {
         // Either half of the gun is a valid place to strike a spark; the magazine is on the breech.
         val facing = state.getValue(HORIZONTAL_FACING)
         val rear = clicked.relative(facing.opposite, state.getValue(CANNON_PART).ordinal)
-        val pitch = Math.toRadians(EurekaProperties.elevationDegrees(state.getValue(ELEVATION)))
+        val laid = (level.getBlockEntity(rear) as? CannonBlockEntity)?.elevation ?: EurekaProperties.ELEVATION_LEVEL
+        val pitch = Math.toRadians(EurekaProperties.elevationDegrees(laid))
         return fireCore(
             level, rear, pitch, worldArc = false, speedOverride = null, consume = true, player = player,
             cooldownTicks = null, byHand = byHand
@@ -83,10 +83,10 @@ object CannonFire {
 
     /**
      * The AI's trigger: fire the EXACT solved arc, while the drawn barrel snaps to its nearest 5-degree
-     * step. The blockstate is cosmetic here in precisely the way the helm's wheel is -- the mechanism is
+     * step. The drawn pose is cosmetic here in precisely the way the helm's wheel is -- the mechanism is
      * simulated past its own detents, which is the whole reason a pirate can land shots a player's five
-     * -degree ladder would straddle. The player path ([fire]) is untouched: it still flies whatever the
-     * blockstate says.
+     * -degree ladder would straddle. The player path ([fire]) is untouched: it still flies exactly as the
+     * gun is laid.
      *
      * The pitch is a WORLD pitch (degrees above the horizon) and the arc is assembled in world terms --
      * level bore azimuth plus solved elevation -- so the ball flies the arc that was solved even when the
@@ -139,7 +139,7 @@ object CannonFire {
         if (state.block !is CannonBlock) return Component.translatable("info.vs_eureka.cannon_broken")
         val facing = state.getValue(HORIZONTAL_FACING)
         // (0.1.4) The bore's level direction: her facing, swung by her traverse (or the one the crew solved). CannonAim.
-        val traverse = traverseOverride ?: CannonAim.traverseOf(state)
+        val traverse = traverseOverride ?: CannonAim.traverseOf(level, rear)
         val axis = CannonAim.axis(facing, traverse)
         val fx = axis[0]
         val fz = axis[1]
@@ -256,7 +256,7 @@ object CannonFire {
             add(head.id)
             ArmadaShipControl.get(head)?.childShips?.keys?.let { addAll(it) }
         }
-        // (0.1.4) A crew's lay is shown on the gun as she fires: the swing they chose and the elevation step, in one write.
+        // (0.1.4) A crew's lay is shown on the gun as she fires: the swing they chose and the elevation step together.
         if (traverseOverride != null || poseElevation != null) CannonAim.pose(level, rear, traverseOverride, poseElevation)
         val crew = if (!load.enchants.has(RoundEnchant.BOARDING)) null
         else if (player != null && byHand) player else Boarding.gunnerAt(level, rear)

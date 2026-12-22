@@ -428,7 +428,7 @@ object GunnerMounts {
     /** (0.1.4) How far the gun at [post] is swung, in degrees. */
     private fun swingOf(level: ServerLevel, post: Post): Float =
         org.valkyrienskies.eureka.EurekaProperties.traverseDegrees(
-            org.valkyrienskies.eureka.cannon.CannonAim.traverseOf(level.getBlockState(post.gunPos))
+            org.valkyrienskies.eureka.cannon.CannonAim.traverseOf(level, post.gunPos)
         ).toFloat()
 
     /** The post behind [gunPos]'s breech, in shipyard space, or null when nobody could stand there. */

@@ -12,8 +12,10 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntityType
+import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.npc.Villager
 import net.minecraft.world.level.Level
+import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedShip
 import org.valkyrienskies.eureka.EurekaEntities
@@ -69,6 +71,11 @@ class DeckSeat(type: EntityType<DeckSeat>, level: Level) : Entity(type, level), 
 
     private fun serverDrive(lvl: ServerLevel) {
         val rider = passengers.firstOrNull() ?: return
+        if (CannonSeat.isShoreSeat(this)) {
+            // (0.1.5) At a gun on no ship. Nothing carries it: it stays where it was put, and only has its say.
+            prompt(rider)
+            return
+        }
         // A seat loaded from a save has no anchor. It sits inert until the owning reconcile (GunStations for
         // villagers, GunnerMounts for mobs) kills it and seats the gunner on a fresh one.
         val shipId = driveShipId ?: return
@@ -83,12 +90,22 @@ class DeckSeat(type: EntityType<DeckSeat>, level: Level) : Entity(type, level), 
         }
         val world = ship.shipToWorld.transformPosition(Vector3d(rel))
         moveTo(world.x, world.y, world.z, yRot, xRot)
-        if (promptPending && rider is ServerPlayer) {
-            promptPending = false
-            // Action bar, so it fades on its own after a few seconds.
-            rider.displayClientMessage(SEATED_PROMPT, true)
-        }
+        prompt(rider)
     }
+
+    private fun prompt(rider: Entity) {
+        if (!promptPending || rider !is ServerPlayer) return
+        promptPending = false
+        // Action bar, so it fades on its own after a few seconds.
+        rider.displayClientMessage(SEATED_PROMPT, true)
+    }
+
+    /**
+     * (0.1.5) A gunner who leaves a gun ashore stays standing where they stood at it. Vanilla would put them on top of the
+     * seat. The 1.21.x trees do this in MixinEntityShoreGunDismount, their seat being VS2's.
+     */
+    override fun getDismountLocationForPassenger(passenger: LivingEntity): Vec3 =
+        if (CannonSeat.isShoreSeat(this)) passenger.position() else super.getDismountLocationForPassenger(passenger)
 
     /** Parse the synced "shipId;relX;relY;relZ" anchor. Available on both sides, unlike [driveShipId]. */
     private fun syncedAnchor(): Pair<Long, Vector3d>? {
@@ -181,6 +198,18 @@ class DeckSeat(type: EntityType<DeckSeat>, level: Level) : Entity(type, level), 
             seat.driveShipId = shipId
             seat.driveRelPos = Vector3d(relX, relY, relZ)
             seat.entityData.set(DRIVE_DATA, "$shipId;$relX;$relY;$relZ")
+            level.addFreshEntity(seat)
+            return seat
+        }
+
+        /**
+         * (0.1.5) A seat at a gun ashore, on no ship: no anchor, so it never moves, and its rider is placed and drawn as on
+         * any vanilla vehicle. It stands as far from [feet] as vanilla then puts [player] from it, so that is where their
+         * feet are. The caller names it CannonSeat.SHORE_NAME before its first tick and mounts the player.
+         */
+        fun spawnAshore(level: ServerLevel, player: ServerPlayer, x: Double, feet: Double, z: Double, yaw: Float): DeckSeat? {
+            val seat = EurekaEntities.DECK_SEAT.get().create(level) ?: return null
+            seat.moveTo(x, feet - seat.passengersRidingOffset - player.myRidingOffset, z, yaw, 0.0f)
             level.addFreshEntity(seat)
             return seat
         }

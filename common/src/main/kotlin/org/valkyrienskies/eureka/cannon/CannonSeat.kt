@@ -18,10 +18,21 @@ object CannonSeat {
     /** The custom name a cannon seat carries. */
     const val NAME = "vs_eureka:cannon_seat"
 
+    /**
+     * (0.1.5) The custom name of a seat at a gun ashore, on no ship. Its own name, because nothing carries that seat: it
+     * holds its rider the way any vanilla vehicle does, and it must never outlive the manning ([CannonMounts.tick]).
+     */
+    const val SHORE_NAME = "vs_eureka:cannon_seat_ashore"
+
     /** How far a deck seat drops its mount point for its sitting pose (DeckSeat's SEAT_RENDER_DROP). */
     const val SITTING_DROP = 0.5
 
-    /** Whether [entity] is a cannon's seat. */
+    /** Whether [entity] is a cannon's seat, aboard or ashore. */
     @JvmStatic
-    fun isCannonSeat(entity: Entity?): Boolean = entity is DeckSeat && entity.customName?.string == NAME
+    fun isCannonSeat(entity: Entity?): Boolean =
+        entity is DeckSeat && entity.customName?.string.let { it == NAME || it == SHORE_NAME }
+
+    /** (0.1.5) Whether [entity] is the seat of a cannon ashore. */
+    @JvmStatic
+    fun isShoreSeat(entity: Entity?): Boolean = entity is DeckSeat && entity.customName?.string == SHORE_NAME
 }

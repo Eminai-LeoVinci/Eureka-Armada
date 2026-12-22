@@ -39,7 +39,8 @@ import kotlin.math.roundToInt
  * player list, attack and use -- and so are Armada's and VS2's, and anything bound to one of the gun's keys. Other
  * mods' keys keep working. The gun's own controls take over:
  *  - Fire (F): fire the gun. No flint and steel needed; a right-click with flint and steel in hand strikes it too.
- *  - Traverse left / right (Q / E): swing the barrel 22.5 degrees, snapped.
+ *  - Traverse left / right (Q / E): swing the whole gun 5 degrees a press, up to 45 each way. Holding the key does nothing
+ *    more: only a press moves her ([pressed]).
  *  - Scroll wheel: lay the barrel a step up or down (see MixinMouseHandlerCannon).
  *  - Charge 1x / 2x / 3x (1, 2, 3, and the numpad's 1, 2, 3): the powder charge.
  *  - Ammo (A): the ammo menu ([CannonAmmoScreen]).
@@ -55,7 +56,7 @@ import kotlin.math.roundToInt
  *
  * (0.1.4) On a controller, through Controlify on 1.21.x only (PadBridge; this 1.20.1 build has no Controlify support,
  * as Controlify 2.1.1, the last for 1.20.1, crashes at launch, so only the "Without Controlify" paragraph applies here):
- *  - RT (ZR): fire. LB / RB (L / R), and D-pad Left / Right: swing 22.5 degrees left / right.
+ *  - RT (ZR): fire. LB / RB (L / R), and D-pad Left / Right: swing 5 degrees left / right, a press at a time.
  *  - D-pad Up / Down: lay the barrel a 5-degree step, repeating while held. The left stick lays it too, faster the
  *    further it is pushed; it must come back to rest once after mounting (or a menu) before it lays.
  *  - LT (ZL): the ammo menu, which LT closes again. Restock and Next charge: unbound, for the player to place.

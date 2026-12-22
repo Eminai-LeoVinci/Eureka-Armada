@@ -367,7 +367,7 @@ object CrewManifest {
         val gun = berth.station?.let { level.getBlockEntity(BlockPos.of(it)) as? CannonBlockEntity }
         if (gun != null) {
             chargeOrdinal = gun.powderChargeOrdinal
-            elevationIndex = gun.blockState.getValue(EurekaProperties.ELEVATION)
+            elevationIndex = gun.elevation
             val shot = gun.shot.item
             if (shot is CannonballItem) {
                 ammoBall = shot.ball.ordinal

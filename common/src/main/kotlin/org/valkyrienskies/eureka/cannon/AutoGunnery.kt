@@ -60,7 +60,7 @@ object AutoGunnery {
         gun: CannonBlockEntity,
         target: LoadedServerShip,
         /** (0.1.4) The traverse to aim swung to; by default, as she is. */
-        traverse: Int = CannonAim.traverseOf(gun.blockState),
+        traverse: Int = gun.traverse,
         /** (0.1.4) Lay at the top of her keel instead of her deck (AimMemory). */
         low: Boolean = false
     ): Vec3? = aimDetail(level, gun, target, traverse, low)?.point
@@ -83,7 +83,7 @@ object AutoGunnery {
         level: ServerLevel,
         gun: CannonBlockEntity,
         target: LoadedServerShip,
-        traverse: Int = CannonAim.traverseOf(gun.blockState),
+        traverse: Int = gun.traverse,
         low: Boolean = false
     ): Aim? {
         val bore = CannonSolver.boreOf(level, gun, traverse) ?: return null
@@ -320,8 +320,10 @@ object AutoGunnery {
         swing: Boolean,
         low: Boolean
     ): Pick? {
-        val current = CannonAim.traverseOf(gun.blockState)
-        val options = if (swing) (0..2).toList() else listOf(current)
+        val current = gun.traverse
+        // Her crew's three places, whatever a player may have left her at (EurekaProperties.TRAVERSE_CREW).
+        val crew = EurekaProperties.TRAVERSE_CREW
+        val options = if (swing) listOf(-crew, EurekaProperties.TRAVERSE_CENTRE, crew) else listOf(current)
         var best: Pick? = null
         var bestScore = Double.MAX_VALUE
         for (traverse in options) {
