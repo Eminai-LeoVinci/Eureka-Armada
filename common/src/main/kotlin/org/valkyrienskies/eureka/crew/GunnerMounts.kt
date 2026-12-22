@@ -272,6 +272,8 @@ object GunnerMounts {
     }
 
     private fun handle(level: ServerLevel, mob: Mob) {
+        // (0.1.5) Away on somebody's deck with a Boarding round, papers and all. Boarding says when he is back.
+        if (org.valkyrienskies.eureka.cannon.Boarding.visiting(mob.uuid)) return
         // (0.1.4) A pirate gunner fought off his gun fights as crew until PirateGunnerDismount sends him back. Asked
         // first: he has papers and no post, which every path below reads as "re-post him now".
         if (PirateGunnerDismount.isAway(mob)) {

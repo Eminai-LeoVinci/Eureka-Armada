@@ -238,6 +238,8 @@ public class EurekaModFabric implements ModInitializer {
             // called down on. Each self-silences to an empty list.
             org.valkyrienskies.eureka.ship.ShipFreeze.INSTANCE.tick(level);
             org.valkyrienskies.eureka.cannon.StormCaller.INSTANCE.tick(level);
+            // (0.1.5) Whoever a Boarding round brings, the tick after it hit, and the gunners it has taken from their guns.
+            org.valkyrienskies.eureka.cannon.Boarding.INSTANCE.tick(level);
             PathNetworkingFabric.INSTANCE.broadcast(level);
         });
 
@@ -265,6 +267,8 @@ public class EurekaModFabric implements ModInitializer {
             ThrownShipBottle.sendAllHome(server);
             // (0.1.5) Ice left in a saved world would have nobody to melt it.
             org.valkyrienskies.eureka.ship.ShipFreeze.INSTANCE.releaseAll(server);
+            // (0.1.5) And a gunner who went over with his ball would be saved there, with nobody to fetch him back.
+            org.valkyrienskies.eureka.cannon.Boarding.INSTANCE.recallAll(server);
             CrewOverboard.clear();
             ShipCombat.clear();
             ShipTeleportCarry.clear();
@@ -309,6 +313,7 @@ public class EurekaModFabric implements ModInitializer {
             // (0.1.5) So are frozen ships, called storms, and the ships fire may spread on.
             org.valkyrienskies.eureka.ship.ShipFreeze.INSTANCE.reset();
             org.valkyrienskies.eureka.cannon.StormCaller.INSTANCE.reset();
+            org.valkyrienskies.eureka.cannon.Boarding.INSTANCE.reset();
             org.valkyrienskies.eureka.util.ShipFireSpread.INSTANCE.reset();
             PathNetworkingFabric.INSTANCE.resetServer();
         });

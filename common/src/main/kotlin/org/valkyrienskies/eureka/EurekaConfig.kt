@@ -2181,12 +2181,18 @@ object EurekaConfig {
         var emeraldCannonballMaxEnchantments = 3
 
         @JsonSchema(
-            description = "Homing: how hard a round steers for its target, 0 to 100. At 0 it does not; at 100 it flies " +
-                "straight at her and only something in the way stops it. Between them the turn per tick grows " +
-                "with the square of this (10.8 degrees at 60, 2.7 at 30) and its drop shrinks to match. " +
-                "Default 60."
+            description = "Homing: how hard a round steers for its target, 0 to 100. At 0 it does not; at 100 it always " +
+                "gets there, and only something in the way stops it. The turn per tick grows with the square of " +
+                "this (12 degrees at 100, 4.3 at 60, 1.1 at 30) and its drop shrinks to match. Default 100."
         )
-        var cannonEnchantHomingStrength = 60
+        var cannonEnchantHomingStrength = 100
+
+        @JsonSchema(
+            description = "Homing: how high a gun must be aimed, in degrees above the horizon, for the round to go over " +
+                "the top of the ship and drop straight down on her open deck. Aimed lower, it goes for her hull. Over " +
+                "90 turns the drop off. Default 30.0."
+        )
+        var cannonEnchantHomingHighAngle = 30.0
 
         @JsonSchema(
             description = "Homing: how far ahead of itself a round looks for a ship, in blocks. It takes the one " +
@@ -2225,8 +2231,7 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Storm Caller I to III: how many bolts strike the ship it hit, one after another over a few " +
-                "seconds, wherever her outside is open to the sky or the sea. The bolts do not hurt anyone. " +
-                "Default \"6,10,14\"."
+                "seconds, wherever her outside is open to the sky or the sea. Default \"6,10,14\"."
         )
         var cannonEnchantStormStrikes = "6,10,14"
 
@@ -2235,6 +2240,12 @@ object EurekaConfig {
                 "not spread. Default 3."
         )
         var cannonEnchantStormFires = 3
+
+        @JsonSchema(
+            description = "Storm Caller: what one bolt does to every player and mob within about 3 blocks of it, whoever's " +
+                "crew they are, in points of damage (2 to a heart). It turns nobody into a witch. 0 for none. Default 5.0."
+        )
+        var cannonEnchantStormDamage = 5.0
 
         @JsonSchema(
             description = "Freeze: the longest a ship stays locked in the ice, in seconds. She is free sooner if most " +
@@ -2253,6 +2264,48 @@ object EurekaConfig {
                 "blocks of radius. cannonExplosiveMaxBlastRadius still caps it. Default \"0.75,1.5,2.25\"."
         )
         var cannonEnchantBombRadius = "0.75,1.5,2.25"
+
+        @JsonSchema(
+            description = "Boarding: what the trip costs whoever fired the gun, in points of damage (2 to a heart). The " +
+                "same as an ender pearl by default. It never kills a mob. Default 5.0."
+        )
+        var cannonEnchantBoardingDamage = 5.0
+
+        @JsonSchema(
+            description = "Boarding: how long nothing can hurt them after they arrive, in seconds, their own fire and " +
+                "lightning included. Default 0.6."
+        )
+        var cannonEnchantBoardingShieldSeconds = 0.6
+
+        @JsonSchema(
+            description = "Boarding: how long a crew's gunner stays where his ball took him before he is back at his gun, " +
+                "in seconds. A pirate stays as long as he is aboard. Default 5.0."
+        )
+        var cannonEnchantBoardingGunnerSeconds = 5.0
+
+        @JsonSchema(
+            description = "Windburst I to V: how far from the impact it reaches, in blocks. It goes through walls. Default " +
+                "\"10,20,30,40,50\"."
+        )
+        var cannonEnchantWindburstRange = "10,20,30,40,50"
+
+        @JsonSchema(
+            description = "Windburst I to V: how high it lifts whoever is right at the impact, in blocks. Default " +
+                "\"2.5,5,7.5,10,12.5\"."
+        )
+        var cannonEnchantWindburstLift = "2.5,5,7.5,10,12.5"
+
+        @JsonSchema(
+            description = "Windburst I to V: how far away it throws whoever is right at the impact, in blocks, over level " +
+                "ground. Default \"4,8,12,16,20\"."
+        )
+        var cannonEnchantWindburstThrow = "4,8,12,16,20"
+
+        @JsonSchema(
+            description = "Windburst: how much of its strength is left at the edge of its range, in percent. It falls off " +
+                "evenly from the impact. Default 50.0."
+        )
+        var cannonEnchantWindburstEdgePercent = 50.0
 
         // endregion
         // endregion

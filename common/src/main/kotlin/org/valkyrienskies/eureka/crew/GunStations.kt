@@ -12,6 +12,7 @@ import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
+import org.valkyrienskies.eureka.cannon.Boarding
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.follow.ShipCrew
 import org.valkyrienskies.eureka.path.PathMessages
@@ -165,6 +166,14 @@ object GunStations {
     fun manned(gunPos: BlockPos): Boolean =
         seats.values.any { it.gunPos == gunPos && !it.seat.isRemoved }
 
+    /** (0.1.5) The villager seated at the gun whose breech is [gunPos], or null. */
+    fun gunnerAt(level: ServerLevel, gunPos: BlockPos): Villager? =
+        seats.values.firstOrNull { it.gunPos == gunPos && !it.seat.isRemoved && it.seat.level() === level }
+            ?.seat?.passengers?.firstOrNull() as? Villager
+
+    /** (0.1.5) Get [villager] up from his gun with his station kept: he is going with his ball ([Boarding]). */
+    fun standOff(level: ServerLevel, villager: Villager) = unseat(level, villager.uuid)
+
     /** Take [villagerId] out of any gunner seat now -- unassignment and duty changes call this. */
     fun unseat(level: ServerLevel, villagerId: UUID) {
         seats.remove(villagerId)?.seat?.takeIf { !it.isRemoved }?.let { wake(it); it.kill() }
@@ -194,6 +203,8 @@ object GunStations {
             // in an unloaded chunk. Either way there is nothing to do but let the orphan sweep take the seat.
             if (villager == null || !villager.isAlive) continue
             if (villager.level() !== level) continue
+            // (0.1.5) Away on somebody's deck with a Boarding round: he is seated again once he is back.
+            if (Boarding.visiting(berth.villager)) continue
 
             val station = berth.station
             if (station != null) {

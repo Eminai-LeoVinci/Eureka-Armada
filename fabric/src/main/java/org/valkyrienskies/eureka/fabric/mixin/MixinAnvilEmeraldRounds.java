@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.valkyrienskies.eureka.item.CannonballItem;
 import org.valkyrienskies.eureka.item.RoundEnchanting;
 
 /**
@@ -30,5 +31,17 @@ public abstract class MixinAnvilEmeraldRounds {
         self.getSlot(AnvilMenu.RESULT_SLOT).set(ItemStack.EMPTY);
         this.cost.set(0);
         ci.cancel();
+    }
+
+    /**
+     * 1.20.1's anvil writes "worked on 0 times before" on whatever it names. That is nothing to a player, but it makes the
+     * stack a different thing from the same round a gun or a hold hands back, and the two would never stack or restock.
+     */
+    @Inject(method = "createResult", at = @At("TAIL"))
+    private void vs_eureka$namedRoundsStackWithTheirOwn(final CallbackInfo ci) {
+        final ItemStack named = ((AnvilMenu) (Object) this).getSlot(AnvilMenu.RESULT_SLOT).getItem();
+        if (named.getItem() instanceof CannonballItem && named.hasTag() && named.getBaseRepairCost() == 0) {
+            named.removeTagKey("RepairCost");
+        }
     }
 }

@@ -24,6 +24,7 @@ import org.valkyrienskies.eureka.block.CannonBlock
 import org.valkyrienskies.eureka.block.CannonPart
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.eureka.item.CannonCharge
+import org.valkyrienskies.eureka.item.RoundEnchant
 import org.valkyrienskies.eureka.item.RoundEnchants
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
@@ -62,8 +63,11 @@ object CannonFire {
     internal const val TRUNNION_HEIGHT = 0.53
     internal const val BORE_LENGTH = 1.375
 
-    /** Why a gun would not fire, or null if it did. */
-    fun fire(level: ServerLevel, clicked: BlockPos, player: ServerPlayer?): Component? {
+    /**
+     * Why a gun would not fire, or null if it did. (0.1.5) [byHand] is whether [player] is the one at the gun, rather than
+     * the captain whose order it is: who a Boarding round brings along.
+     */
+    fun fire(level: ServerLevel, clicked: BlockPos, player: ServerPlayer?, byHand: Boolean = true): Component? {
         val state = level.getBlockState(clicked)
         if (state.block !is CannonBlock) return null
 
@@ -73,7 +77,7 @@ object CannonFire {
         val pitch = Math.toRadians(EurekaProperties.elevationDegrees(state.getValue(ELEVATION)))
         return fireCore(
             level, rear, pitch, worldArc = false, speedOverride = null, consume = true, player = player,
-            cooldownTicks = null
+            cooldownTicks = null, byHand = byHand
         )
     }
 
@@ -128,7 +132,8 @@ object CannonFire {
         cooldownTicks: Long?,
         traverseOverride: Int? = null,
         poseElevation: Int? = null,
-        aimTag: AimMemory.Tag? = null
+        aimTag: AimMemory.Tag? = null,
+        byHand: Boolean = true
     ): Component? {
         val state = level.getBlockState(rear)
         if (state.block !is CannonBlock) return Component.translatable("info.vs_eureka.cannon_broken")
@@ -253,7 +258,9 @@ object CannonFire {
         }
         // (0.1.4) A crew's lay is shown on the gun as she fires: the swing they chose and the elevation step, in one write.
         if (traverseOverride != null || poseElevation != null) CannonAim.pose(level, rear, traverseOverride, poseElevation)
-        CannonShot.spawn(level, from, direction, load, shown, charge, player, gun, vessel, speedOverride, aimTag)
+        val crew = if (!load.enchants.has(RoundEnchant.BOARDING)) null
+        else if (player != null && byHand) player else Boarding.gunnerAt(level, rear)
+        CannonShot.spawn(level, from, direction, load, shown, charge, player, gun, vessel, speedOverride, aimTag, crew)
 
         level.playSound(null, from.x, from.y, from.z, SoundEvents.FLINTANDSTEEL_USE, SoundSource.BLOCKS, 1.0f, 1.2f)
         level.playSound(null, from.x, from.y, from.z, SoundEvents.GENERIC_EXPLODE, SoundSource.BLOCKS, 4.0f, 1.4f)
