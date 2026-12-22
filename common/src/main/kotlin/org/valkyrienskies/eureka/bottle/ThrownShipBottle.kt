@@ -39,6 +39,7 @@ import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaEntities
 import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.armada.ArmadaGroup
+import org.valkyrienskies.eureka.armada.SubAir
 import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.getShipMountedTo
@@ -326,7 +327,13 @@ class ThrownShipBottle(type: EntityType<out ThrownShipBottle>, level: Level) : E
         // Fluid.ANY is what makes the sea a surface to land on rather than something to fall through. The hit
         // lands on the top face of the topmost fluid block, which is the waterline exactly. (Clipped only once
         // [to] is simulated: a clip reads blocks, and reading a chunk that is not loaded loads it on the spot.)
-        val context = ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this)
+        // (0.1.5) Not for a splash bottle in a sub's or a boat's dry air (sub air, hull air): the world there is the
+        // sea, so the waterline would catch it as it left the thrower's hand and send it home empty. In dry air only
+        // blocks stop it, the hull's own included, so it takes the ship it was thrown inside.
+        val inDryAir = splashing() &&
+            (SubAir.isShielded(level, from.x, from.y, from.z) || SubAir.isShielded(level, to.x, to.y, to.z))
+        val fluid = if (inDryAir) ClipContext.Fluid.NONE else ClipContext.Fluid.ANY
+        val context = ClipContext(from, to, ClipContext.Block.COLLIDER, fluid, this)
         // VS2 makes every clip see ships too, so a hit can be a block of a ship: its blockPos then sits in her
         // shipyard and its location in the world. (0.1.4) A splash bottle's clip leaves out its thrower's own ship.
         val skip = passThrough?.takeIf { splashing() }
