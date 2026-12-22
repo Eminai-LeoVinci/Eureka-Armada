@@ -18,6 +18,7 @@ import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.block.CannonBlock
 import org.valkyrienskies.eureka.cannon.CannonFire
 import org.valkyrienskies.eureka.cannon.CannonMounts
+import org.valkyrienskies.eureka.cannon.CannonSeat
 import org.valkyrienskies.eureka.fabric.CannonNetworkingFabric
 import org.valkyrienskies.eureka.fabric.client.pad.GunPad
 import org.valkyrienskies.eureka.fabric.client.pad.PadBridge
@@ -26,6 +27,7 @@ import org.valkyrienskies.eureka.item.CannonCharge
 import org.valkyrienskies.eureka.item.RoundEnchants
 import org.valkyrienskies.mod.client.ShipCameraZoom
 import org.valkyrienskies.mod.client.ShipGamepad
+import org.valkyrienskies.mod.client.ShipMountPerspective
 import org.valkyrienskies.mod.common.entity.ShipMountingEntity
 import java.util.Locale
 import kotlin.math.abs
@@ -38,7 +40,8 @@ import kotlin.math.roundToInt
  * player list, attack and use -- and so are Armada's and VS2's, and anything bound to one of the gun's keys. Other
  * mods' keys keep working. The gun's own controls take over:
  *  - Fire (F): fire the gun. No flint and steel needed; a right-click with flint and steel in hand strikes it too.
- *  - Traverse left / right (Q / E): swing the barrel 22.5 degrees, snapped.
+ *  - Traverse left / right (Q / E): swing the whole gun 5 degrees a press, up to 45 each way. Holding the key does nothing
+ *    more: only a press moves her ([pressed]).
  *  - Scroll wheel: lay the barrel a step up or down (see MixinMouseHandlerCannon).
  *  - Charge 1x / 2x / 3x (1, 2, 3, and the numpad's 1, 2, 3): the powder charge.
  *  - Ammo (A): the ammo menu ([CannonAmmoScreen]).
@@ -54,7 +57,7 @@ import kotlin.math.roundToInt
  *
  * (0.1.4) On a controller, through Controlify (PadBridge; the bindings sit in Controlify's own binding screen under
  * the same "Eureka Cannon" group, compat/controlify/ArmadaPadBindings):
- *  - RT (ZR): fire. LB / RB (L / R), and D-pad Left / Right: swing 22.5 degrees left / right.
+ *  - RT (ZR): fire. LB / RB (L / R), and D-pad Left / Right: swing 5 degrees left / right, a press at a time.
  *  - D-pad Up / Down: lay the barrel a 5-degree step, repeating while held. The left stick lays it too, faster the
  *    further it is pushed; it must come back to rest once after mounting (or a menu) before it lays.
  *  - LT (ZL): the ammo menu, which LT closes again. Restock and Next charge: unbound, for the player to place.
@@ -374,6 +377,11 @@ object CannonClient {
             return
         }
         feedHud(client)
+        // (0.1.5) Ashore there is no ship to look at: VS2's F5 cycle is moved on past its ship view. Here, at the end of the
+        // tick, because VS2 has by then noted the ship view and does not take this for a cycle of the player's own.
+        if (CannonSeat.isShoreSeat(client.player?.vehicle) && ShipMountPerspective.isShipViewEngaged()) {
+            ShipMountPerspective.cycleMounted(client)
+        }
         // The first tick at the gun, a screen up or just closed (a key that closed the ammo menu or the chat is still down),
         // or F3 held (its combos are the debug keys): note what is down and act on nothing, so only a press made at the gun
         // works it.

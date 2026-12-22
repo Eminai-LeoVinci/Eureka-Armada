@@ -41,13 +41,15 @@ import org.valkyrienskies.eureka.pirate.PirateHelm
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.mod.common.executeIf
 import org.valkyrienskies.eureka.EurekaProperties.CANNON_PART
-import org.valkyrienskies.eureka.EurekaProperties.ELEVATION
-import org.valkyrienskies.eureka.EurekaProperties.TRAVERSE
+import org.valkyrienskies.eureka.EurekaProperties.LEGACY_ELEVATION
+import org.valkyrienskies.eureka.EurekaProperties.LEGACY_TRAVERSE
+import org.valkyrienskies.eureka.EurekaProperties.SIMULATED
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.eureka.crew.GunnerMounts
 import org.valkyrienskies.eureka.item.CannonballItem
 import org.valkyrienskies.eureka.cannon.CannonFire
 import org.valkyrienskies.eureka.cannon.CannonMounts
+import org.valkyrienskies.eureka.cannon.CannonSimulation
 import org.valkyrienskies.eureka.util.DirectionalShape
 import org.valkyrienskies.eureka.util.RotShapes
 import org.valkyrienskies.mod.common.blockProps
@@ -98,13 +100,14 @@ class CannonBlock : BaseEntityBlock(
             stateDefinition.any()
                 .setValue(HORIZONTAL_FACING, Direction.NORTH)
                 .setValue(CANNON_PART, CannonPart.REAR)
-                .setValue(ELEVATION, EurekaProperties.ELEVATION_LEVEL)
-                .setValue(TRAVERSE, EurekaProperties.TRAVERSE_CENTRE)
+                .setValue(SIMULATED, CannonSim.NONE)
+                .setValue(LEGACY_ELEVATION, LEGACY_LEVEL)
+                .setValue(LEGACY_TRAVERSE, LEGACY_AHEAD)
         )
     }
 
     override fun createBlockStateDefinition(builder: StateDefinition.Builder<Block, BlockState>) {
-        builder.add(HORIZONTAL_FACING).add(CANNON_PART).add(ELEVATION).add(TRAVERSE)
+        builder.add(HORIZONTAL_FACING).add(CANNON_PART).add(SIMULATED).add(LEGACY_ELEVATION).add(LEGACY_TRAVERSE)
     }
 
     /**
@@ -142,6 +145,16 @@ class CannonBlock : BaseEntityBlock(
                 Block.UPDATE_ALL
             )
         }
+    }
+
+    /**
+     * (0.1.5) A front half put down on its own has the breech looked at again, so the two halves agree on what is drawn
+     * and what is blocks ([CannonSimulation]). A breech sees to itself: its block entity does it as it arrives.
+     */
+    override fun onPlace(state: BlockState, level: Level, pos: BlockPos, oldState: BlockState, isMoving: Boolean) {
+        super.onPlace(state, level, pos, oldState, isMoving)
+        if (oldState.`is`(this) || level !is ServerLevel || state.getValue(CANNON_PART) != CannonPart.FRONT) return
+        CannonSimulation.frontPlaced(level, pos.relative(state.getValue(HORIZONTAL_FACING).opposite, CannonPart.FRONT.ordinal))
     }
 
     /**
@@ -267,17 +280,19 @@ class CannonBlock : BaseEntityBlock(
      * The base implementation is identity, which on a three-block structure is worse than merely cosmetic:
      * the parts are moved to their rotated positions regardless, so a stale facing leaves each third looking
      * for its neighbours along the wrong axis and the gun falls apart the first time anything touches it.
+     *
+     * (0.1.5) Every path that moves a gun or puts one down from a copy asks this, turned or not (assembly, disassembly, a
+     * bottle, a template), so this is also where it becomes plain blocks again. What it should be where it lands is worked
+     * out once it is there (CannonSimulation.arrived), but by then a distant-terrain mod may already have looked.
      */
     override fun rotate(state: BlockState, rotation: Rotation): BlockState =
         state.setValue(HORIZONTAL_FACING, rotation.rotate(state.getValue(HORIZONTAL_FACING)))
+            .setValue(SIMULATED, CannonSim.NONE)
+            .setValue(LEGACY_ELEVATION, LEGACY_LEVEL)
+            .setValue(LEGACY_TRAVERSE, LEGACY_AHEAD)
 
-    override fun mirror(state: BlockState, mirror: Mirror): BlockState {
-        val turned = state.rotate(mirror.getRotation(state.getValue(HORIZONTAL_FACING)))
-        // (0.1.4) A mirrored gun is swung the other way: left becomes right. A mirror that leaves the gun facing as it
-        // was (Mirror.NONE) leaves the traverse alone too.
-        if (mirror == Mirror.NONE) return turned
-        return turned.setValue(TRAVERSE, 2 * EurekaProperties.TRAVERSE_CENTRE - turned.getValue(TRAVERSE))
-    }
+    override fun mirror(state: BlockState, mirror: Mirror): BlockState =
+        state.rotate(mirror.getRotation(state.getValue(HORIZONTAL_FACING)))
 
     override fun getShape(
         state: BlockState,
@@ -395,7 +410,7 @@ class CannonBlock : BaseEntityBlock(
     }
 
     /**
-     * Empty-handed: standing mans the gun (0.1.4, CannonMounts), crouching opens the magazine. The crouch used to lay
+     * Empty-handed: standing mans the gun (0.1.4, CannonMounts), aboard a ship or (0.1.5) ashore; crouching opens the magazine. The crouch used to lay
      * the barrel one step; a gunner at the gun now lays it with the scroll wheel, and the magazine's Angle button
      * still does it from the deck.
      *
@@ -444,43 +459,6 @@ class CannonBlock : BaseEntityBlock(
     }
 
     /**
-     * Lay the barrel one step, wrapping from the top back to the bottom.
-     *
-     * Both halves are written, because the elevation is a fact about the gun rather than about a block and
-     * the two models have to agree -- a barrel that elevated in the front block while the breech stayed level
-     * would tear the gun in half visually.
-     */
-    /** Lay the barrel from anywhere on the gun. Public so the crouch-with-flint hook can reach it. */
-    fun elevateFrom(level: Level, clicked: BlockPos, state: BlockState, player: Player) {
-        val facing = state.getValue(HORIZONTAL_FACING)
-        val rear = clicked.relative(facing.opposite, state.getValue(CANNON_PART).ordinal)
-        elevate(level, rear, facing, state.getValue(ELEVATION), player)
-    }
-
-    private fun elevate(level: Level, rear: BlockPos, facing: Direction, from: Int, player: Player) {
-        val next = (from + 1) % (ELEVATION.possibleValues.size)
-
-        for (part in CannonPart.entries) {
-            val pos = rear.relative(facing, part.ordinal)
-            val there = level.getBlockState(pos)
-            if (there.block !== this) continue
-            // UPDATE_CLIENTS only: this is a cosmetic re-pose, and asking for neighbour updates would rattle
-            // whatever is resting against the gun every time somebody adjusted the aim.
-            level.setBlock(pos, there.setValue(ELEVATION, next), Block.UPDATE_CLIENTS)
-        }
-
-        val degrees = EurekaProperties.elevationDegrees(next).toInt()
-        player.displayClientMessage(
-            Component.translatable(
-                "info.vs_eureka.cannon_elevation",
-                if (degrees > 0) "+$degrees" else "$degrees"
-            ),
-            true
-        )
-        level.playSound(null, rear, SoundEvents.LANTERN_PLACE, SoundSource.BLOCKS, 0.7f, 1.4f)
-    }
-
-    /**
      * Spill the powder and shot when the gun is broken -- but a raider's magazine pays out only her ration.
      *
      * An ordinary gun spills what is in her, like any other container. A pirate's does not, and the reason
@@ -524,5 +502,9 @@ class CannonBlock : BaseEntityBlock(
         // a run-out gun rather than an invisible wall.
         private val REAR_SHAPE = DirectionalShape(RotShapes.box(0.0, 0.0, 0.0, 16.0, 15.0, 16.0))
         private val FRONT_SHAPE = DirectionalShape(RotShapes.box(3.0, 6.0, 0.0, 13.0, 16.0, 16.0))
+
+        /** The old properties' resting values: level, and straight ahead (EurekaProperties.LEGACY_ELEVATION). */
+        private const val LEGACY_LEVEL = 9
+        private const val LEGACY_AHEAD = 1
     }
 }

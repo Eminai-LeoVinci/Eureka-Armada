@@ -60,7 +60,7 @@ object FireAtWill {
         while (i + 1 < list.size) {
             val rear = list[i]
             val swing = list[i + 1].toInt()
-            if (CannonAim.traverseOf(level.getBlockState(net.minecraft.core.BlockPos.of(rear))) == swing) rears.add(rear)
+            if (CannonAim.traverseOf(level, net.minecraft.core.BlockPos.of(rear)) == swing) rears.add(rear)
             i += 2
         }
         control.fireAtWillSwung = ArrayList()
@@ -148,7 +148,7 @@ object FireAtWill {
             // (0.1.5) Nor is one whose gunner went over with his last ball.
             if (org.valkyrienskies.eureka.cannon.Boarding.gunLeft(gun.blockPos)) continue
             val berth = stations.value[gun.blockPos.asLong()] ?: continue
-            val swungBefore = CannonAim.traverseOf(gun.blockState)
+            val swungBefore = gun.traverse
             // A LOCKED berth keeps its own settings, here as everywhere bulk: her crew solve on the
             // measure their captain left in the breech and refuse the shot rather than re-charging -- and (0.1.4) on
             // the swing she has, rather than swinging her. The rest take the best of her three swings, aimed where the
@@ -161,7 +161,7 @@ object FireAtWill {
                 swing = cfg.fireAtWillSwing && !berth.locked, adaptive = cfg.fireAtWillAdaptiveAim
             )
             if (refusal == null) {
-                val swungAfter = CannonAim.traverseOf(level.getBlockState(gun.blockPos))
+                val swungAfter = gun.traverse
                 if (swungAfter != swungBefore) {
                     val rear = gun.blockPos.asLong()
                     val list = ArrayList(control.fireAtWillSwung)

@@ -14,6 +14,10 @@ import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.network.protocol.Packet
+import net.minecraft.network.protocol.game.ClientGamePacketListener
+import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.core.HolderLookup
@@ -21,6 +25,9 @@ import net.minecraft.nbt.CompoundTag
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaBlockEntities
 import org.valkyrienskies.eureka.EurekaConfig
+import org.valkyrienskies.eureka.EurekaProperties
+import org.valkyrienskies.eureka.block.CannonSim
+import org.valkyrienskies.eureka.cannon.CannonSimulation
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.ResourceLocation
 import org.valkyrienskies.eureka.cannon.GunLabels
@@ -90,22 +97,59 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
     var gunLabelCode by data
 
     /**
-     * A MIRROR of the ELEVATION blockstate, for the menu's Angle button -- elevation itself lives on the
-     * block, not here, so this is never persisted and never authoritative: the menu refreshes it every
-     * broadcast while it is open, which also keeps the button honest when somebody crouch-clicks the gun
-     * outside. Third slot; the declaration-order rule above applies.
+     * A MIRROR of [elevation] for the menu's Angle button, written only by its setter. Third slot; the declaration-order
+     * rule above applies.
      */
     var elevationIndex by data
 
+    init {
+        elevationIndex = EurekaProperties.ELEVATION_LEVEL
+    }
+
     /**
-     * CLIENT RENDER BOOKKEEPING for the pitching barrel, owned by CannonBlockEntityRenderer and
-     * meaningless everywhere else: the barrel angle currently drawn (degrees above horizontal) and the
-     * nanoTime it was last advanced. Never persisted, never synced -- the renderer slews the drawn angle
-     * toward the ELEVATION blockstate's angle at a fixed rate, so an order visibly lays the gun. NaN
-     * marks a barrel not drawn yet; the renderer snaps that straight to its target, no wiggle on load.
+     * (0.1.5) THE POSE: how the barrel is laid, as an elevation index, and how far the gun is swung, in
+     * EurekaProperties.TRAVERSE_UNITs right (+) or left (-) of straight ahead. Set through
+     * [org.valkyrienskies.eureka.cannon.CannonAim.pose], which also tells the clients.
+     *
+     * Sent to clients ([getUpdateTag]) and deliberately NEVER saved. Assembling, disassembling or bottling a ship and
+     * unloading a chunk each build this block entity afresh, so each of them brings the gun back level and straight ahead
+     * -- the owner's rule, kept by there being nothing to forget. (A ship's chunks may stay loaded with nobody near:
+     * CannonSimulation sees to those.)
+     */
+    var elevation: Int = EurekaProperties.ELEVATION_LEVEL
+        set(value) {
+            field = value.coerceIn(0, EurekaProperties.ELEVATION_TOP)
+            elevationIndex = field
+        }
+    var traverse: Int = EurekaProperties.TRAVERSE_CENTRE
+        set(value) {
+            field = value.coerceIn(-EurekaProperties.TRAVERSE_LIMIT, EurekaProperties.TRAVERSE_LIMIT)
+        }
+
+    /**
+     * (0.1.5) Server bookkeeping of [CannonSimulation], not saved for the same reason: somebody has manned, laid or swung
+     * this gun and is still about (ashore that alone keeps it simulated); and the server tick before which it is not to be
+     * made less simulated.
+     */
+    var inHand: Boolean = false
+    var settleAt: Int = 0
+
+    /**
+     * CLIENT RENDER BOOKKEEPING, owned by CannonBlockEntityRenderer and meaningless everywhere else: the barrel pitch and
+     * the gun's swing as they are drawn now (degrees), and the nanoTime they were last advanced. Never persisted, never
+     * synced -- the renderer slews what it draws toward the pose at a fixed rate, so an order visibly lays the gun. NaN
+     * marks a gun not drawn yet; the renderer snaps that straight to its target, no wiggle on load. The third is the swing
+     * last asked for, by which it knows a crew's swing from a player's.
      */
     var barrelPitchShown: Float = Float.NaN
+    var barrelSwingShown: Float = Float.NaN
+    var barrelSwingAsked: Float = Float.NaN
     var barrelPitchNanos: Long = 0L
+
+    /** (0.1.5) How much of the gun the renderer draws now, and until when it goes on once the block asks for less. */
+    var simulationShown: CannonSim = CannonSim.NONE
+    var simulationShownSince: Long = 0L
+    var simulationShownUntil: Long = 0L
 
     /** The three powder slots, top to bottom, and the shot slot. */
     var powderA: ItemStack = ItemStack.EMPTY
@@ -255,6 +299,9 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
 
     override fun loadAdditional(input: CompoundTag, provider: HolderLookup.Provider) {
         super.loadAdditional(input, provider)
+        // (0.1.5) Only ever in what the server sends a client (getUpdateTag), never in a save.
+        elevation = input.getIntOr(POSE_ELEVATION, elevation)
+        traverse = input.getIntOr(POSE_TRAVERSE, traverse)
         powderA = input.read("Powder", ItemStack.CODEC, provider).orElse(ItemStack.EMPTY)
         powderB = input.read("Powder2", ItemStack.CODEC, provider).orElse(ItemStack.EMPTY)
         powderC = input.read("Powder3", ItemStack.CODEC, provider).orElse(ItemStack.EMPTY)
@@ -272,6 +319,20 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
             ?.let { it as? CannonballItem }
             ?.let { RoundKind(it.ball, it.charge, input.getStringOr("ChosenEnchants", "")) }
     }
+
+    /** (0.1.5) A gun newly in its level is put right for where it stands ([CannonSimulation]); the level is not read here. */
+    override fun setLevel(level: Level) {
+        super.setLevel(level)
+        if (level is ServerLevel) CannonSimulation.arrived(this)
+    }
+
+    /** (0.1.5) What a client is told of a gun: her pose, and nothing of her magazine. */
+    override fun getUpdateTag(registries: HolderLookup.Provider): CompoundTag = CompoundTag().also {
+        it.putInt(POSE_ELEVATION, elevation)
+        it.putInt(POSE_TRAVERSE, traverse)
+    }
+
+    override fun getUpdatePacket(): Packet<ClientGamePacketListener>? = ClientboundBlockEntityDataPacket.create(this)
 
     /**
      * Take [amount] measures of powder, top slot first, and report whether the gun had them.
@@ -438,6 +499,10 @@ class CannonBlockEntity(pos: BlockPos, state: BlockState) :
 
         private val POWDER_SLOTS = intArrayOf(POWDER_A, POWDER_B, POWDER_C)
         private val SHOT_SLOTS = intArrayOf(SHOT)
+
+        // (0.1.5) The pose, in what a client is sent.
+        private const val POSE_ELEVATION = "PoseElevation"
+        private const val POSE_TRAVERSE = "PoseTraverse"
 
         /** Rounds a gun can hold, regardless of how few a player can carry in one slot. */
         const val MAGAZINE_CAPACITY = 64

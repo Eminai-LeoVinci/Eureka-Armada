@@ -1,12 +1,20 @@
 {
   "multipart": [
-    { "when": { "part": "rear", "facing": "north", "traverse": "1" }, "apply": { "model": "vs_eureka:block/cannon_rear_carriage" } },
-    { "when": { "part": "rear", "facing": "east", "traverse": "1" }, "apply": { "model": "vs_eureka:block/cannon_rear_carriage", "y": 90 } },
-    { "when": { "part": "rear", "facing": "south", "traverse": "1" }, "apply": { "model": "vs_eureka:block/cannon_rear_carriage", "y": 180 } },
-    { "when": { "part": "rear", "facing": "west", "traverse": "1" }, "apply": { "model": "vs_eureka:block/cannon_rear_carriage", "y": 270 } },
-    { "when": { "part": "front", "facing": "north", "traverse": "1" }, "apply": { "model": "vs_eureka:block/cannon_front_carriage" } },
-    { "when": { "part": "front", "facing": "east", "traverse": "1" }, "apply": { "model": "vs_eureka:block/cannon_front_carriage", "y": 90 } },
-    { "when": { "part": "front", "facing": "south", "traverse": "1" }, "apply": { "model": "vs_eureka:block/cannon_front_carriage", "y": 180 } },
-    { "when": { "part": "front", "facing": "west", "traverse": "1" }, "apply": { "model": "vs_eureka:block/cannon_front_carriage", "y": 270 } }
+    { "when": { "part": "rear", "facing": "north", "simulated": "none|barrel" }, "apply": { "model": "vs_eureka:block/cannon_rear_carriage" } },
+    { "when": { "part": "rear", "facing": "east", "simulated": "none|barrel" }, "apply": { "model": "vs_eureka:block/cannon_rear_carriage", "y": 90 } },
+    { "when": { "part": "rear", "facing": "south", "simulated": "none|barrel" }, "apply": { "model": "vs_eureka:block/cannon_rear_carriage", "y": 180 } },
+    { "when": { "part": "rear", "facing": "west", "simulated": "none|barrel" }, "apply": { "model": "vs_eureka:block/cannon_rear_carriage", "y": 270 } },
+    { "when": { "part": "front", "facing": "north", "simulated": "none|barrel" }, "apply": { "model": "vs_eureka:block/cannon_front_carriage" } },
+    { "when": { "part": "front", "facing": "east", "simulated": "none|barrel" }, "apply": { "model": "vs_eureka:block/cannon_front_carriage", "y": 90 } },
+    { "when": { "part": "front", "facing": "south", "simulated": "none|barrel" }, "apply": { "model": "vs_eureka:block/cannon_front_carriage", "y": 180 } },
+    { "when": { "part": "front", "facing": "west", "simulated": "none|barrel" }, "apply": { "model": "vs_eureka:block/cannon_front_carriage", "y": 270 } },
+    { "when": { "part": "rear", "facing": "north", "simulated": "none" }, "apply": { "model": "vs_eureka:block/cannon_rear_barrel" } },
+    { "when": { "part": "rear", "facing": "east", "simulated": "none" }, "apply": { "model": "vs_eureka:block/cannon_rear_barrel", "y": 90 } },
+    { "when": { "part": "rear", "facing": "south", "simulated": "none" }, "apply": { "model": "vs_eureka:block/cannon_rear_barrel", "y": 180 } },
+    { "when": { "part": "rear", "facing": "west", "simulated": "none" }, "apply": { "model": "vs_eureka:block/cannon_rear_barrel", "y": 270 } },
+    { "when": { "part": "front", "facing": "north", "simulated": "none" }, "apply": { "model": "vs_eureka:block/cannon_front_barrel" } },
+    { "when": { "part": "front", "facing": "east", "simulated": "none" }, "apply": { "model": "vs_eureka:block/cannon_front_barrel", "y": 90 } },
+    { "when": { "part": "front", "facing": "south", "simulated": "none" }, "apply": { "model": "vs_eureka:block/cannon_front_barrel", "y": 180 } },
+    { "when": { "part": "front", "facing": "west", "simulated": "none" }, "apply": { "model": "vs_eureka:block/cannon_front_barrel", "y": 270 } }
   ]
 }

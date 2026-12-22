@@ -51,6 +51,7 @@
     "MixinExplosionHostileCause",
     "MixinFireBurnHostileCause",
     "MixinCannonSeatStanding",
+    "MixinEntityShoreGunDismount",
     "MixinWaveBuoyancySubmarine",
     "MixinEntityDraggerDynamicInfluence",
     "MixinShipyardFoliageSetBlock",

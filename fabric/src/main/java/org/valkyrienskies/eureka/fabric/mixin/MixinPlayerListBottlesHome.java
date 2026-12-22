@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.valkyrienskies.eureka.bottle.ThrownShipBottle;
+import org.valkyrienskies.eureka.cannon.CannonMounts;
 
 /**
  * A player leaving the game takes the Ship Bottles they still have in the air with them.
@@ -25,5 +26,7 @@ public class MixinPlayerListBottlesHome {
     @Inject(method = "remove", at = @At("HEAD"))
     private void vs_eureka$bottlesHome(final ServerPlayer player, final CallbackInfo ci) {
         ThrownShipBottle.sendAllHome(player);
+        // (0.1.5) The same moment for a gunner ashore, whose seat would be saved with them.
+        CannonMounts.standDown(player);
     }
 }

@@ -8,16 +8,13 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
-import net.minecraft.world.level.block.Block
-import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaProperties
-import org.valkyrienskies.eureka.block.CannonBlock
-import org.valkyrienskies.eureka.block.CannonPart
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
+import org.valkyrienskies.eureka.cannon.CannonAim
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.PowderCharge
 import org.valkyrienskies.eureka.cannon.ShipGuns
@@ -1166,21 +1163,11 @@ object CrewOperations {
     }
 
     /**
-     * Re-pose both halves of one cannon to an elevation index. The block-entity sits on the REAR block, so
-     * the parts walk forward from it -- the same loop the crouch-click gesture runs, minus its sound: bulk
-     * callers speak once for the battery, and the card's caller answers with the card itself.
+     * Lay one cannon to an elevation index. No sound: bulk callers speak once for the battery, and the card's caller
+     * answers with the card itself.
      */
-    private fun layGun(level: ServerLevel, gun: CannonBlockEntity, index: Int) {
-        val state = gun.blockState
-        if (state.block !is CannonBlock) return
-        val facing = state.getValue(BlockStateProperties.HORIZONTAL_FACING)
-        for (part in CannonPart.entries) {
-            val pos = gun.blockPos.relative(facing, part.ordinal)
-            val there = level.getBlockState(pos)
-            if (there.block !is CannonBlock) continue
-            level.setBlock(pos, there.setValue(EurekaProperties.ELEVATION, index), Block.UPDATE_CLIENTS)
-        }
-    }
+    private fun layGun(level: ServerLevel, gun: CannonBlockEntity, index: Int) =
+        CannonAim.pose(level, gun.blockPos, null, index)
 
     private fun formatDegrees(degrees: Double): String =
         if (degrees > 0) "+${degrees.toInt()}°" else "${degrees.toInt()}°"
@@ -1216,8 +1203,8 @@ object CrewOperations {
     /** The layer argument meaning "every deck" -- the deck dropdown's All, as [Side.BOTH] is the sides'. */
     const val ALL_LAYERS = 0
 
-    /** The top of the ELEVATION property's range: index 18, +45 degrees. */
-    private const val MAX_ELEVATION = 18
+    /** The top of a barrel's range: index 18, +45 degrees. */
+    private const val MAX_ELEVATION = EurekaProperties.ELEVATION_TOP
 
     // endregion
 }
