@@ -1,7 +1,9 @@
 package org.valkyrienskies.eureka.fabric;
 
 import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.terraformersmc.modmenu.api.ConfigScreenFactory;
 import com.terraformersmc.modmenu.api.ModMenuApi;
 import net.fabricmc.api.ClientModInitializer;
@@ -305,23 +307,49 @@ public class EurekaModFabric implements ModInitializer {
     @Environment(EnvType.CLIENT)
     private static int subStatus(final com.mojang.brigadier.context.CommandContext<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> ctx) {
         ctx.getSource().sendFeedback(Component.literal("Pocket occluder: " + ArmadaPocketOccluder.describe()));
-        ctx.getSource().sendFeedback(Component.literal("Exterior fog: " + EurekaConfig.CLIENT.getSubmarineExteriorFog()
+        ctx.getSource().sendFeedback(Component.literal("Vanilla sub fog (vanilla-sub-fog): "
+            + EurekaConfig.CLIENT.getSubmarineExteriorFog()
             + " (start " + EurekaConfig.CLIENT.getSubmarineFogStart() + ", end " + EurekaConfig.CLIENT.getSubmarineFogEnd()
             + ") | legacy underwater: " + EurekaConfig.CLIENT.getSubmarineShaderLegacyUnderwater()
             + " | shaderpack active: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.shaderPackInUse()
             + " | camera in submerged pocket: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.cameraSubmergedInPocket()));
         // (N41) The clarity sphere: its settings, and what the last fog set-up came to.
         ctx.getSource().sendFeedback(Component.literal(
-            "Fog sphere: " + org.valkyrienskies.eureka.fabric.client.SubFogClient.describe()));
+            "Vanilla fog sphere (vanilla-sub-fog radius / strength): "
+                + org.valkyrienskies.eureka.fabric.client.SubFogClient.describe()));
         // (N43) A swimmer's fog under Voxy: what the world's last held set-up came to.
         ctx.getSource().sendFeedback(Component.literal(
             "Swimmer fog: " + org.valkyrienskies.eureka.fabric.client.SubFogClient.describeSwimmer()));
         // (N45/N46) The hull fog and the sub surface fog: what their last frame came to.
         ctx.getSource().sendFeedback(Component.literal(
-            "Hull fog: " + org.valkyrienskies.eureka.fabric.client.SubFogClient.describeHull()));
+            "Vanilla hull fog (vanilla-hull-fog): "
+                + org.valkyrienskies.eureka.fabric.client.SubFogClient.describeHull()));
         ctx.getSource().sendFeedback(Component.literal(
-            "Sub surface fog: " + org.valkyrienskies.eureka.fabric.client.SubFogClient.describeSurface()));
+            "Vanilla sub surface fog (vanilla-sub-fog2): "
+                + org.valkyrienskies.eureka.fabric.client.SubFogClient.describeSurface()));
+        // (0.1.5) The shader fog (under a shaderpack): what its last frame came to, and its settings as they stand.
+        ctx.getSource().sendFeedback(Component.literal(
+            "Shader fog (shader-fog): " + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describe()));
+        // (0.1.5) The shader sub fog: its switch, range, sphere and strengths, and what the last dived frame drew.
+        ctx.getSource().sendFeedback(Component.literal(
+            "Shader sub fog (shader-sub-fog): "
+                + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describeSubFog()));
+        // (0.1.5) The shader fog's colour: the measurement of the pack's own underwater colour, and its table.
+        ctx.getSource().sendFeedback(Component.literal(
+            "Shader fog colour: " + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describeColour()));
+        // (0.1.5) The shader fog's hull light: which dived subs are drawn with the sea's sky light, and at what level.
+        ctx.getSource().sendFeedback(Component.literal(
+            "Shader fog hull light: " + org.valkyrienskies.eureka.fabric.client.ShaderFogHullLight.describe()));
         ctx.getSource().sendFeedback(Component.literal("Census: " + org.valkyrienskies.eureka.fabric.client.SubAirClient.census()));
+        return 1;
+    }
+
+    /** A /vs shader-sub-fog command's reply: that fog's own line alone, short enough to read ("/vs sub-status": all). */
+    @Environment(EnvType.CLIENT)
+    private static int shaderSubFogStatus(final com.mojang.brigadier.context.CommandContext<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> ctx) {
+        ctx.getSource().sendFeedback(Component.literal(
+            "Shader sub fog (shader-sub-fog): "
+                + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describeSubFog()));
         return 1;
     }
 
@@ -521,7 +549,10 @@ public class EurekaModFabric implements ModInitializer {
                                         EurekaConfigLoader.save();
                                         return subStatus(ctx);
                                     }))))
-                        .then(ClientCommandManager.literal("sub-fog")
+                        // (0.1.5) The vanilla fogs' commands are named for vanilla rendering (no shaderpack), apart
+                        // from the shader fog's below: vanilla-sub-fog, vanilla-hull-fog, vanilla-sub-fog2. Their
+                        // saved settings keep their names.
+                        .then(ClientCommandManager.literal("vanilla-sub-fog")
                             .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
                                 .executes(ctx -> {
                                     EurekaConfig.CLIENT.setSubmarineExteriorFog(BoolArgumentType.getBool(ctx, "enabled"));
@@ -532,8 +563,16 @@ public class EurekaModFabric implements ModInitializer {
                             .then(ClientCommandManager.argument("start", IntegerArgumentType.integer(0))
                                 .then(ClientCommandManager.argument("end", IntegerArgumentType.integer(1))
                                     .executes(ctx -> {
-                                        EurekaConfig.CLIENT.setSubmarineFogStart(IntegerArgumentType.getInteger(ctx, "start"));
-                                        EurekaConfig.CLIENT.setSubmarineFogEnd(IntegerArgumentType.getInteger(ctx, "end"));
+                                        final int start = IntegerArgumentType.getInteger(ctx, "start");
+                                        final int end = IntegerArgumentType.getInteger(ctx, "end");
+                                        // As the shader sub fog's: an end at or before the start has no room.
+                                        if (end <= start) {
+                                            ctx.getSource().sendError(Component.literal("The end (" + end
+                                                + ") must be past the start (" + start + ")"));
+                                            return 0;
+                                        }
+                                        EurekaConfig.CLIENT.setSubmarineFogStart(start);
+                                        EurekaConfig.CLIENT.setSubmarineFogEnd(end);
                                         org.valkyrienskies.eureka.fabric.client.SubFogClient.settingsChanged();
                                         EurekaConfigLoader.save();
                                         return subStatus(ctx);
@@ -569,9 +608,9 @@ public class EurekaModFabric implements ModInitializer {
                                             return subStatus(ctx);
                                         })))))
                         // (N45) The hull fog (vanilla rendering): on/off, and "radius <chunks>" for how far its sphere
-                        // reaches past her hull (0: the plain sea fog alone). Its strengths and plain start/end are the
-                        // sub fog's, so there is no strength of its own.
-                        .then(ClientCommandManager.literal("hull-fog")
+                        // reaches past her hull (0: the plain sea fog alone). Its strengths and plain start/end are
+                        // vanilla-sub-fog's, so there is no strength of its own.
+                        .then(ClientCommandManager.literal("vanilla-hull-fog")
                             .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
                                 .executes(ctx -> {
                                     EurekaConfig.CLIENT.setHullFog(BoolArgumentType.getBool(ctx, "enabled"));
@@ -590,7 +629,7 @@ public class EurekaModFabric implements ModInitializer {
                                     }))))
                         // (N46) The sub surface fog: the same for a submarine whose sub fog does not apply (aboard, the
                         // camera not under water in her sub air).
-                        .then(ClientCommandManager.literal("sub-fog2")
+                        .then(ClientCommandManager.literal("vanilla-sub-fog2")
                             .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
                                 .executes(ctx -> {
                                     EurekaConfig.CLIENT.setSubmarineSurfaceFog(BoolArgumentType.getBool(ctx, "enabled"));
@@ -614,6 +653,182 @@ public class EurekaModFabric implements ModInitializer {
                                     EurekaConfigLoader.save();
                                     return subStatus(ctx);
                                 })))
+                        // (0.1.5) The shader sub fog (under a shaderpack, the camera dived in her sub air): the vanilla
+                        // sub fog's command mirrored, with saved values of its own. "<true|false>" (off: that view is
+                        // the pack's own look, but for the hull light, which keeps its own switch), "<start> <end>"
+                        // (blocks of sea kept clear, then blocks to the full sea colour; the end must be past the
+                        // start), "radius <chunks>" (her clarity sphere past the hull, 0: none) and "strength <center>
+                        // <edge>" (the sea's strength at the sphere's centre and at its edge, in percent of the plain
+                        // sea). Each one, and each /vs shader-fog one below, tells the status line its frame is now
+                        // under old settings (ShaderFogOverlay.settingsChanged).
+                        .then(ClientCommandManager.literal("shader-sub-fog")
+                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                .executes(ctx -> {
+                                    EurekaConfig.CLIENT.setShaderSubFog(BoolArgumentType.getBool(ctx, "enabled"));
+                                    org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                    EurekaConfigLoader.save();
+                                    return shaderSubFogStatus(ctx);
+                                }))
+                            .then(ClientCommandManager.argument("start", IntegerArgumentType.integer(0))
+                                .then(ClientCommandManager.argument("end", IntegerArgumentType.integer(1))
+                                    .executes(ctx -> {
+                                        final int start = IntegerArgumentType.getInteger(ctx, "start");
+                                        final int end = IntegerArgumentType.getInteger(ctx, "end");
+                                        // The fog runs from the start to the end: an end at or before it has no room.
+                                        if (end <= start) {
+                                            ctx.getSource().sendError(Component.literal("The end (" + end
+                                                + ") must be past the start (" + start + ")"));
+                                            return 0;
+                                        }
+                                        EurekaConfig.CLIENT.setShaderSubFogStart(start);
+                                        EurekaConfig.CLIENT.setShaderSubFogEnd(end);
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return shaderSubFogStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("radius")
+                                .then(ClientCommandManager.argument("chunks", IntegerArgumentType.integer(0, 2048))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderSubFogClarityChunks(
+                                            IntegerArgumentType.getInteger(ctx, "chunks"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return shaderSubFogStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("strength")
+                                .then(ClientCommandManager.argument("center", IntegerArgumentType.integer(1, 100))
+                                    .then(ClientCommandManager.argument("edge", IntegerArgumentType.integer(1, 100))
+                                        .executes(ctx -> {
+                                            final int center = IntegerArgumentType.getInteger(ctx, "center");
+                                            final int edge = IntegerArgumentType.getInteger(ctx, "edge");
+                                            // As the vanilla sub fog's: the sea may only thicken outwards.
+                                            if (edge < center) {
+                                                ctx.getSource().sendError(Component.literal("The edge strength ("
+                                                    + edge + ") must be at least the centre's (" + center + ")"));
+                                                return 0;
+                                            }
+                                            EurekaConfig.CLIENT.setShaderSubFogCenterStrength(center);
+                                            EurekaConfig.CLIENT.setShaderSubFogEdgeStrength(edge);
+                                            org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                            EurekaConfigLoader.save();
+                                            return shaderSubFogStatus(ctx);
+                                        })))))
+                        // (0.1.5) The shader fog (under a shaderpack), its switch for all of it and the settings the
+                        // shader sub fog above does not hold: on/off, "color <hex>" (typed without the #, which is not
+                        // a word character), "day <1..10>" (the noon brightness), "linear <bool>" (mix in linear
+                        // light), "glass <bool>" (her glass drawn again over the fog, dived, and seen from outside
+                        // while swimming), "glass-brightness <0..4>" (that glass's brightness), "swim-end <4..256>"
+                        // (blocks of sea to the full colour for that glass seen by a swimmer), "depth-min <0..1>" (how
+                        // dark the model's sea colour gets deep down), "measure <bool>" (measure the pack's own
+                        // underwater colour while swimming), "measure-reset" (the measured table emptied, this
+                        // session), "hull-light <bool>" (a dived sub's sea-facing faces drawn with the sea's sky
+                        // light, not her shipyard's open sky; rebuilds her meshes), and "debug <0..3>", for this
+                        // session only: 1 the fog amount as grey, 2 which depth said what
+                        // (red: water in front, green: drawn after the world's water, blue: nothing opaque; until copy
+                        // B comes there is no red, and green is every translucent, the sea's surface from below
+                        // included), 3 a tint by mode (green dived, yellow surface; a debug view leaves a swimmer's
+                        // frame as the pack drew it).
+                        .then(ClientCommandManager.literal("shader-fog")
+                            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                .executes(ctx -> {
+                                    EurekaConfig.CLIENT.setShaderFog(BoolArgumentType.getBool(ctx, "enabled"));
+                                    org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                    EurekaConfigLoader.save();
+                                    return subStatus(ctx);
+                                }))
+                            .then(ClientCommandManager.literal("color")
+                                .then(ClientCommandManager.argument("hex", StringArgumentType.word())
+                                    .executes(ctx -> {
+                                        final String hex = StringArgumentType.getString(ctx, "hex");
+                                        final int rgb = org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.parseColour(hex);
+                                        if (rgb < 0) {
+                                            ctx.getSource().sendError(Component.literal("Not a hex colour: " + hex
+                                                + " (six hex digits, such as 1D3554)"));
+                                            return 0;
+                                        }
+                                        EurekaConfig.CLIENT.setShaderFogColor(String.format(java.util.Locale.ROOT, "%06X", rgb));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("day")
+                                .then(ClientCommandManager.argument("brightness", DoubleArgumentType.doubleArg(1.0, 10.0))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogDayBrightness(DoubleArgumentType.getDouble(ctx, "brightness"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("linear")
+                                .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogLinearBlend(BoolArgumentType.getBool(ctx, "enabled"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("glass")
+                                .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogGlass(BoolArgumentType.getBool(ctx, "enabled"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("glass-brightness")
+                                .then(ClientCommandManager.argument("brightness", DoubleArgumentType.doubleArg(0.0, 4.0))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogGlassBrightness(DoubleArgumentType.getDouble(ctx, "brightness"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("swim-end")
+                                .then(ClientCommandManager.argument("blocks", DoubleArgumentType.doubleArg(4.0, 256.0))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogSwimEnd(DoubleArgumentType.getDouble(ctx, "blocks"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("depth-min")
+                                .then(ClientCommandManager.argument("share", DoubleArgumentType.doubleArg(0.0, 1.0))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogDepthMin(DoubleArgumentType.getDouble(ctx, "share"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("measure")
+                                .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogMeasure(BoolArgumentType.getBool(ctx, "enabled"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("measure-reset")
+                                .executes(ctx -> {
+                                    org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.resetMeasurements();
+                                    return subStatus(ctx);
+                                }))
+                            .then(ClientCommandManager.literal("hull-light")
+                                .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogHullLight(BoolArgumentType.getBool(ctx, "enabled"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogHullLight.settingsChanged();
+                                        return subStatus(ctx);
+                                    })))
+                            .then(ClientCommandManager.literal("debug")
+                                .then(ClientCommandManager.argument("view", IntegerArgumentType.integer(0, 3))
+                                    .executes(ctx -> {
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.setDebugView(
+                                            IntegerArgumentType.getInteger(ctx, "view"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        return subStatus(ctx);
+                                    }))))
                         .then(ClientCommandManager.literal("sub-status").executes(EurekaModFabric::subStatus))
 ));
 

@@ -59,6 +59,7 @@
   "client": [
     "client.MixinRaycastUtils",
     "client.KeyMappingMapsAccessor",
+    "client.LightTextureAccessor",
     "client.MixinKeyMappingCannonYield",
     "client.MixinMouseHandlerCannon",
     "client.MixinKeyboardHandlerCannon",
@@ -68,6 +69,10 @@
     "client.MixinLevelRendererSubAirParticles",
     "client.MixinLevelRendererPocket",
     "client.MixinRenderSectionManagerPocket",
+    "client.MixinGameRendererShaderFog",
+    "client.MixinDefaultChunkRendererShaderFog",
+    "client.MixinLightDataAccessHullLight",
+    "client.MixinBlockRendererHullLight",
     "client.MixinCannonShotSectionCull",
     "client.MixinContainerScreenHoldLabel",
     "client.MixinEnchantmentScreen",
