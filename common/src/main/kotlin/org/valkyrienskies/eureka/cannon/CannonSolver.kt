@@ -64,7 +64,7 @@ object CannonSolver {
     class Bore internal constructor(
         val rear: BlockPos,
         facing: Direction,
-        /** (0.1.4) The barrel's traverse index (EurekaProperties.TRAVERSE): the bore points where the barrel is swung. */
+        /** (0.1.4) How far she is swung (EurekaProperties.TRAVERSE_UNIT): the bore points where the barrel is swung. */
         traverse: Int,
         private val shipToWorld: Matrix4dc?
     ) {
@@ -117,7 +117,7 @@ object CannonSolver {
      * The mounting of [gun], or null if that block is not a cannon pointing anywhere. (0.1.4) [traverse] asks where she
      * would point swung that way; by default, where she is swung now.
      */
-    fun boreOf(level: ServerLevel, gun: CannonBlockEntity, traverse: Int = CannonAim.traverseOf(gun.blockState)): Bore? {
+    fun boreOf(level: ServerLevel, gun: CannonBlockEntity, traverse: Int = gun.traverse): Bore? {
         val state = gun.blockState
         if (!state.hasProperty(HORIZONTAL_FACING)) return null
         val rear = gun.blockPos
@@ -192,7 +192,7 @@ object CannonSolver {
         bearingToleranceDegrees: Double,
         traverse: Int? = null
     ): GunSolution? {
-        val swing = traverse ?: CannonAim.traverseOf(gun.blockState)
+        val swing = traverse ?: gun.traverse
         val mounting = boreOf(level, gun, swing) ?: return null
         val muzzleLevel = mounting.muzzle
         val bore = mounting.direction

@@ -17,43 +17,55 @@ import org.valkyrienskies.core.api.ships.ClientShip
 import org.valkyrienskies.eureka.EurekaBlocks
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaProperties
+import org.valkyrienskies.eureka.block.CannonSim
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Draws a cannon's barrel at its exact elevation, the way [ShipHelmBlockEntityRenderer] draws the helm's
- * wheel: the blockstate models carry only the static carriage, and the barrel is a virtual-block model
- * ([EurekaBlocks.CANNON_BARREL]) pitched here on the pose stack. Baked models could only ever offer the
- * five angles vanilla element rotation permits; this is what lets the gun elevate in 5-degree steps.
+ * Draws the part of a cannon that is simulated ([CannonSim]), the way [ShipHelmBlockEntityRenderer] draws the helm's
+ * wheel: the barrel, and the carriage too of a gun that is manned or swung, as virtual-block models
+ * ([EurekaBlocks.CANNON_BARREL] and the two carriage halves) turned here on the pose stack. Baked models could only ever
+ * offer the five angles vanilla element rotation permits; this is what lets a gun be laid and swung in 5-degree steps.
+ *
+ * (0.1.5) A gun on no assembled ship is all blocks and nothing is drawn here: its level barrel is in the chunk with its
+ * carriage, seen from as far away as the hull it stands on.
  *
  * Only the rear half hosts the block entity, so exactly one barrel is submitted per gun.
  *
- * The drawn angle is not the ordered angle: it slews toward it at the config's
- * `cannonBarrelSlewDegreesPerSecond`, so a laying order visibly traverses the barrel (zero snaps it,
- * the old baked-model behaviour). The bookkeeping lives on the block entity
- * ([CannonBlockEntity.barrelPitchShown]), advanced here per frame off the wall clock -- a gun that goes
- * unrendered simply arrives at its target, which is also what a freshly loaded gun does (NaN sentinel).
- * Ballistics never look at any of this: CannonFire reads the blockstate, so a shot mid-slew flies at the
- * ordered angle. Orders are the truth; the barrel is catching up to it.
+ * The drawn angles are not the ordered ones: they slew toward them at the config's
+ * `cannonBarrelSlewDegreesPerSecond`, so an order visibly lays and (0.1.5) swings the gun (zero snaps it). The
+ * bookkeeping lives on the block entity ([CannonBlockEntity.barrelPitchShown]), advanced here per frame off the wall
+ * clock -- a gun that goes unrendered simply arrives at its target, which is also what a freshly loaded gun does (NaN
+ * sentinel). Ballistics never look at any of this: CannonFire reads the pose itself, so a shot mid-slew flies at the
+ * ordered angle. Orders are the truth; the gun is catching up to them.
  */
 class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
     BlockEntityRenderer<CannonBlockEntity, CannonBlockEntityRenderer.CannonRenderState> {
 
     class CannonRenderState : BlockEntityRenderState() {
+        /** (0.1.5) How much of the gun is drawn, and the angles it is drawn at, all worked out in extract. */
+        @JvmField
+        var drawn: CannonSim = CannonSim.NONE
+
         @JvmField
         var barrelPitch: Float = 0f
+
+        /** Positive to the gunner's right, in degrees. */
+        @JvmField
+        var barrelSwing: Float = 0f
 
         /** Set in extract when the gun is behind the viewer; submit then emits nothing. */
         @JvmField
         var behindCamera: Boolean = false
 
-        /** (0.1.4) The gun's [EurekaProperties.TRAVERSE] index, read in extract. */
+        /** (0.1.5) Its blocks may be showing in the same place ([changing]). */
         @JvmField
-        var traverse: Int = EurekaProperties.TRAVERSE_CENTRE
+        var changing: Boolean = false
 
-        /** (0.1.4) Light at the block ahead of the breech, for the front half of a swung gun's carriage. */
+        /** (0.1.4) Light at the block ahead of the breech, for the front half of a carriage drawn here. */
         @JvmField
         var frontLight: Int = 0
     }
@@ -65,14 +77,13 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
     // section is still in view.
     override fun shouldRenderOffScreen(): Boolean = true
 
-    // (0.1.4) A gun swung off centre has no baked carriage, so past the renderer's 64 blocks it would vanish whole. Drawn
-    // at any distance its chunk is loaded at, as the baked carriage of a straight gun is.
-    override fun shouldRender(blockEntity: CannonBlockEntity, cameraPos: Vec3): Boolean {
-        val state = blockEntity.blockState
-        val swung = state.hasProperty(EurekaProperties.TRAVERSE) &&
-            state.getValue(EurekaProperties.TRAVERSE) != EurekaProperties.TRAVERSE_CENTRE
-        return swung || super.shouldRender(blockEntity, cameraPos)
-    }
+    // (0.1.5) Vanilla's is 64 blocks, past which a ship showed no barrels. This is the one hook every path honours: vanilla
+    // ashore, and VS2's own distance check for a gun on a ship, which never asks shouldRender on 1.21.11.
+    override fun getViewDistance(): Int = EurekaConfig.CLIENT.cannonRenderDistance.coerceAtLeast(MIN_VIEW_DISTANCE)
+
+    override fun shouldRender(blockEntity: CannonBlockEntity, cameraPos: Vec3): Boolean =
+        (CannonSim.of(blockEntity.blockState) != CannonSim.NONE || blockEntity.simulationShown != CannonSim.NONE) &&
+            super.shouldRender(blockEntity, cameraPos)
 
     // Reused across submits (render thread only), same idiom as the helm's wheel.
     private val scratchRotation = Quaternionf()
@@ -101,21 +112,76 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
      */
     private fun behindTheCamera(blockEntity: CannonBlockEntity, cameraPos: Vec3): Boolean {
         if (!EurekaConfig.CLIENT.cannonBarrelCullBehindCamera) return false
-        val level = blockEntity.level ?: return false
         val camera = Minecraft.getInstance().gameRenderer.mainCamera
         if (!camera.isInitialized) return false
+        val away = fromCamera(blockEntity, cameraPos) ?: return false
+        // forwardVector() on this branch; the backports spell the same thing getLookVector().
+        val look = camera.forwardVector()
+        return away.x * look.x() + away.y * look.y() + away.z * look.z() < -CULL_MARGIN
+    }
 
+    /** Where this gun stands in the world, from the camera. */
+    private fun fromCamera(blockEntity: CannonBlockEntity, cameraPos: Vec3): Vector3d? {
+        val level = blockEntity.level ?: return null
         val pos = blockEntity.blockPos
         scratchPos.set(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
         (level.getLoadedShipManagingPos(pos) as? ClientShip)
             ?.renderTransform?.shipToWorld?.transformPosition(scratchPos)
+        return scratchPos.sub(cameraPos.x, cameraPos.y, cameraPos.z)
+    }
 
-        // forwardVector() on this branch; the backports spell the same thing getLookVector().
-        val look = camera.forwardVector()
-        val ahead = (scratchPos.x - cameraPos.x) * look.x() +
-            (scratchPos.y - cameraPos.y) * look.y() +
-            (scratchPos.z - cameraPos.z) * look.z()
-        return ahead < -CULL_MARGIN
+    /**
+     * How much of [gun] to draw now. What its block asks for, but a gun that has just gone back to blocks is drawn a moment
+     * longer: its chunk is rebuilt behind the scenes and takes a few frames to show them, and without this it would blink.
+     * For as long as both may be there it is drawn just behind them ([setBack]).
+     */
+    private fun drawnOf(gun: CannonBlockEntity, now: Long): CannonSim {
+        val asked = CannonSim.of(gun.blockState)
+        if (asked >= gun.simulationShown) {
+            if (asked > gun.simulationShown) gun.simulationShownSince = now
+            gun.simulationShown = asked
+            gun.simulationShownUntil = now + LINGER_NANOS
+        } else if (now >= gun.simulationShownUntil) {
+            gun.simulationShown = asked
+        }
+        return gun.simulationShown
+    }
+
+    /** Whether [gun]'s blocks may be showing where it is drawn: it has only just stopped, or started, being blocks. */
+    private fun changing(gun: CannonBlockEntity, now: Long): Boolean =
+        CannonSim.of(gun.blockState) != gun.simulationShown || now - gun.simulationShownSince < LINGER_NANOS
+
+    /**
+     * Move what is drawn next a hair further from the camera, along the line of sight, so blocks standing in the same place
+     * hide it instead of flickering with it. Every point stays where it was on the screen.
+     */
+    private fun setBack(poseStack: PoseStack) {
+        poseStack.last().pose().scaleLocal(SET_BACK)
+    }
+
+    /** Move the drawn angles of [gun] on toward her pose, for the time since they were last moved. */
+    private fun slew(gun: CannonBlockEntity, now: Long) {
+        val asked = CannonSim.of(gun.blockState)
+        val pitch = EurekaProperties.elevationDegrees(gun.elevation).toFloat()
+        // A gun whose carriage is blocks stands straight, whatever it was doing a moment ago: never half and half.
+        val swing = if (asked == CannonSim.WHOLE) EurekaProperties.traverseDegrees(gun.traverse).toFloat() else 0.0f
+        val rate = EurekaConfig.CLIENT.cannonBarrelSlewDegreesPerSecond.toFloat()
+        // Degrees since this gun was last drawn. A long gap (off-screen, dimension change) yields a step past the whole
+        // remaining arc, which lands exactly on target -- the desired outcome.
+        val step = rate * (now - gun.barrelPitchNanos) / 1e9f
+        gun.barrelPitchShown = if (rate <= 0f || asked == CannonSim.NONE) pitch else toward(gun.barrelPitchShown, pitch, step)
+        // A crew swings its gun on the tick it fires, by a whole 22.5 or 45 degrees, and the ball is away along the new line at
+        // once: snapped, as it always was, or she would be seen to fire first and turn after. A player's presses are 5 each.
+        val snap = rate <= 0f || asked != CannonSim.WHOLE || abs(swing - gun.barrelSwingAsked) >= CREW_SWING
+        gun.barrelSwingShown = if (snap) swing else toward(gun.barrelSwingShown, swing, step)
+        gun.barrelSwingAsked = swing
+        gun.barrelPitchNanos = now
+    }
+
+    private fun toward(shown: Float, target: Float, step: Float): Float = when {
+        shown.isNaN() -> target
+        shown < target -> min(target, shown + step)
+        else -> max(target, shown - step)
     }
 
     override fun extractRenderState(
@@ -126,39 +192,23 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         crumblingOverlay: ModelFeatureRenderer.CrumblingOverlay?
     ) {
         super.extractRenderState(blockEntity, state, partialTick, cameraPos, crumblingOverlay)
+        val now = System.nanoTime()
+        // Asked here as well as in shouldRender, which VS2 does not consult for a gun on a ship.
+        state.drawn = drawnOf(blockEntity, now)
+        if (state.drawn == CannonSim.NONE) return
+        slew(blockEntity, now)
+        state.barrelPitch = blockEntity.barrelPitchShown
+        state.barrelSwing = blockEntity.barrelSwingShown
 
+        // A carriage is drawn in submit, its front half lit by its own block, as its baked half is.
         val blockState = blockEntity.blockState
-        // (0.1.4) The gun's traverse, positive to the gunner's right. Snapped, never slewed: Q and E move it in one go.
-        val swing = if (blockState.hasProperty(EurekaProperties.TRAVERSE))
-            blockState.getValue(EurekaProperties.TRAVERSE) else EurekaProperties.TRAVERSE_CENTRE
-        state.traverse = swing
-        // A swung gun's carriage is drawn in submit, its front half lit by its own block, as its baked half was.
         state.frontLight = state.lightCoords
-        if (swing != EurekaProperties.TRAVERSE_CENTRE && blockState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+        if (state.drawn == CannonSim.WHOLE && blockState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
             val facing = blockState.getValue(BlockStateProperties.HORIZONTAL_FACING)
             blockEntity.level?.let { state.frontLight = LevelRenderer.getLightColor(it, blockEntity.blockPos.relative(facing)) }
         }
-        val target = if (blockState.hasProperty(EurekaProperties.ELEVATION)) {
-            EurekaProperties.elevationDegrees(blockState.getValue(EurekaProperties.ELEVATION)).toFloat()
-        } else {
-            0f
-        }
-
-        val now = System.nanoTime()
-        val rate = EurekaConfig.CLIENT.cannonBarrelSlewDegreesPerSecond.toFloat()
-        var shown = blockEntity.barrelPitchShown
-        shown = if (shown.isNaN() || rate <= 0f) {
-            target
-        } else {
-            // Seconds since this gun was last drawn. A long gap (off-screen, dimension change) yields a
-            // step past the whole remaining arc, which lands exactly on target -- the desired outcome.
-            val step = rate * (now - blockEntity.barrelPitchNanos) / 1e9f
-            if (shown < target) min(target, shown + step) else max(target, shown - step)
-        }
-        blockEntity.barrelPitchShown = shown
-        blockEntity.barrelPitchNanos = now
-        state.barrelPitch = shown
         state.behindCamera = behindTheCamera(blockEntity, cameraPos)
+        state.changing = changing(blockEntity, now)
     }
 
     override fun submit(
@@ -167,29 +217,37 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         collector: SubmitNodeCollector,
         cameraState: CameraRenderState
     ) {
-        if (!state.blockState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) return
-        if (state.behindCamera) return
+        if (state.drawn == CannonSim.NONE || !state.blockState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) return
         // Iris draws the world twice and a barrel is a block entity, so every gun is tessellated
         // once for the camera and once for the sun. Asked HERE and not in extract, which is the whole
         // point: extract runs once a frame, before either pass, so it cannot tell them apart -- submit is
-        // called per pass and can. The behind-camera cull above cannot help with this one either, since a
-        // gun behind the player is still squarely in front of the shadow map. Measured on 1.20.1 at 12.4%
-        // of the render thread under BLS, on top of the 12.7% the main pass costs.
-        // See [IrisShadowPass] for what this gives up, which is only the muzzle.
-        val swing = state.traverse
-        val shadowOnly = !EurekaConfig.CLIENT.cannonBarrelCastsShadows && IrisShadowPass.active()
-        // (0.1.4) A gun standing straight has its carriage baked into the chunk, so the shadow pass has nothing to draw here.
-        if (shadowOnly && swing == EurekaProperties.TRAVERSE_CENTRE) return
+        // called per pass and can. Measured on 1.20.1 at 12.4% of the render thread under BLS, on top of the
+        // 12.7% the main pass costs. See [IrisShadowPass] for what this gives up, which is only the muzzle.
+        // A carriage that is drawn here still casts its shadow ashore, as the one made of blocks does -- from behind the
+        // viewer too, where a shadow can still fall into view. Aboard a ship it casts none on this version: VS2 submits
+        // a ship's block entities where Iris's shadow pass does not come by.
+        val shadowPass = IrisShadowPass.active()
+        val withBarrel = !shadowPass || EurekaConfig.CLIENT.cannonBarrelCastsShadows
+        if (!shadowPass && state.behindCamera) return
         val facing = state.blockState.getValue(BlockStateProperties.HORIZONTAL_FACING)
-        val traverse = EurekaProperties.traverseDegrees(swing)
-        // Swung off centre the blockstate draws no carriage (cannon.json): it is drawn here, shadow pass included, as the
-        // baked one would be.
-        if (swing != EurekaProperties.TRAVERSE_CENTRE) {
-            drawCarriage(facing, traverse, poseStack, collector, state.lightCoords, state.frontLight)
+        val swing = state.barrelSwing.toDouble()
+        poseStack.pushPose()
+        if (!shadowPass && state.changing) setBack(poseStack)
+        if (state.drawn == CannonSim.WHOLE) {
+            drawCarriage(facing, swing, poseStack, collector, state.lightCoords, state.frontLight)
         }
-        if (shadowOnly) return
-        val barrelState = EurekaBlocks.CANNON_BARREL.get().defaultBlockState()
+        if (withBarrel) drawBarrel(facing, swing, state.barrelPitch, poseStack, collector, state.lightCoords)
+        poseStack.popPose()
+    }
 
+    private fun drawBarrel(
+        facing: net.minecraft.core.Direction,
+        swing: Double,
+        pitch: Float,
+        poseStack: PoseStack,
+        collector: SubmitNodeCollector,
+        packedLight: Int
+    ) {
         poseStack.pushPose()
         // Turn the barrel to the gun's facing about the block's vertical axis -- the same yaw the
         // blockstate applies to the carriage. The model's muzzle points -z, so north is zero and the
@@ -197,7 +255,7 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         poseStack.translate(0.5, 0.0, 0.5)
         poseStack.mulPose(
             scratchRotation.setAngleAxis(
-                (-(facing.toYRot() + 180.0 + traverse) * Math.PI / 180.0).toFloat(),
+                (-(facing.toYRot() + 180.0 + swing) * Math.PI / 180.0).toFloat(),
                 0.0f, 1.0f, 0.0f
             )
         )
@@ -207,19 +265,19 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
         poseStack.translate(0.0, 1.0, -0.1875)
         // Pitch to the drawn elevation. Same sign convention as element rotation: positive is muzzle up.
         poseStack.mulPose(
-            scratchRotation.setAngleAxis((state.barrelPitch * Math.PI / 180.0).toFloat(), 1.0f, 0.0f, 0.0f)
+            scratchRotation.setAngleAxis((pitch * Math.PI / 180.0).toFloat(), 1.0f, 0.0f, 0.0f)
         )
         // Undo the trunnion, and half a block more on z: the barrel model is authored shifted +8 units
         // backward so the muzzle swell stays inside vanilla's [-16, 32] element range.
         poseStack.translate(-0.5, -1.0, -0.8125)
         // Pre-baked quads, not submitBlock: a broadside of guns re-traversing the barrel model per frame
         // was ~11% of the render thread. See VirtualBlockRenderCache.
-        VirtualBlockRenderCache.submit(collector, poseStack, barrelState, state.lightCoords)
+        VirtualBlockRenderCache.submit(collector, poseStack, EurekaBlocks.CANNON_BARREL.get().defaultBlockState(), packedLight)
         poseStack.popPose()
     }
 
     /**
-     * (0.1.4) The carriage of a gun swung off centre, both halves: turned with the barrel on the rear block's vertical axis
+     * (0.1.4) The carriage of a gun that is all simulated, both halves: turned with the barrel on the rear block's vertical axis
      * -- the block the cart stands on, the barrel's own yaw pivot -- or left square to the deck when
      * cannonTraverseWholeGun is off. The front half stands a block ahead along the gun, the model's -z, lit by its own
      * block, as its baked half was.
@@ -253,5 +311,17 @@ class CannonBlockEntityRenderer(ctx: BlockEntityRendererProvider.Context) :
          * so a gun whose muzzle is still just in shot is never the one that vanishes.
          */
         const val CULL_MARGIN = 6.0
+
+        /** The least [getViewDistance] answers, whatever the config says: vanilla's own. */
+        const val MIN_VIEW_DISTANCE = 64
+
+        /** How long a gun goes on being drawn once it is blocks again, while its chunk is rebuilt. */
+        const val LINGER_NANOS = 500_000_000L
+
+        /** How much further off [setBack] puts a gun: 5 mm at 5 blocks, half a block at 500. */
+        const val SET_BACK = 1.001f
+
+        /** An order to swing this much further at once, in degrees, is a crew's and is drawn at once. */
+        const val CREW_SWING = 12.0f
     }
 }

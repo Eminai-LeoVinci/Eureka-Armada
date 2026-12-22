@@ -67,6 +67,7 @@ import org.valkyrienskies.eureka.block.ShipHelmBlock
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.block.HelmMark
 import org.valkyrienskies.eureka.bottle.BottleBindings
+import org.valkyrienskies.eureka.cannon.CannonSeat
 import org.valkyrienskies.eureka.pirate.PirateShips
 import org.valkyrienskies.eureka.command.AssemblerPreferences
 import org.valkyrienskies.eureka.crew.CrewData
@@ -1702,7 +1703,8 @@ class ShipHelmBlockEntity(pos: BlockPos, state: BlockState) :
                         .expandTowards(0.0, -0.5, 0.0)
                     for (player in lvl.players()) {
                         val vehicle = player.vehicle
-                        if (vehicle is ShipMountingEntity && vehicle.isAlive &&
+                        // (0.1.5) Not a gunner ashore, whose gun may stand right beside an unmanned wheel.
+                        if (vehicle is ShipMountingEntity && vehicle.isAlive && !CannonSeat.isCannonSeat(vehicle) &&
                             seatBox.contains(vehicle.x, vehicle.y, vehicle.z)
                         ) {
                             vehicle.isController = true

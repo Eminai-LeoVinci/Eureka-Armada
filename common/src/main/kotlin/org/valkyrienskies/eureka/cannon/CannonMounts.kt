@@ -4,6 +4,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.commands.arguments.EntityAnchorArgument
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceKey
 import net.minecraft.server.MinecraftServer
@@ -12,21 +13,18 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.InteractionHand
+import net.minecraft.world.entity.EntityAttachment
+import net.minecraft.world.entity.Pose
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
-import net.minecraft.world.level.block.Block
-import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING
 import net.minecraft.world.phys.Vec3
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.EurekaProperties.CANNON_PART
-import org.valkyrienskies.eureka.EurekaProperties.ELEVATION
-import org.valkyrienskies.eureka.EurekaProperties.TRAVERSE
 import org.valkyrienskies.eureka.block.CannonBlock
-import org.valkyrienskies.eureka.block.CannonPart
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.eureka.crew.GunStations
 import org.valkyrienskies.eureka.crew.GunnerMounts
@@ -34,8 +32,10 @@ import org.valkyrienskies.eureka.crew.HoldTag
 import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.pirate.PirateHelm
+import org.valkyrienskies.eureka.pirate.PirateShips
 import org.valkyrienskies.mod.common.entity.ShipMountingEntity
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
+import org.valkyrienskies.mod.common.isBlockInShipyard
 import kotlin.math.atan2
 
 /**
@@ -53,6 +53,11 @@ import kotlin.math.atan2
  * shulker boxes included in both. The reload clock still gates every shot, so a press during the reload loads her and
  * leaves her ready.
  *
+ * ## Ashore
+ * (0.1.5) A gun on no ship -- on a hull still being built, or set down on a wall -- is manned the same way, from a seat that
+ * nothing carries ([shoreSeat]). There are no holds to draw on, so she is served from the gunner's own inventory. A
+ * sleeping raider's guns are refused, as a waking one's are.
+ *
  * ## Occupancy
  * A gun has one gunner. A player cannot man a gun a crew villager or a mob gunner is stationed at, and neither of those
  * is seated at a gun a player is manning ([isManned], checked by GunStations and GunnerMounts).
@@ -67,6 +72,7 @@ object CannonMounts {
         val seatId: Int,
         /** The powder charge, 1 to 3. */
         val charge: Int,
+        /** How far the gun is swung (EurekaProperties.TRAVERSE_UNIT), and her elevation index. */
         val traverse: Int,
         val elevation: Int,
         /** Game ticks until the gun may fire again; 0 when she may. */
@@ -133,11 +139,20 @@ object CannonMounts {
         if (player.isSpectator) return
         val state = level.getBlockState(rear)
         if (state.block !is CannonBlock || level.getBlockEntity(rear) !is CannonBlockEntity) return
+        // Null for a gun ashore (0.1.5).
         val ship = level.getLoadedShipManagingPos(rear) as? LoadedServerShip
-            ?: return say(player, "A cannon can only be manned aboard a ship.")
+        if (ship == null) {
+            // In the shipyard with no ship about her: a hull still loading, or one just gone. Nowhere to sit.
+            if (level.isBlockInShipyard(rear)) return
+            // CannonBlock.useWithoutItem asks a waking raider; this is the same rule for one still asleep. Her own guns only: one
+            // a player set down beside her is theirs.
+            val hers = (level.getBlockEntity(rear) as? CannonBlockEntity)?.pirate == true
+            if (hers && PirateShips.nearDormantPirateHull(level, rear)) return PirateHelm.denyGuns(player)
+        }
         mounts[player.uuid]?.let { if (it.rear == rear && player.vehicle === it.seat) return }
         if (isManned(level, rear)) return say(player, "Someone is already manning that gun.")
-        if (GunStations.manned(rear) || GunnerMounts.gunnerBoundAboard(level, ship, rear)) {
+        val crewed = if (ship != null) GunnerMounts.gunnerBoundAboard(level, ship, rear) else GunnerMounts.gunnerAt(level, rear) != null
+        if (GunStations.manned(rear) || crewed) {
             return say(player, "A gunner is already stationed at that gun.")
         }
         val surface = GunStations.standSurface(level, rear)
@@ -150,22 +165,29 @@ object CannonMounts {
         val relX = behind.x + 0.5
         val relY = surface
         val relZ = behind.z + 0.5
-        val world = ship.shipToWorld.transformPosition(Vector3d(relX, relY, relZ))
-        val yaw = worldYaw(ship, rear, facing)
         if (player.isPassenger) player.stopRiding()
-        val seat = ShipMountingEntity.spawnPassengerSeat(
-            level, world.x, world.y, world.z, yaw, 0.0f, ship.id, relX, relY, relZ, true
-        ) ?: return
+        val seat = if (ship == null) {
+            shoreSeat(level, player, relX, relY, relZ, facing.toYRot()) ?: return
+        } else {
+            val world = ship.shipToWorld.transformPosition(Vector3d(relX, relY, relZ))
+            ShipMountingEntity.spawnPassengerSeat(
+                level, world.x, world.y, world.z, worldYaw(ship, rear, facing), 0.0f, ship.id, relX, relY, relZ, true
+            ) ?: return
+        }
         // Named so every client knows it for a gun's seat and stands the gunner up (CannonSeat).
-        seat.customName = Component.literal(CannonSeat.NAME)
+        seat.customName = Component.literal(if (ship == null) CannonSeat.SHORE_NAME else CannonSeat.NAME)
         if (!player.startRiding(seat, true, true)) {
             seat.kill(level)
             return
         }
         val mount = Mount(level.dimension(), rear.immutable(), seat)
         mounts[player.uuid] = mount
+        // (0.1.5) From here the whole gun is simulated, so it can be turned to any angle (CannonSimulation).
+        (level.getBlockEntity(rear) as? CannonBlockEntity)?.let { CannonSimulation.refresh(level, it) }
         // Face down the barrel. A player's look is theirs (the client's), so it is asked of the client, not set here.
-        lookAlongBore(player, ship, rear, state)
+        lookAlongBore(level, player, ship, rear, facing)
+        // The seat aboard says this itself, once it is carried by its ship.
+        if (ship == null) player.displayClientMessage(Component.literal("You Are Seated: Press SHIFT to stand"), true)
         level.playSound(null, rear, SoundEvents.ARMOR_EQUIP_IRON.value(), SoundSource.PLAYERS, 0.5f, 1.2f)
         sendView(level, player, mount)
     }
@@ -193,26 +215,22 @@ object CannonMounts {
         else -> null
     }
 
-    /** Swing the barrel one step left (-1) or right (+1), up to [EurekaProperties.TRAVERSE_STEP] degrees each way. */
+    /** Swing the gun 5 degrees left (-1) or right (+1), up to 45 each way ([CannonAim.step]). One press, one step. */
     fun traverse(player: ServerPlayer, direction: Int) {
-        val (level, mount, _) = current(player) ?: return
-        val state = level.getBlockState(mount.rear)
-        val now = state.getValue(TRAVERSE)
-        val next = (now + direction.coerceIn(-1, 1)).coerceIn(0, 2)
-        if (next == now) return
-        setOnBothHalves(level, mount.rear, state) { it.setValue(TRAVERSE, next) }
+        val (level, mount, gun) = current(player) ?: return
+        val next = CannonAim.step(gun.traverse, direction)
+        if (next == gun.traverse) return
+        CannonAim.pose(level, mount.rear, next, null)
         level.playSound(null, mount.rear, SoundEvents.LANTERN_PLACE, SoundSource.BLOCKS, 0.6f, 1.2f)
         sendView(level, player, mount)
     }
 
     /** Lay the barrel one step up (+1) or down (-1), stopping at the top and bottom rather than wrapping. */
     fun elevate(player: ServerPlayer, direction: Int) {
-        val (level, mount, _) = current(player) ?: return
-        val state = level.getBlockState(mount.rear)
-        val now = state.getValue(ELEVATION)
-        val next = (now + direction.coerceIn(-1, 1)).coerceIn(0, ELEVATION.possibleValues.size - 1)
-        if (next == now) return
-        setOnBothHalves(level, mount.rear, state) { it.setValue(ELEVATION, next) }
+        val (level, mount, gun) = current(player) ?: return
+        val next = (gun.elevation + direction.coerceIn(-1, 1)).coerceIn(0, EurekaProperties.ELEVATION_TOP)
+        if (next == gun.elevation) return
+        CannonAim.pose(level, mount.rear, null, next)
         level.playSound(null, mount.rear, SoundEvents.LANTERN_PLACE, SoundSource.BLOCKS, 0.5f, 1.4f)
         sendView(level, player, mount)
     }
@@ -220,8 +238,8 @@ object CannonMounts {
     /**
      * (0.1.4) SHIFT + scroll while looking at a gun the player is NOT manning (CannonNetworkingFabric.LAY_AT): lay the gun
      * at [pos] (either half) one step up (+1) or down (-1), stopping at the top and bottom like a manned gun, not
-     * wrapping like the magazine's Angle button. Works on a gun ashore (manning needs a ship, this does not) and on a
-     * crewed gun, whose crew re-lays it at their next solved shot, as after the Angle button.
+     * wrapping like the magazine's Angle button. Works on a gun ashore, which becomes a simulated one for it (0.1.5,
+     * CannonSimulation), and on a crewed gun, whose crew re-lays it at their next solved shot, as after the Angle button.
      *
      * The packet names a position, so everything is checked here. Refused silently: a spectator, an unloaded chunk, no
      * cannon there, out of reach (Player.isWithinBlockInteractionRange, ship-aware on the VS2 port), or a block the player may not
@@ -242,19 +260,20 @@ object CannonMounts {
             return
         }
         val rear = pos.relative(state.getValue(HORIZONTAL_FACING).opposite, state.getValue(CANNON_PART).ordinal)
-        val rearState = level.getBlockState(rear)
-        if (rearState.block !is CannonBlock || !rearState.hasProperty(ELEVATION)) return
+        val gun = level.getBlockEntity(rear) as? CannonBlockEntity ?: return
+        // (0.1.5) A sleeping raider's own guns too, as in [mount].
+        if (gun.pirate && PirateShips.nearDormantPirateHull(level, rear)) {
+            PirateHelm.denyGunsThrottled(player)
+            return
+        }
         val own = mounts[player.uuid]?.let { it.rear == rear && it.dimension == level.dimension() } == true
         if (!own && isManned(level, rear)) {
             player.displayClientMessage(Component.translatable("info.vs_eureka.cannon_lay_manned"), true)
             return
         }
-        val now = rearState.getValue(ELEVATION)
-        val next = (now + direction.coerceIn(-1, 1)).coerceIn(0, ELEVATION.possibleValues.size - 1)
-        if (next != now) {
+        val next = (gun.elevation + direction.coerceIn(-1, 1)).coerceIn(0, EurekaProperties.ELEVATION_TOP)
+        if (next != gun.elevation) {
             CannonAim.pose(level, rear, null, next)
-            // The magazine menu's mirror, for anyone who has it open (it refreshes itself too).
-            (level.getBlockEntity(rear) as? CannonBlockEntity)?.elevationIndex = next
             level.playSound(null, rear, SoundEvents.LANTERN_PLACE, SoundSource.BLOCKS, 0.5f, 1.4f)
         }
         val degrees = EurekaProperties.elevationDegrees(next).toInt()
@@ -368,6 +387,7 @@ object CannonMounts {
                 PathMessages.Kind.GOOD
             )
             wells <= 0 && shotRoom <= 0 -> say(player, "The gun is already full.")
+            ship == null -> say(player, "Nothing to restock with in your inventory.")
             else -> say(player, "Nothing to restock with in your inventory or the ship's holds.")
         }
         sendView(level, player, mount)
@@ -376,6 +396,7 @@ object CannonMounts {
 
     /** Players leaving, guns breaking, seats going: end the manning that has ended, and refresh the HUDs. */
     fun tick(server: MinecraftServer) {
+        standOrphans(server)
         if (mounts.isEmpty()) return
         val entries = mounts.entries.iterator()
         while (entries.hasNext()) {
@@ -394,11 +415,45 @@ object CannonMounts {
                 if (!mount.seat.isRemoved && mount.seat.passengers.isEmpty()) {
                     (mount.seat.level() as? ServerLevel)?.let { mount.seat.kill(it) }
                 }
+                // (0.1.5) Nobody at her now: aboard, her carriage goes back to blocks once she stands straight.
+                if (level != null) (level.getBlockEntity(mount.rear) as? CannonBlockEntity)?.let { CannonSimulation.refresh(level, it) }
                 if (player != null) viewSender(player, null)
                 continue
             }
             if (level.gameTime >= mount.nextView) sendView(level, player, mount)
         }
+    }
+
+    /**
+     * (0.1.5) [player] is leaving the game, before they are saved: a gunner ashore stands up. Vanilla saves a rider's
+     * vehicle with them, and a shore seat that came back that way would be a seat at no gun. (Aboard, VS2 sees to it.)
+     */
+    @JvmStatic
+    fun standDown(player: ServerPlayer) {
+        if (CannonSeat.isShoreSeat(player.vehicle)) stand(player)
+    }
+
+    /** (0.1.5) The server is stopping: [standDown] for everyone, before the last save. */
+    @JvmStatic
+    fun standAllDown(server: MinecraftServer) {
+        for (player in server.playerList.players) standDown(player)
+    }
+
+    /**
+     * A player on a shore seat that no manning accounts for: saved with them by a server that then went down without
+     * stopping. They are stood up where they are.
+     */
+    private fun standOrphans(server: MinecraftServer) {
+        for (player in server.playerList.players) {
+            val seat = player.vehicle ?: continue
+            if (CannonSeat.isShoreSeat(seat) && mounts[player.uuid]?.seat !== seat) stand(player)
+        }
+    }
+
+    private fun stand(player: ServerPlayer) {
+        val seat = player.vehicle ?: return
+        player.stopRiding()
+        seat.discard()
     }
 
     /** Server stopped. */
@@ -464,7 +519,6 @@ object CannonMounts {
     private fun sendView(level: ServerLevel, player: ServerPlayer, mount: Mount) {
         mount.nextView = level.gameTime + VIEW_EVERY
         val gun = level.getBlockEntity(mount.rear) as? CannonBlockEntity ?: return
-        val state = level.getBlockState(mount.rear)
         val ship = level.getLoadedShipManagingPos(mount.rear) as? LoadedServerShip
         val supply = GunnerSupply.of(level, player, ship)
         val round = RoundKind.of(gun.shot) ?: gun.chosenRound
@@ -479,8 +533,8 @@ object CannonMounts {
             View(
                 seatId = mount.seat.id,
                 charge = gun.powderCharge.powder,
-                traverse = if (state.hasProperty(TRAVERSE)) state.getValue(TRAVERSE) else EurekaProperties.TRAVERSE_CENTRE,
-                elevation = if (state.hasProperty(ELEVATION)) state.getValue(ELEVATION) else EurekaProperties.ELEVATION_LEVEL,
+                traverse = gun.traverse,
+                elevation = gun.elevation,
                 reloadLeft = gun.reloadLeft(level.gameTime).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
                 roundBall = round?.ball?.ordinal ?: -1,
                 roundCharge = round?.charge?.ordinal ?: -1,
@@ -491,19 +545,28 @@ object CannonMounts {
         )
     }
 
-    /** Write a change to both halves of the gun, so the two models always agree. Cosmetic: clients only. */
-    private fun setOnBothHalves(level: ServerLevel, rear: BlockPos, state: BlockState, change: (BlockState) -> BlockState) {
-        val facing = state.getValue(HORIZONTAL_FACING)
-        for (part in CannonPart.entries) {
-            val pos = rear.relative(facing, part.ordinal)
-            val there = level.getBlockState(pos)
-            if (there.block !is CannonBlock) continue
-            level.setBlock(pos, change(there), Block.UPDATE_CLIENTS)
-        }
+    /**
+     * (0.1.5) A seat at a gun ashore, with the gunner's feet at ([x], [feet], [z]).
+     *
+     * VS2's passenger seat again, for what every client already knows of it, but bound to no ship: with no anchor it neither
+     * moves itself nor looks for a hull, and its rider is placed and drawn as on any vanilla vehicle -- hung from it by the
+     * player's own attachment point, which is why it stands that much above their feet.
+     */
+    private fun shoreSeat(level: ServerLevel, player: ServerPlayer, x: Double, feet: Double, z: Double, yaw: Float): ShipMountingEntity? {
+        // Of the standing pose, which startRiding is about to put them in: one swimming or crawling up to the gun has none.
+        val y = feet + player.getDimensions(Pose.STANDING).attachments().get(EntityAttachment.VEHICLE, 0, player.yRot).y
+        val seat = ShipMountingEntity.spawnPassengerSeat(level, x, y, z, yaw, 0.0f, NO_SHIP, x, y, z, true) ?: return null
+        // Cleared before its first tick, on which it would look for the ship and stand its rider up.
+        seat.driveShipId = null
+        seat.driveRelPos = null
+        return seat
     }
 
+    /** No ship has this id: a client that looks a shore seat's ship up finds none, and leaves the seat where it is. */
+    private const val NO_SHIP = -1L
+
     /** The world yaw of the gun's facing, so the seat (and the player in it) face down the barrel. */
-    private fun worldYaw(ship: LoadedServerShip, rear: BlockPos, facing: net.minecraft.core.Direction): Float {
+    private fun worldYaw(ship: LoadedServerShip, rear: BlockPos, facing: Direction): Float {
         val here = ship.shipToWorld.transformPosition(Vector3d(rear.x + 0.5, rear.y + 0.5, rear.z + 0.5))
         val ahead = ship.shipToWorld.transformPosition(
             Vector3d(rear.x + 0.5 + facing.stepX, rear.y + 0.5, rear.z + 0.5 + facing.stepZ)
@@ -513,10 +576,8 @@ object CannonMounts {
     }
 
     /** Turn the player's view down the barrel, as it is swung and laid now. */
-    private fun lookAlongBore(player: ServerPlayer, ship: LoadedServerShip, rear: BlockPos, state: BlockState) {
-        val bore = CannonSolver.Bore(
-            rear, state.getValue(HORIZONTAL_FACING), CannonAim.traverseOf(state), ship.shipToWorld
-        )
+    private fun lookAlongBore(level: ServerLevel, player: ServerPlayer, ship: LoadedServerShip?, rear: BlockPos, facing: Direction) {
+        val bore = CannonSolver.Bore(rear, facing, CannonAim.traverseOf(level, rear), ship?.shipToWorld)
         val target: Vec3 = bore.muzzle.add(bore.direction.scale(16.0))
         player.lookAt(EntityAnchorArgument.Anchor.EYES, target)
     }

@@ -22,6 +22,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.TooltipFlag
 import org.lwjgl.glfw.GLFW
 import org.valkyrienskies.eureka.cannon.CannonMounts
+import org.valkyrienskies.eureka.cannon.CannonSeat
 import org.valkyrienskies.eureka.fabric.CannonNetworkingFabric
 import org.valkyrienskies.eureka.fabric.client.pad.PadBridge
 import org.valkyrienskies.eureka.item.RoundKind
@@ -78,6 +79,10 @@ class CannonAmmoScreen(
 
         override fun updateWidgetNarration(output: NarrationElementOutput) = defaultButtonNarrationText(output)
     }
+
+    /** (0.1.5) At a gun ashore there are no holds to name. */
+    private val ashore = CannonSeat.isShoreSeat(Minecraft.getInstance().player?.vehicle)
+    private val noneText: Component = if (ashore) NONE_ASHORE_TEXT else NONE_TEXT
 
     private val rounds: List<Round> = menu.offers.mapNotNull { offer ->
         val kind = RoundKind.read(offer.ball, offer.charge, offer.enchants) ?: return@mapNotNull null
@@ -142,7 +147,7 @@ class CannonAmmoScreen(
     override fun init() {
         val cellsW = maxOf(rounds.size, 1) * CELL
         val chargesW = 3 * CHARGE_W + 2 * CHARGE_GAP
-        val noneW = if (rounds.isEmpty()) font.width(NONE_TEXT) else 0
+        val noneW = if (rounds.isEmpty()) font.width(noneText) else 0
         restockW = maxOf(font.width(RESTOCK_TEXT) + 10, RESTOCK_MIN_W)
         panelW = maxOf(cellsW, chargesW + ROW_GAP + restockW, MIN_W, noneW) + PAD * 2
         // The Ammo key that opened this may still be down, and a held key repeats: it closes the menu only once let go.
@@ -307,7 +312,7 @@ class CannonAmmoScreen(
         val at = focused as? Cell
         val rowY = panelY + ROUNDS_Y
         if (rounds.isEmpty()) {
-            graphics.drawString(font, NONE_TEXT, panelX + PAD, rowY + 4, NOTE, false)
+            graphics.drawString(font, noneText, panelX + PAD, rowY + 4, NOTE, false)
         }
         var hovered: Round? = null
         rounds.forEachIndexed { i, round ->
@@ -376,7 +381,7 @@ class CannonAmmoScreen(
     }
 
     private fun restockTip(): List<Component> = listOf(
-        Component.translatable("gui.vs_eureka.cannon_ammo.restock_tip"),
+        Component.translatable(if (ashore) "gui.vs_eureka.cannon_ammo.restock_tip_ashore" else "gui.vs_eureka.cannon_ammo.restock_tip"),
         Component.translatable("gui.vs_eureka.cannon_ammo.restock_key_tip", CannonClient.restockKeyName())
     )
 
@@ -593,6 +598,7 @@ class CannonAmmoScreen(
         private const val FOCUS_INNER = 0xFFFFFFFF.toInt()
 
         private val NONE_TEXT: Component = Component.translatable("gui.vs_eureka.cannon_ammo.none")
+        private val NONE_ASHORE_TEXT: Component = Component.translatable("gui.vs_eureka.cannon_ammo.none_ashore")
         private val RESTOCK_TEXT: Component = Component.translatable("gui.vs_eureka.cannon_ammo.restock")
     }
 }

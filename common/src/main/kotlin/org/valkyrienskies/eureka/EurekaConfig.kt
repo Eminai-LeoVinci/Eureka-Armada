@@ -200,11 +200,20 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "How fast a cannon's barrel visibly swings to a new elevation order, in degrees " +
-                "per second. Purely cosmetic -- shots always fly at the ordered angle, even mid-swing. At " +
+                "per second, and (0.1.5) how fast the whole gun turns when it is swung left or right. Purely " +
+                "cosmetic -- shots always fly at the ordered angle, even mid-swing. At " +
                 "the default 35 a lay from level to full elevation takes about 1.3 seconds, and a full " +
-                "-45 to +45 traverse about 2.6. Zero or below snaps the barrel instantly."
+                "-45 to +45 traverse about 2.6. Zero or below snaps the gun instantly."
         )
         var cannonBarrelSlewDegreesPerSecond = 35.0
+
+        @JsonSchema(
+            description = "(0.1.5) How far away the barrels of cannons on assembled ships are drawn, in blocks; the same " +
+                "goes for a whole gun that is swung or manned. Before 0.1.5 it was 64, so a ship further off showed " +
+                "no barrels. Guns on ships that are not assembled are ordinary blocks and are not affected: they are " +
+                "seen as far as the ship is. Lower it if large fleets cost too much frame rate. Default 1024."
+        )
+        var cannonRenderDistance = 1024
 
         @JsonSchema(
             description = "Skip drawing a cannon barrel that is behind you. The barrel is a virtual block " +

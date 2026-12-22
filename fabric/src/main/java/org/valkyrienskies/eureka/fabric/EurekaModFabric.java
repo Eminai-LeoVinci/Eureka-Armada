@@ -168,6 +168,8 @@ public class EurekaModFabric implements ModInitializer {
         CannonNetworkingFabric.INSTANCE.registerServer();
         // (0.1.4) Players manning cannons: seats that ended, guns that broke, and the gunners' HUD lines.
         ServerTickEvents.END_SERVER_TICK.register(server -> org.valkyrienskies.eureka.cannon.CannonMounts.INSTANCE.tick(server));
+        // (0.1.5) And after them, which guns are simulated and which are plain blocks.
+        ServerTickEvents.END_SERVER_TICK.register(server -> org.valkyrienskies.eureka.cannon.CannonSimulation.INSTANCE.tick(server));
         // (0.1.4) Moving ships cut the kelp, cactus and sugar cane their hulls pass through (kelpMower). Once per server
         // tick, over every loaded ship in every dimension; VS2's own mower is switched off (SERVER_STARTED below).
         ServerTickEvents.END_SERVER_TICK.register(ShipPlantMower::tick);
@@ -249,6 +251,8 @@ public class EurekaModFabric implements ModInitializer {
         // Crewman overboard bookkeeping lives for one server session.
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             ThrownShipBottle.sendAllHome(server);
+            // (0.1.5) Before the players are saved with the seats they are in.
+            org.valkyrienskies.eureka.cannon.CannonMounts.standAllDown(server);
             // (0.1.5) Ice left in a saved world would have nobody to melt it.
             org.valkyrienskies.eureka.ship.ShipFreeze.INSTANCE.releaseAll(server);
             // (0.1.5) And a gunner who went over with his ball would be saved there, with nobody to fetch him back.
@@ -276,6 +280,7 @@ public class EurekaModFabric implements ModInitializer {
             // Same shape of map, rebuilt from entity tags instead of a ledger.
             GunnerMounts.INSTANCE.reset();
             org.valkyrienskies.eureka.cannon.CannonMounts.INSTANCE.reset();
+            org.valkyrienskies.eureka.cannon.CannonSimulation.INSTANCE.reset();
             // (0.1.4) And what the gunners had learned of their targets (AimMemory).
             org.valkyrienskies.eureka.cannon.AimMemory.INSTANCE.reset();
             org.valkyrienskies.eureka.crew.FireAtWill.INSTANCE.reset();
@@ -483,8 +488,8 @@ public class EurekaModFabric implements ModInitializer {
                 ShipHelmBlockEntityRenderer::new
             );
 
-            // The cannon's pitching barrel, drawn the same way the helm's wheel is -- the blockstate
-            // models only carry the static carriage.
+            // Whatever part of a cannon is simulated (CannonSim), drawn the same way the helm's wheel is: the barrel, or
+            // the whole gun. A gun on no assembled ship is all blocks and draws nothing here.
             BlockEntityRenderers.register(
                 EurekaBlockEntities.INSTANCE.getCANNON().get(),
                 CannonBlockEntityRenderer::new
