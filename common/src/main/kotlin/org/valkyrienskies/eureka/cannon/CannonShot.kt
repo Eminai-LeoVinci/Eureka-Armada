@@ -15,6 +15,7 @@ import net.minecraft.sounds.SoundSource
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntityType
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.entity.projectile.ItemSupplier
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.ChunkPos
@@ -38,8 +39,11 @@ import org.valkyrienskies.eureka.item.LevelSpec
 import org.valkyrienskies.eureka.item.RoundEnchant
 import org.valkyrienskies.eureka.item.RoundEnchants
 import org.valkyrienskies.eureka.ship.ShipFreeze
+import org.valkyrienskies.eureka.ship.ShipMarine
 import org.valkyrienskies.eureka.util.ShipFireSpread
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
+import java.util.UUID
+import kotlin.math.asin
 
 /**
  * A round in flight.
@@ -172,6 +176,13 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
     /** (0.1.5) A Homing round's steering; null for any other, and for one that woke from a save (it flies straight on). */
     private var guide: HomingGuide? = null
 
+    /** (0.1.5) Who goes with a Boarding round, and the gun a mob among them was serving. See [Boarding]. */
+    private var boarder: UUID? = null
+    private var boarderGun: BlockPos? = null
+
+    /** (0.1.5) Where a Boarding round went into the water it is in now, if it is in any. */
+    private var splash: Vec3? = null
+
     /** (0.1.5) How far an enchanted round has come, in blocks. */
     private var travelled = 0.0
 
@@ -265,7 +276,9 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         // and no persistence: the client reads the resulting velocity off the spawn packet like any other,
         // and gravity/drag still come from the synced charge.
         deltaMovement = direction.normalize().scale(speedOverride ?: flight.speed)
-        if (load.enchants.has(RoundEnchant.HOMING)) guide = HomingGuide(ownVessel)
+        if (load.enchants.has(RoundEnchant.HOMING)) {
+            guide = HomingGuide(ownVessel, Math.toDegrees(asin(direction.normalize().y.coerceIn(-1.0, 1.0))))
+        }
         syncFlight()
     }
 
@@ -328,7 +341,7 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         }
 
         if (age++ > flightCapTicks()) {
-            discard()
+            expire()
             return
         }
 
@@ -412,7 +425,7 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
     private fun flyEnchanted(level: ServerLevel) {
         val velocity = load.enchants[RoundEnchant.VELOCITY]
         if (velocity > 0 && travelled > EurekaConfig.SERVER.cannonEnchantVelocityRange) {
-            discard()
+            expire()
             return
         }
         val strength = EurekaConfig.SERVER.cannonEnchantHomingStrength.coerceIn(0, 100)
@@ -432,6 +445,7 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         val hit = firstHit(level, from, to)
         val end = hit?.location ?: to
         cutThrough(level, from, end)
+        if (boarder != null) splash = Boarding.wake(level, from, end, splash)
         if (hit != null) {
             land(level, hit)
             return
@@ -439,7 +453,7 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
 
         setPos(to.x, to.y, to.z)
         travelled += from.distanceTo(to)
-        // Drawn to a ship, it holds its speed and its height by as much as it is steered: a magic bullet does neither.
+        // Steered, it holds its speed and its height by as much as it is steered: a magic bullet does neither.
         val free = if (guide?.locked == true) 1.0 - strength / 100.0 else 1.0
         val kept = 1.0 - (1.0 - entityData.get(DRAG).toDouble()) * free
         deltaMovement = deltaMovement.scale(kept).subtract(0.0, entityData.get(GRAVITY).toDouble() * free, 0.0)
@@ -481,10 +495,23 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         }
     }
 
-    /** (0.1.5) The end of an enchanted round's flight: through whatever Breach takes it through, and then the strike. */
+    /** (0.1.5) A round that ran out of flight. One already under water is a miss like any other, and brings its gunner. */
+    private fun expire() {
+        val at = splash
+        val who = boarder
+        if (at != null && who != null) Boarding.miss(level() as ServerLevel, who, boarderGun, at)
+        discard()
+    }
+
+    /**
+     * (0.1.5) The end of an enchanted round's flight, in the order the owner set (12-22), and anything added keeps to it:
+     * the walls Breach takes it through, the explosion or the hole, its fires, ice and storm ([strike]), then Windburst,
+     * after every block that is going to break has, and last of all whoever comes with it.
+     */
     private fun land(level: ServerLevel, hit: BlockHitResult) {
         var where = hit.location
         var spot = hit.blockPos
+        var bored = false
         val breach = load.enchants[RoundEnchant.BREACH]
         if (breach > 0) {
             val path = BreachBore.plan(level, spot, where, deltaMovement, breach)
@@ -493,12 +520,22 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
                 level.sendParticles(ParticleTypes.EXPLOSION, where.x, where.y, where.z, 1, 0.0, 0.0, 0.0, 0.0)
                 effectBudget -= CannonDamage.bore(level, path.through, minOf(EFFECTS_PER_IMPACT, effectBudget))
                 spot = path.end
+                bored = true
                 val at = Vector3d(spot.x + 0.5, spot.y + 0.5, spot.z + 0.5)
                 level.getLoadedShipManagingPos(spot)?.shipToWorld?.transformPosition(at)
                 where = Vec3(at.x, at.y, at.z)
             }
         }
+        val who = boarder
+        if (who != null) {
+            // Asked now, while what it struck still stands; they arrive a tick from now.
+            val sea = splash
+            if (sea != null && level.getShipManagingPos(spot) == null) Boarding.miss(level, who, boarderGun, sea)
+            else Boarding.hit(level, who, boarderGun, spot, where, deltaMovement, bored)
+        }
         strike(where, spot)
+        val wind = load.enchants[RoundEnchant.WINDBURST]
+        if (wind > 0) Windburst.burst(level, where, wind, who?.let { level.getEntity(it) })
         // An emerald round has one strike, so this is already so; a commanded enchantment on another kind ends here too.
         if (!isRemoved) discard()
     }
@@ -665,11 +702,18 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         if (impactsLeft <= 0) discard()
     }
 
-    /** (0.1.5) What an enchanted round does to the whole ship it hit, once the hole is made and its fires are set. */
+    /**
+     * (0.1.5) What an enchanted round does to the whole ship it hit, once the hole is made and its fires are set.
+     *
+     * A ship's marine potions cancel it outright (owner, 12-22), and only the ball's own damage is left: Thawing cancels
+     * Freeze ([ShipFreeze.freeze]), and Fire Resistance cancels Incendiary, its fires in [CannonDamage.kindle] and here the
+     * time fire may spread on her, which would otherwise outlast a potion about to run out. Storm Caller's bolts still
+     * fall and still hurt people; each lights nothing if she has Fire Resistance as it strikes.
+     */
     private fun callDown(level: ServerLevel, struck: BlockPos) {
         val cfg = EurekaConfig.SERVER
         val fire = load.enchants[RoundEnchant.INCENDIARY]
-        if (fire > 0) {
+        if (fire > 0 && !ShipMarine.fireProof(level, struck)) {
             level.getLoadedShipManagingPos(struck)?.let {
                 ShipFireSpread.open(level, it, LevelSpec.at(cfg.cannonEnchantIncendiarySpreadSeconds, fire))
             }
@@ -767,6 +811,11 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         private val CHUNK_TICKET: TicketType<ChunkPos> =
             TicketType.create("vs_eureka:cannonball", Comparator.comparingLong(ChunkPos::toLong), 60)
 
+        /** (0.1.5) Keep the chunks within [radius] of [chunk] in and running for three seconds, as a shot's own are. */
+        internal fun keepLoaded(level: ServerLevel, chunk: ChunkPos, radius: Int) {
+            level.chunkSource.addRegionTicket(CHUNK_TICKET, chunk, radius, chunk)
+        }
+
         /** How far the extra explosion puffs scatter from the point of impact, in blocks. */
         private const val BURST_SPREAD = 2.0
 
@@ -803,7 +852,9 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
             gun: Array<BlockPos> = emptyArray(),
             ownVessel: Set<Long> = emptySet(),
             speedOverride: Double? = null,
-            aimTag: AimMemory.Tag? = null
+            aimTag: AimMemory.Tag? = null,
+            /** (0.1.5) Whoever is at the gun: who a Boarding round brings along. */
+            crew: Entity? = null
         ): CannonShot {
             val shot = CannonShot(EurekaEntities.CANNON_SHOT.get(), level)
             shot.aimTag = aimTag
@@ -811,6 +862,10 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
             shot.gun = gun
             shot.muzzle = from
             shot.ownVessel = ownVessel
+            if (crew != null && load.enchants.has(RoundEnchant.BOARDING)) {
+                shot.boarder = crew.uuid
+                if (crew !is Player) shot.boarderGun = gun.firstOrNull()
+            }
             shot.launch(from, direction, load, shownAs, charge, speedOverride)
             level.addFreshEntity(shot)
             return shot

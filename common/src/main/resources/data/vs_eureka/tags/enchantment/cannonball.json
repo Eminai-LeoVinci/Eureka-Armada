@@ -7,6 +7,8 @@
     "vs_eureka:storm_caller",
     "vs_eureka:freeze",
     "vs_eureka:breach",
-    "vs_eureka:bomb"
+    "vs_eureka:bomb",
+    "vs_eureka:boarding",
+    "vs_eureka:windburst"
   ]
 }

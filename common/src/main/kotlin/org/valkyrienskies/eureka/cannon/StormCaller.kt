@@ -8,8 +8,12 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.tags.FluidTags
 import net.minecraft.util.RandomSource
 import net.minecraft.world.entity.EntityType
+import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.Mob
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.levelgen.Heightmap
+import net.minecraft.world.phys.AABB
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
@@ -23,7 +27,9 @@ import org.valkyrienskies.mod.common.shipObjectWorld
  * box looked down on from above, or (one in three) a line in from one of her sides, and the first block of hers it
  * meets. A spot under water is passed over. The bolt itself is only light and noise -- a real one would turn the crew
  * into witches, and set its own fires by its own rules -- and the 1 to cannonEnchantStormFires fires are the cannon's
- * ([CannonDamage.kindle]), so they are contained like any fire aboard and fire resistance stops them.
+ * ([CannonDamage.kindle]), so they are contained like any fire aboard and fire resistance stops them. What it does to
+ * people is done here too ([shock]): cannonEnchantStormDamage to every player and mob as near as real lightning reaches,
+ * whoever's crew they are.
  *
  * A round that hits land strikes the ground round it instead.
  */
@@ -65,8 +71,19 @@ object StormCaller {
         bolt.setVisualOnly(true)
         level.addFreshEntity(bolt)
         level.sendParticles(ParticleTypes.ELECTRIC_SPARK, at.x, at.y + 0.5, at.z, 20, 0.5, 0.5, 0.5, 0.2)
+        shock(level, at)
         val most = EurekaConfig.SERVER.cannonEnchantStormFires
         if (most > 0) CannonDamage.kindle(level, spot, 1 + level.random.nextInt(most))
+    }
+
+    /** Hurt every player and mob by the bolt at [at], within the box vanilla's own lightning strikes in. */
+    private fun shock(level: ServerLevel, at: Vector3d) {
+        val damage = EurekaConfig.SERVER.cannonEnchantStormDamage.toFloat()
+        if (damage <= 0.0f) return
+        val near = AABB(at.x - NEAR, at.y - NEAR, at.z - NEAR, at.x + NEAR, at.y + 6.0 + NEAR, at.z + NEAR)
+        for (who in level.getEntitiesOfClass(LivingEntity::class.java, near)) {
+            if (who is Player || who is Mob) who.hurt(level.damageSources().lightningBolt(), damage)
+        }
     }
 
     /** The open block over (or beside) a block on [ship]'s outside, in her shipyard; null when no try found one. */
@@ -121,6 +138,9 @@ object StormCaller {
     private const val FIRST_DELAY = 6L
     private const val MIN_GAP = 3L
     private const val GAP_SPREAD = 7
+
+    /** How far round a bolt it hurts, in blocks: vanilla's (LightningBolt.tick). */
+    private const val NEAR = 3.0
 
     private const val TRIES = 24
     private const val LAND_SPREAD = 8

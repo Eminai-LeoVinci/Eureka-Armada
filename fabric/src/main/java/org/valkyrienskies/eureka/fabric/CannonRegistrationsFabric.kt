@@ -1,8 +1,10 @@
 package org.valkyrienskies.eureka.fabric
 
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
 import net.fabricmc.fabric.api.event.player.UseBlockCallback
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.tags.DamageTypeTags
 import net.minecraft.world.InteractionResult
 import org.valkyrienskies.eureka.block.CannonBlock
 import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
@@ -11,6 +13,7 @@ import org.valkyrienskies.eureka.pirate.PirateFittings
 import org.valkyrienskies.eureka.pirate.PirateHelm
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING
+import org.valkyrienskies.eureka.cannon.Boarding
 import org.valkyrienskies.eureka.cannon.CannonFire
 
 /**
@@ -30,6 +33,10 @@ import org.valkyrienskies.eureka.cannon.CannonFire
 object CannonRegistrationsFabric {
 
     fun register() {
+        // (0.1.5) Nothing hurts whoever has just come over with a Boarding round, short of the void and /kill.
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register { who, source, _ ->
+            !Boarding.shielded(who) || source.`is`(DamageTypeTags.BYPASSES_INVULNERABILITY)
+        }
         // (0.1.4) Crouch with an empty main hand opens the magazine -- an empty hand standing mans the gun. Vanilla skips a
         // block's own crouch handling whenever EITHER hand holds something, so a torch in the off-hand would lock every
         // magazine; this catches it first. SUCCESS on both sides, so the off-hand item is not used as well.

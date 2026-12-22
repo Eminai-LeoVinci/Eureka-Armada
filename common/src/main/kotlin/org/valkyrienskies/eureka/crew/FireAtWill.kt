@@ -145,6 +145,8 @@ object FireAtWill {
             if (!gun.readyBy(now)) continue
             // (0.1.4) A gun a player is manning is theirs to fire, not the crew's.
             if (org.valkyrienskies.eureka.cannon.CannonMounts.isManned(level, gun.blockPos)) continue
+            // (0.1.5) Nor is one whose gunner went over with his last ball.
+            if (org.valkyrienskies.eureka.cannon.Boarding.gunLeft(gun.blockPos)) continue
             val berth = stations.value[gun.blockPos.asLong()] ?: continue
             val swungBefore = CannonAim.traverseOf(gun.blockState)
             // A LOCKED berth keeps its own settings, here as everywhere bulk: her crew solve on the

@@ -413,6 +413,7 @@ object ArmadaTuningCommand {
                 .then(intNode("max-enchantments", "emerald max-enchantments", "per ball", cfg::emeraldCannonballMaxEnchantments))
                 .then(intNode("homing-strength", "homing strength", "of 100", cfg::cannonEnchantHomingStrength))
                 .then(doubleNode("homing-range", "homing range", "blocks", cfg::cannonEnchantHomingRange))
+                .then(doubleNode("homing-high-angle", "homing high angle", "degrees up", cfg::cannonEnchantHomingHighAngle))
                 .then(levelsNode("velocity-speed", "velocity speed", "% faster", cfg::cannonEnchantVelocitySpeedPercents))
                 .then(levelsNode("velocity-drop", "velocity drop", "% of gravity and drag", cfg::cannonEnchantVelocityDropPercents))
                 .then(doubleNode("velocity-range", "velocity range", "blocks", cfg::cannonEnchantVelocityRange))
@@ -420,9 +421,17 @@ object ArmadaTuningCommand {
                 .then(levelsNode("incendiary-spread", "incendiary spread", "s", cfg::cannonEnchantIncendiarySpreadSeconds))
                 .then(levelsNode("storm-strikes", "storm strikes", "bolts", cfg::cannonEnchantStormStrikes))
                 .then(intNode("storm-fires", "storm fires", "blocks at most per bolt", cfg::cannonEnchantStormFires))
+                .then(doubleNode("storm-damage", "storm damage", "points per bolt", cfg::cannonEnchantStormDamage))
                 .then(doubleNode("freeze-seconds", "freeze", "s", cfg::cannonEnchantFreezeSeconds))
                 .then(intNode("breach-bonus", "breach bonus", "blocks over explosive", cfg::cannonEnchantBreachBonusBlocks))
                 .then(levelsNode("bomb-radius", "bomb radius", "blocks over explosive", cfg::cannonEnchantBombRadius))
+                .then(doubleNode("boarding-damage", "boarding damage", "points", cfg::cannonEnchantBoardingDamage))
+                .then(doubleNode("boarding-shield", "boarding shield", "s", cfg::cannonEnchantBoardingShieldSeconds))
+                .then(doubleNode("boarding-gunner", "boarding gunner's stay", "s", cfg::cannonEnchantBoardingGunnerSeconds))
+                .then(levelsNode("windburst-range", "windburst range", "blocks", cfg::cannonEnchantWindburstRange))
+                .then(levelsNode("windburst-lift", "windburst lift", "blocks up", cfg::cannonEnchantWindburstLift))
+                .then(levelsNode("windburst-throw", "windburst throw", "blocks away", cfg::cannonEnchantWindburstThrow))
+                .then(doubleNode("windburst-edge", "windburst edge", "% left at the edge", cfg::cannonEnchantWindburstEdgePercent))
         )
         root.then(
             literal("fire")
@@ -476,15 +485,22 @@ object ArmadaTuningCommand {
         lines.add("armor-piercing strikes: \"${cfg.cannonArmorPiercingStrikePercents}\"")
         lines.add(
             "emerald: ${cfg.cannonEmeraldBonusGuaranteed} certain, up to ${cfg.emeraldCannonballMaxEnchantments} enchantments; " +
-                "homing ${cfg.cannonEnchantHomingStrength} of 100 within ${cfg.cannonEnchantHomingRange}; " +
+                "homing ${cfg.cannonEnchantHomingStrength} of 100 within ${cfg.cannonEnchantHomingRange}, " +
+                "over the top from ${cfg.cannonEnchantHomingHighAngle} degrees; " +
                 "velocity +${cfg.cannonEnchantVelocitySpeedPercents}%, drop ${cfg.cannonEnchantVelocityDropPercents}%, " +
                 "range ${cfg.cannonEnchantVelocityRange}"
         )
         lines.add(
             "emerald: incendiary ${cfg.cannonEnchantIncendiaryBlocks} blocks, spread ${cfg.cannonEnchantIncendiarySpreadSeconds} s; " +
-                "storm ${cfg.cannonEnchantStormStrikes} bolts, 1-${cfg.cannonEnchantStormFires} fires; " +
+                "storm ${cfg.cannonEnchantStormStrikes} bolts, 1-${cfg.cannonEnchantStormFires} fires, ${cfg.cannonEnchantStormDamage} damage; " +
                 "freeze ${cfg.cannonEnchantFreezeSeconds} s; breach +${cfg.cannonEnchantBreachBonusBlocks} blocks; " +
                 "bomb +${cfg.cannonEnchantBombRadius} radius"
+        )
+        lines.add(
+            "emerald: boarding ${cfg.cannonEnchantBoardingDamage} damage, ${cfg.cannonEnchantBoardingShieldSeconds} s shield, " +
+                "a gunner stays ${cfg.cannonEnchantBoardingGunnerSeconds} s; windburst within ${cfg.cannonEnchantWindburstRange}, " +
+                "up ${cfg.cannonEnchantWindburstLift}, away ${cfg.cannonEnchantWindburstThrow}, " +
+                "${cfg.cannonEnchantWindburstEdgePercent}% at the edge"
         )
         lines.add(
             "fire: spreads ${cfg.shipFireSpreads}, burn ${cfg.shipFireBurnSecondsMin}-${cfg.shipFireBurnSecondsMax} s, " +
