@@ -254,6 +254,7 @@
   "gui.vs_eureka.crew_side_starboard": "Right",
   "gui.vs_eureka.crew_ops_restock_powder": "Restock Gunpowder",
   "gui.vs_eureka.crew_ops_restock_shot": "Restock Cannonballs",
+  "gui.vs_eureka.crew_ops_empty_shot": "Empty Cannonballs",
   "gui.vs_eureka.crew_ops_refuel": "Refuel Engines",
   "gui.vs_eureka.crew_ops_fuel_list": "Fuel…",
   "gui.vs_eureka.crew_ops_fuel_title": "Fuel in the holds",

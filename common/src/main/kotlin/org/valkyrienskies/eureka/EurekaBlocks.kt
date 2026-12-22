@@ -230,14 +230,8 @@ object EurekaBlocks {
         fire.setFlammable(block, flameOdds, burnOdds)
     }
 
+    // (0.1.5) No ship helm is in here: a wheel never catches fire (MixinShipFireContainment holds other mods to it too).
     fun makeFlammables() {
-        flammableBlock(OAK_SHIP_HELM.get(), 5, 20)
-        flammableBlock(SPRUCE_SHIP_HELM.get(), 5, 20)
-        flammableBlock(BIRCH_SHIP_HELM.get(), 5, 20)
-        flammableBlock(PALE_OAK_SHIP_HELM.get(), 5, 20)
-        flammableBlock(JUNGLE_SHIP_HELM.get(), 5, 20)
-        flammableBlock(ACACIA_SHIP_HELM.get(), 5, 20)
-        flammableBlock(DARK_OAK_SHIP_HELM.get(), 5, 20)
         flammableBlock(BALLOON.get(), 30, 60)
         flammableBlock(WHITE_BALLOON.get(), 30, 60)
         flammableBlock(LIGHT_GRAY_BALLOON.get(), 30, 60)

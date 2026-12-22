@@ -17,7 +17,7 @@ import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.valkyrienskies.eureka.EurekaConfig;
-import org.valkyrienskies.eureka.pirate.PirateHelm;
+import org.valkyrienskies.eureka.block.ShipHelmBlock;
 import org.valkyrienskies.eureka.util.ShipFireBurn;
 import org.valkyrienskies.eureka.util.ShipFireSpread;
 import org.valkyrienskies.mod.common.VSGameUtilsKt;
@@ -169,12 +169,11 @@ public class MixinShipFireContainment {
     }
 
     /**
-     * A pirate's wheel never burns -- at sea or ashore. Helms are registered flammable, and a generated
-     * pirate hull is ordinary world blocks until it assembles, so a deck fire walking the hull would
-     * otherwise consume the conquest objective with nobody even aboard. Zero burn odds is the one
-     * interception that covers BOTH of vanilla's consumption branches (replace-with-fire and removeBlock):
-     * {@code random.nextInt(chance) < 0} is never true, so the wheel chars in place and outlives the fire.
-     * The predicate is PIRATE-only; a TAKEN or ordinary wheel burns exactly as before.
+     * A ship's wheel never burns, anybody's, at sea or ashore: losing her last one takes the whole ship with
+     * it, which is no price for one deck fire. (0.1.5; before that only a pirate's was safe.) No helm is
+     * registered flammable any more (EurekaBlocks.makeFlammables), so this is for a mod that lists every
+     * wooden block itself. Zero burn odds is the one interception that covers BOTH of vanilla's consumption
+     * branches (replace-with-fire and removeBlock): {@code random.nextInt(chance) < 0} is never true.
      */
     @WrapOperation(
         method = "checkBurnOut",
@@ -184,10 +183,10 @@ public class MixinShipFireContainment {
                 + "(Lnet/minecraft/world/level/block/state/BlockState;)I"
         )
     )
-    private int vs_eureka$aPirateWheelNeverBurns(
+    private int vs_eureka$aWheelNeverBurns(
         final FireBlock self, final BlockState state, final Operation<Integer> getBurnOdds) {
 
-        if (PirateHelm.inviolable(state)) {
+        if (state.getBlock() instanceof ShipHelmBlock) {
             return 0;
         }
         return getBurnOdds.call(self, state);

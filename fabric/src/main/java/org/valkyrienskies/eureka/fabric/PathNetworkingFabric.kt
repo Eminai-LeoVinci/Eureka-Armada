@@ -821,6 +821,9 @@ object PathNetworkingFabric {
                         CrewOperations.requestRestockShot(level, player, helm, side, round, layer)
                     })
                 }
+                OPS_EMPTY_SHOT -> { level: ServerLevel ->
+                    CrewOperations.requestEmptyShot(level, player, helm)
+                }
                 OPS_REFUEL -> { level: ServerLevel ->
                     CrewOperations.requestRefuel(level, player, helm)
                 }
@@ -1192,6 +1195,7 @@ object PathNetworkingFabric {
     private const val OPS_CREW_DISBAND: Byte = 18
     private const val OPS_CREW_RENAME: Byte = 19
     private const val OPS_CREW_RETURN: Byte = 20
+    private const val OPS_EMPTY_SHOT: Byte = 21
 
     /** Upper bound on a fuel item id's wire length; registry ids are far shorter. */
     private const val MAX_ITEM_ID = 256
@@ -1403,6 +1407,10 @@ object PathNetworkingFabric {
             writeRound(it, round)
             it.writeByte(layer.coerceIn(0, MAX_LAYERS))
         }
+
+    /** Client: unload every gun aboard and put the cannonballs back in the holds. */
+    @Environment(EnvType.CLIENT)
+    fun sendCrewEmptyShot(helm: Long) = sendOps(helm, OPS_EMPTY_SHOT) {}
 
     /** Client: stoke every engine aboard from the holds, best fuel first. */
     @Environment(EnvType.CLIENT)

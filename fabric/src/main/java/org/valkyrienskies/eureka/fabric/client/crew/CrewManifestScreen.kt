@@ -1690,9 +1690,11 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         guiGraphics.fill(left + 8, opsRowY(OPS_V_SEP2), left + PANEL_W - 8, opsRowY(OPS_V_SEP2) + 1, SEPARATOR)
         small(guiGraphics, OPS_RESTOCK_TEXT, left + 8, opsRowY(OPS_V_RESTOCK_LABEL), DIM)
 
-        // Cannonballs first -- its own scope on the row below it, spending the controls' round; then the
-        // engines; then powder, which takes no aim at all: every gun aboard, split evenly.
+        // Cannonballs first -- its own scope on the row below it, spending the controls' round -- with Empty
+        // beside it, which takes no aim: every gun aboard; then the engines; then powder, no aim either: every
+        // gun aboard, split evenly.
         opsButton(guiGraphics, STOP_SHOT, OPS_RESTOCK_SHOT_TEXT, mouseX, mouseY)
+        opsButton(guiGraphics, STOP_EMPTY_SHOT, OPS_EMPTY_SHOT_TEXT, mouseX, mouseY)
         drawSides(
             guiGraphics, STOP_SHOT_SIDE, opsRowY(OPS_V_ROW_SHOT_SCOPE), shotSide, OPS_SIDE_ALL_TEXT, mouseX, mouseY
         )
@@ -1987,6 +1989,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         STOP_AMMO_MENU -> intArrayOf(left + OPS_AMMO_X, OPS_V_ROW_AMMO, OPS_AMMO_W, OPS_CTRL_H)
         STOP_FIRE_AT_WILL -> intArrayOf(left + OPS_AMMO_X, OPS_V_ROW_FIRE_AT_WILL, OPS_WIDE_W, OPS_CTRL_H)
         STOP_SHOT -> intArrayOf(left + 8, OPS_V_ROW_SHOT, OPS_WIDE_W, OPS_CTRL_H)
+        STOP_EMPTY_SHOT -> intArrayOf(left + OPS_AMMO_X, OPS_V_ROW_SHOT, OPS_WIDE_W, OPS_CTRL_H)
         STOP_SHOT_SIDE ->
             intArrayOf(left + OPS_SCOPE_SIDES_X, OPS_V_ROW_SHOT_SCOPE, SEG_W * 3 + SEG_GAP * 2, OPS_CTRL_H)
         STOP_SHOT_LAYER -> intArrayOf(left + OPS_LAYER_X, OPS_V_ROW_SHOT_SCOPE, OPS_LAYER_BTN_W, OPS_CTRL_H)
@@ -2052,6 +2055,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
             STOP_SHOT -> selectedAmmo?.let { round ->
                 PathNetworkingFabric.sendCrewRestockShot(snapshot.helm, shotSide, round, shotLayer)
             }
+            STOP_EMPTY_SHOT -> PathNetworkingFabric.sendCrewEmptyShot(snapshot.helm)
             STOP_SHOT_SIDE -> shotSide = pickSide(shotSide, STOP_SHOT_SIDE, mouseX)
             STOP_SHOT_LAYER -> openLayerMenu(STOP_SHOT_LAYER)
             STOP_POWDER -> PathNetworkingFabric.sendCrewRestockPowder(snapshot.helm)
@@ -3115,6 +3119,8 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
             Component.translatable("gui.vs_eureka.crew_ops_restock_powder")
         private val OPS_RESTOCK_SHOT_TEXT: Component =
             Component.translatable("gui.vs_eureka.crew_ops_restock_shot")
+        private val OPS_EMPTY_SHOT_TEXT: Component =
+            Component.translatable("gui.vs_eureka.crew_ops_empty_shot")
         private val OPS_REFUEL_TEXT: Component = Component.translatable("gui.vs_eureka.crew_ops_refuel")
         private val OPS_FUEL_LIST_TEXT: Component = Component.translatable("gui.vs_eureka.crew_ops_fuel_list")
         private val OPS_FUEL_TITLE_TEXT: Component = Component.translatable("gui.vs_eureka.crew_ops_fuel_title")
@@ -3306,14 +3312,16 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         private const val STOP_AMMO_MENU = 18
         private const val STOP_FIRE_AT_WILL = 19
         private const val STOP_SHOT = 20
-        private const val STOP_SHOT_SIDE = 21
-        // INSERTED, not appended: padOps walks these in numeric order, so the restock's deck has to sit
-        // beside its side to be reached next rather than after the powder at the far end of the tab.
-        private const val STOP_SHOT_LAYER = 22
-        private const val STOP_REFUEL = 23
-        private const val STOP_FUEL_LIST = 24
-        private const val STOP_POWDER = 25
-        private const val OPS_STOP_COUNT = 26
+        // INSERTED, not appended, like the deck below: padOps walks these in numeric order, so Empty has to sit
+        // beside Restock, and the restock's deck beside its side, to be reached next rather than after the
+        // powder at the far end of the tab.
+        private const val STOP_EMPTY_SHOT = 21
+        private const val STOP_SHOT_SIDE = 22
+        private const val STOP_SHOT_LAYER = 23
+        private const val STOP_REFUEL = 24
+        private const val STOP_FUEL_LIST = 25
+        private const val STOP_POWDER = 26
+        private const val OPS_STOP_COUNT = 27
 
         // endregion
 

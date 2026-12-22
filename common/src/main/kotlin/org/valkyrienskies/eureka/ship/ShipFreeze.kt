@@ -3,6 +3,7 @@ package org.valkyrienskies.eureka.ship
 import it.unimi.dsi.fastutil.longs.LongArrayList
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.resources.ResourceKey
 import net.minecraft.server.MinecraftServer
@@ -14,7 +15,10 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.FrostedIceBlock
+import org.joml.Matrix4d
 import org.joml.Vector3d
+import org.joml.primitives.AABBd
+import org.joml.primitives.AABBic
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.armada.ArmadaGroup
@@ -22,6 +26,7 @@ import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.mod.common.dimensionId
 import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 import org.valkyrienskies.mod.common.shipObjectWorld
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -40,6 +45,7 @@ import kotlin.math.min
  * Vanilla frosted ice, in the world, in a band [BAND] blocks wide and [DEPTH] deep round her hull as it meets the water
  * ([HullOutline]). Only water source blocks turn; nothing of hers is touched, her shipyard least of all. A hull wholly
  * under water is caged down her sides instead, and one with no water round her is only held, for [DRY_TICKS].
+ * None of it forms inside another hull, welded to her or only lying alongside, unless she floats in there ([Inside]).
  *
  * Frosted ice melts by itself only in the light, so at night it would sit there: it is aged here as well, a stage each
  * quarter of her time, and what is left when she is let go turns back to water at once.
@@ -66,8 +72,10 @@ object ShipFreeze {
 
     private val holds = ArrayList<Hold>()
 
-    /** Freeze the vessel [pos] belongs to. False on land, and on a thawing ship. */
+    /** Freeze the vessel [pos] belongs to. False on land, on a thawing ship, and with cannonEnchantFreezeSeconds at 0. */
     fun freeze(level: ServerLevel, pos: BlockPos): Boolean {
+        val frozenTicks = (EurekaConfig.SERVER.cannonEnchantFreezeSeconds * 20.0).toLong()
+        if (frozenTicks <= 0L) return false
         val ship = level.getLoadedShipManagingPos(pos) ?: return false
         val now = level.gameTime
         val hulls = ArmadaGroup.idsOf(level, ship).mapNotNull { level.shipObjectWorld.loadedShips.getById(it) }
@@ -87,11 +95,10 @@ object ShipFreeze {
             ids.addAll(hold.hulls)
         }
         holds.removeAll(again)
-        for (hull in hulls) lay(level, hull, now, ice)
+        for (hull in hulls) lay(level, hull, hulls, now, ice)
 
         val dry = ice.isEmpty()
-        val ticks = if (dry) DRY_TICKS else (EurekaConfig.SERVER.cannonEnchantFreezeSeconds * 20.0).toLong()
-        if (ticks <= 0L) return false
+        val ticks = if (dry) DRY_TICKS else frozenTicks
         holds.add(Hold(level.dimension(), ids, now, now + ticks, LongArrayList(ice)))
         for (hull in hulls) hull.getAttachment(EurekaShipControl::class.java)?.frozenNow = true
 
@@ -195,8 +202,99 @@ object ShipFreeze {
         return level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, BlockPos.containing(at.x(), at.y(), at.z()))
     }
 
-    /** Turn the water round [ship]'s hull to frosted ice, adding every block of it to [ice]. */
-    private fun lay(level: ServerLevel, ship: LoadedServerShip, now: Long, ice: LongOpenHashSet) {
+    /**
+     * The inside of a hull that is not the one being iced: the world cells over her columns ([HullOutline]), from her
+     * keel to her top. To the world a dry cabin is still full of water, so ice would form on the crew in there.
+     *
+     * When the iced ship is [afloat] in there herself, in a dock or a flooded bay, the water round her freezes as it would
+     * outside: every cell joined to her own blocks, at its height, through plain air, which neither a wall nor the air of a
+     * dry room is (sub and hull air are blocks of their own). One standing on the host's deck is not, nor one welded to her.
+     */
+    private class Inside(
+        private val level: ServerLevel, host: LoadedServerShip, private val box: AABBic, private val outline: HullOutline,
+        iced: LoadedServerShip, private val icedBox: AABBic, private val icedOutline: HullOutline, private val afloat: Boolean
+    ) {
+        private val toHost = host.worldToShip
+        private val fromIced = Matrix4d(toHost).mul(iced.shipToWorld)
+        private val about = AABBd(
+            icedBox.minX().toDouble(), icedBox.minY().toDouble(), icedBox.minZ().toDouble(),
+            icedBox.maxX() + 1.0, icedBox.maxY() + 1.0, icedBox.maxZ() + 1.0
+        ).transform(fromIced)
+        private val at = Vector3d()
+        private val pools = HashMap<Int, LongOpenHashSet>()
+
+        fun holds(x: Int, y: Int, z: Int): Boolean {
+            toHost.transformPosition(at.set(x + 0.5, y + 0.5, z + 0.5))
+            val cell = BlockPos.containing(at.x, at.y, at.z)
+            return cell.y in box.minY()..box.maxY() && outline.hull(cell.x, cell.z) &&
+                !pools.getOrPut(cell.y) { pool(cell.y) }.contains(cell.asLong())
+        }
+
+        /** The host's cells at height [y] joined to the iced ship's blocks there, or to her keel over it. */
+        private fun pool(y: Int): LongOpenHashSet {
+            val found = LongOpenHashSet()
+            // How much higher in the host each block up the iced ship is. With one of them on her beam ends there is no telling.
+            val rise = fromIced.m11()
+            if (!afloat || abs(rise) < 0.3) return found
+            val next = ArrayDeque<BlockPos>()
+            fun reach(pos: BlockPos) {
+                if (pos.x < about.minX() - FOLLOW || pos.x > about.maxX() + FOLLOW) return
+                if (pos.z < about.minZ() - FOLLOW || pos.z > about.maxZ() + FOLLOW) return
+                if (outline.hull(pos.x, pos.z) && open(pos) && found.add(pos.asLong())) next.add(pos)
+            }
+            val block = BlockPos.MutableBlockPos()
+            for (x in icedOutline.originX until icedOutline.originX + icedOutline.width) {
+                for (z in icedOutline.originZ until icedOutline.originZ + icedOutline.depth) {
+                    if (!icedOutline.hull(x, z)) continue
+                    val up = (y + 0.5 - fromIced.transformPosition(at.set(x + 0.5, 0.0, z + 0.5)).y) / rise
+                    block.set(x, floor(up).toInt().coerceIn(icedBox.minY(), icedBox.maxY()), z)
+                    if (!level.hasChunkAt(block) || level.getBlockState(block).isAir) continue
+                    // Below her keel, or over her top: only with nothing of the host's between, such as a deck.
+                    val from = block.y + 0.5
+                    val steps = ceil(abs(up - from) * 2.0).toInt()
+                    if ((0 until steps).any { !open(hostCell(x, from + (up - from) * it / steps, z)) }) continue
+                    val cell = hostCell(x, up, z)
+                    reach(BlockPos(cell.x, y, cell.z))
+                }
+            }
+            while (next.isNotEmpty()) {
+                val pos = next.removeFirst()
+                for (side in Direction.Plane.HORIZONTAL) reach(pos.relative(side))
+            }
+            return found
+        }
+
+        private fun hostCell(x: Int, y: Double, z: Int): BlockPos {
+            fromIced.transformPosition(at.set(x + 0.5, y, z + 0.5))
+            return BlockPos.containing(at.x, at.y, at.z)
+        }
+
+        private fun open(pos: BlockPos): Boolean = level.hasChunkAt(pos) && level.getBlockState(pos).`is`(Blocks.AIR)
+    }
+
+    /** Every other hull standing over the world columns from ([x0], [z0]) to ([x1], [z1]), whoever's she is. */
+    private fun insides(
+        level: ServerLevel, ship: LoadedServerShip, hulls: List<LoadedServerShip>, hers: AABBic, herOutline: HullOutline,
+        afloat: Boolean, now: Long, x0: Double, z0: Double, x1: Double, z1: Double
+    ): List<Inside> {
+        val found = ArrayList<Inside>()
+        for (other in level.shipObjectWorld.loadedShips) {
+            if (other.id == ship.id || other.chunkClaimDimension != level.dimensionId) continue
+            val box = other.shipAABB ?: continue
+            val world = AABBd(
+                box.minX().toDouble(), box.minY().toDouble(), box.minZ().toDouble(),
+                box.maxX() + 1.0, box.maxY() + 1.0, box.maxZ() + 1.0
+            ).transform(other.shipToWorld)
+            if (world.maxX() < x0 || world.minX() > x1 || world.maxZ() < z0 || world.minZ() > z1) continue
+            val outline = MarineClouds.outlineOf(level, other, now)
+            if (outline.empty) continue
+            found.add(Inside(level, other, box, outline, ship, hers, herOutline, afloat && hulls.none { it.id == other.id }))
+        }
+        return found
+    }
+
+    /** Turn the water round [ship]'s hull, one of the vessel's [hulls], to frosted ice, adding every block of it to [ice]. */
+    private fun lay(level: ServerLevel, ship: LoadedServerShip, hulls: List<LoadedServerShip>, now: Long, ice: LongOpenHashSet) {
         val box = ship.shipAABB ?: return
         if (ship.chunkClaimDimension != level.dimensionId || waterBoilsAway(level, ship)) return
         val outline = MarineClouds.outlineOf(level, ship, now)
@@ -229,6 +327,9 @@ object ShipFreeze {
         val under = surface > y1
         val reach = (if (under) CAGE else BAND) * toShip.transformDirection(Vector3d(1.0, 0.0, 0.0)).length()
         val shapeReach = Math.round(reach * 8.0) / 8.0
+        val others = insides(
+            level, ship, hulls, box, outline, y0 < surface, now, x0 - BAND, z0 - BAND, x1 + BAND + 1.0, z1 + BAND + 1.0
+        )
 
         val pos = BlockPos.MutableBlockPos()
         for (x in floor(x0 - BAND).toInt()..floor(x1 + BAND).toInt()) {
@@ -249,6 +350,7 @@ object ShipFreeze {
                     val lx = floor(point.x).toInt()
                     val lz = floor(point.z).toInt()
                     if (outline.hull(lx, lz) || !outline.near(lx, lz, shapeReach)) continue
+                    if (others.any { it.holds(x, y, z) }) continue
                     pos.set(x, y, z)
                     if (!level.hasChunkAt(pos)) continue
                     val state = level.getBlockState(pos)
@@ -273,6 +375,9 @@ object ShipFreeze {
     /** How far out from her hull the ice reaches, in blocks, and how deep it is. */
     private const val BAND = 3.0
     private const val DEPTH = 2
+
+    /** How far from the iced ship her water is followed inside another hull, in blocks: past the ice, round a pillar. */
+    private const val FOLLOW = 8.0
 
     /** How far out the ice reaches round a hull wholly under water, all the way down her sides. */
     private const val CAGE = 1.5

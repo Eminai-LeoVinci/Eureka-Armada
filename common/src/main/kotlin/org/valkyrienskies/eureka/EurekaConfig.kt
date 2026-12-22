@@ -2416,9 +2416,9 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Incendiary I to III: how long fire spreads on the ship it hit, in seconds, as if " +
-                "shipFireSpreads were on for her alone. The crew still fights it. Default \"20,40,60\"."
+                "shipFireSpreads were on for her alone. The crew still fights it. Default \"10,20,30\"."
         )
-        var cannonEnchantIncendiarySpreadSeconds = "20,40,60"
+        var cannonEnchantIncendiarySpreadSeconds = "10,20,30"
 
         @JsonSchema(
             description = "Storm Caller I to III: how many bolts strike the ship it hit, one after another over a few " +
@@ -2435,7 +2435,7 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "Freeze: the longest a ship stays locked in the ice, in seconds. She is free sooner if most " +
-                "of the ice melts or is broken, and at once from a potion of Thawing. Default 20.0."
+                "of the ice melts or is broken, and at once from a potion of Thawing. 0 turns Freeze off. Default 20.0."
         )
         var cannonEnchantFreezeSeconds = 20.0
 
