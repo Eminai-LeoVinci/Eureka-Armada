@@ -3,6 +3,7 @@ package org.valkyrienskies.eureka.fabric.client
 import com.mojang.blaze3d.platform.InputConstants
 import net.fabricmc.api.EnvType
 import net.fabricmc.api.Environment
+import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.ComponentPath
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.AbstractButton
@@ -13,14 +14,14 @@ import net.minecraft.client.gui.navigation.ScreenDirection
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
 import net.minecraft.util.FormattedCharSequence
+import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.TooltipFlag
 import org.lwjgl.glfw.GLFW
-import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.cannon.CannonMounts
 import org.valkyrienskies.eureka.fabric.CannonNetworkingFabric
 import org.valkyrienskies.eureka.fabric.client.pad.PadBridge
-import org.valkyrienskies.eureka.item.Cannonball
-import org.valkyrienskies.eureka.item.CannonCharge
+import org.valkyrienskies.eureka.item.RoundKind
 import java.util.Locale
 
 /**
@@ -52,12 +53,12 @@ class CannonAmmoScreen(
 ) : Screen(Component.translatable("gui.vs_eureka.cannon_ammo.title")) {
 
     /**
-     * (0.1.4) Where the highlight sat: a round by its kind ([round], ball and charge), else a bottom cell ([bottom]:
+     * (0.1.4) Where the highlight sat: a round by its kind ([round]), else a bottom cell ([bottom]:
      * 0-2 the charges, 3 Restock), and the round last highlighted ([visited]) for Up from the bottom row.
      */
-    data class Focus(val round: Pair<Int, Int>?, val bottom: Int, val visited: Pair<Int, Int>?)
+    data class Focus(val round: RoundKind?, val bottom: Int, val visited: RoundKind?)
 
-    private class Round(val ball: Int, val charge: Int, val count: Int, val stack: ItemStack)
+    private class Round(val kind: RoundKind, val count: Int, val stack: ItemStack)
 
     /**
      * (0.1.4) One focus stop: a round ([bottom] false, [index] into the rounds) or a bottom cell ([bottom] true, [index]
@@ -75,9 +76,9 @@ class CannonAmmoScreen(
     }
 
     private val rounds: List<Round> = menu.offers.mapNotNull { offer ->
-        val metal = Cannonball.entries.getOrNull(offer.ball) ?: return@mapNotNull null
-        val kind = CannonCharge.entries.getOrNull(offer.charge) ?: return@mapNotNull null
-        Round(offer.ball, offer.charge, offer.count, ItemStack(EurekaItems.cannonball(metal, kind)))
+        val kind = RoundKind.read(offer.ball, offer.charge, offer.enchants) ?: return@mapNotNull null
+        val registries = Minecraft.getInstance().level?.registryAccess()
+        Round(kind, offer.count, if (registries != null) kind.stack(registries) else ItemStack(kind.item))
     }
 
     /** The charge lit in the bottom row: the gun's, or the one just clicked. */
@@ -234,7 +235,12 @@ class CannonAmmoScreen(
 
     /** (0.1.4) The stop of the round the gun is loading, if it is on hand. */
     private fun loadedCell(): Cell? =
-        roundCells.getOrNull(rounds.indexOfFirst { it.ball == menu.chosenBall && it.charge == menu.chosenCharge })
+        roundCells.getOrNull(rounds.indexOfFirst { chosen(it) })
+
+    /** (0.1.5) Whether [round] is the kind the gun is loading, enchantments and all. */
+    private fun chosen(round: Round): Boolean =
+        round.kind.ball.ordinal == menu.chosenBall && round.kind.charge.ordinal == menu.chosenCharge &&
+            round.kind.enchants == menu.chosenEnchants
 
     /** (0.1.4) The stop of the lit charge. */
     private fun litCell(): Cell? = bottomCells.getOrNull(charge.coerceIn(1, 3) - 1)
@@ -242,24 +248,24 @@ class CannonAmmoScreen(
     /** (0.1.4) The highlight now, for the menu that replaces this one (CannonClient.onAmmo); null with none. */
     fun padFocus(): Focus? {
         val at = focused as? Cell ?: return null
-        val last = rounds.getOrNull(visited)?.let { it.ball to it.charge }
+        val last = rounds.getOrNull(visited)?.kind
         if (at.bottom) return Focus(null, at.index, last)
         val round = rounds.getOrNull(at.index) ?: return null
-        return Focus(round.ball to round.charge, -1, last)
+        return Focus(round.kind, -1, last)
     }
 
     /** (0.1.4) The stop a carried [focus] names here (a round used up falls back to the start), and its last round. */
     private fun cellFor(focus: Focus): Cell? {
-        visited = focus.visited?.let { (ball, kind) -> rounds.indexOfFirst { it.ball == ball && it.charge == kind } } ?: -1
+        visited = focus.visited?.let { kind -> rounds.indexOfFirst { it.kind == kind } } ?: -1
         val round = focus.round ?: return bottomCells.getOrNull(focus.bottom)
-        return roundCells.getOrNull(rounds.indexOfFirst { it.ball == round.first && it.charge == round.second }) ?: preferred()
+        return roundCells.getOrNull(rounds.indexOfFirst { it.kind == round }) ?: preferred()
     }
 
     /** (0.1.4) What selecting [cell] does, the same as a click on it: load a round and close, set a charge, or restock. */
     private fun activate(cell: Cell) {
         if (!cell.bottom) {
             val round = rounds.getOrNull(cell.index) ?: return
-            CannonNetworkingFabric.send(CannonNetworkingFabric.AMMO_PICK, round.ball, round.charge)
+            CannonNetworkingFabric.sendPick(round.kind)
             onClose()
         } else if (cell.index == RESTOCK) {
             restock()
@@ -303,7 +309,7 @@ class CannonAmmoScreen(
         var hovered: Round? = null
         rounds.forEachIndexed { i, round ->
             val x = cellsX + i * CELL
-            val chosen = round.ball == menu.chosenBall && round.charge == menu.chosenCharge
+            val chosen = chosen(round)
             val over = mouseX in x until x + CELL && mouseY in rowY until rowY + CELL
             val focus = at != null && !at.bottom && at.index == i
             if (chosen) graphics.fill(x, rowY, x + CELL, rowY + CELL, LIT)
@@ -350,11 +356,17 @@ class CannonAmmoScreen(
     /** The left edge of the [n]x charge button. */
     private fun chargeX(n: Int): Int = chargesX + (n - 1) * (CHARGE_W + CHARGE_GAP)
 
-    private fun roundTip(round: Round, pad: Boolean): List<Component> = listOf(
-        round.stack.hoverName,
+    // (0.1.5) An enchanted round's enchantments under its name, as on the item itself.
+    private fun roundTip(round: Round, pad: Boolean): List<Component> = listOf(round.stack.hoverName) + enchantLines(round) + listOf(
         Component.translatable("gui.vs_eureka.cannon_ammo.count", round.count),
         Component.translatable(if (pad) "gui.vs_eureka.cannon_ammo.load_tip_pad" else "gui.vs_eureka.cannon_ammo.load_tip")
     )
+
+    private fun enchantLines(round: Round): List<Component> {
+        val lines = ArrayList<Component>()
+        round.stack.enchantments.addToTooltip(Item.TooltipContext.of(Minecraft.getInstance().level), lines::add, TooltipFlag.NORMAL)
+        return lines
+    }
 
     private fun chargeTip(n: Int): List<Component> {
         val tenths = menu.reloadTenths.getOrNull(n - 1) ?: 0
@@ -443,7 +455,7 @@ class CannonAmmoScreen(
         rounds.forEachIndexed { i, round ->
             val x = cellsX + i * CELL
             if (mx in x until x + CELL && my in rowY until rowY + CELL) {
-                CannonNetworkingFabric.send(CannonNetworkingFabric.AMMO_PICK, round.ball, round.charge)
+                CannonNetworkingFabric.sendPick(round.kind)
                 onClose()
                 return true
             }

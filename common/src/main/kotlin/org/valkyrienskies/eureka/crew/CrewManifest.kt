@@ -20,6 +20,7 @@ import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.ShipGuns
 import org.valkyrienskies.eureka.item.CannonballItem
+import org.valkyrienskies.eureka.item.RoundEnchants
 import org.valkyrienskies.eureka.armada.ArmadaGroup
 import org.valkyrienskies.eureka.follow.ShipCrew
 import org.valkyrienskies.eureka.path.PathMessages
@@ -174,7 +175,9 @@ object CrewManifest {
         val elevationIndex: Int = -1,
         val ammoBall: Int = -1,
         val ammoCharge: Int = -1,
-        val ammoCount: Int = 0
+        val ammoCount: Int = 0,
+        /** (0.1.5) What the chambered round is enchanted with (RoundEnchants.signature), "" for nothing. */
+        val ammoEnchants: String = ""
     )
 
     /**
@@ -360,6 +363,7 @@ object CrewManifest {
         var ammoBall = -1
         var ammoCharge = -1
         var ammoCount = 0
+        var ammoEnchants = ""
         val gun = berth.station?.let { level.getBlockEntity(BlockPos.of(it)) as? CannonBlockEntity }
         if (gun != null) {
             chargeOrdinal = gun.powderChargeOrdinal
@@ -369,6 +373,7 @@ object CrewManifest {
                 ammoBall = shot.ball.ordinal
                 ammoCharge = shot.charge.ordinal
                 ammoCount = gun.shot.count
+                ammoEnchants = RoundEnchants.signatureOf(gun.shot)
             }
         }
 
@@ -393,7 +398,8 @@ object CrewManifest {
                 elevationIndex = elevationIndex,
                 ammoBall = ammoBall,
                 ammoCharge = ammoCharge,
-                ammoCount = ammoCount
+                ammoCount = ammoCount,
+                ammoEnchants = ammoEnchants
             )
         }
 
@@ -417,7 +423,8 @@ object CrewManifest {
             elevationIndex = elevationIndex,
             ammoBall = ammoBall,
             ammoCharge = ammoCharge,
-            ammoCount = ammoCount
+            ammoCount = ammoCount,
+            ammoEnchants = ammoEnchants
         )
     }
 

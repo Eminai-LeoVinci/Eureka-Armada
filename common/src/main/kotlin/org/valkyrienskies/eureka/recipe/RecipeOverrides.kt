@@ -571,7 +571,9 @@ object RecipeOverrides {
         for ((prefix, powderId) in listOf(
             "explosive" to "minecraft:gunpowder",
             "incendiary" to "minecraft:blaze_powder",
-            "armor_piercing" to "minecraft:diamond"
+            "armor_piercing" to "minecraft:diamond",
+            // (0.1.5) A coat like the diamonds', and the round an enchanting table takes.
+            "emerald" to "minecraft:emerald"
         )) {
             for (ball in listOf("copper", "iron", "steel", "gold", "netherite")) {
                 val raw = when (ball) {

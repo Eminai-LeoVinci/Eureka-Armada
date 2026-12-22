@@ -124,7 +124,22 @@ enum class CannonCharge(
      * Like blaze powder, the coating adds nothing to any single ladder -- the extra impacts are the whole
      * purchase. Appended per the ladder philosophy: a diamond is the same diamond whatever ball wears it.
      */
-    ARMOR_PIERCING("armor_piercing_");
+    ARMOR_PIERCING("armor_piercing_"),
+
+    /**
+     * (0.1.5) Emerald: no extra damage at the top, a surer floor, and the one round that takes enchantments.
+     *
+     * The first rungs of the metal's own ladder (two, by the config) stop being chances and always break, so the
+     * lowest roll rises and the highest does not: consistency, not power. The power is in what is put on it at an
+     * enchanting table -- see [RoundEnchant].
+     *
+     * Last in the list and it has to stay last until something is added after it: rounds are saved and sent by
+     * ordinal.
+     */
+    EMERALD("emerald_");
+
+    /** (0.1.5) Whether the charge is a coat on the ball rather than something packed in it, and so shows in flight. */
+    val coats: Boolean get() = this == ARMOR_PIERCING || this == EMERALD
 
     /** Blocks added to the floor. Read live off the config; zero for everything but explosive. */
     val bonusGuaranteed: Int
@@ -139,20 +154,34 @@ enum class CannonCharge(
         } else ChanceSpec.NONE
 }
 
-/** A round as it actually exists: a metal, and whatever is packed behind it. */
-class Load(val ball: Cannonball, val charge: CannonCharge) {
+/** A round as it actually exists: a metal, whatever is packed behind it, and (emerald) what it is enchanted with. */
+class Load(val ball: Cannonball, val charge: CannonCharge, val enchants: RoundEnchants = RoundEnchants.NONE) {
+
+    /** (0.1.5) Rungs of the metal's ladder an emerald coat makes certain: never more than the ladder has. */
+    val certainRungs: Int
+        get() = if (charge == CannonCharge.EMERALD) {
+            EurekaConfig.SERVER.cannonEmeraldBonusGuaranteed.coerceIn(0, ball.extraChances.size)
+        } else 0
 
     /** The worst this round can do -- and the most likely thing it will do. */
-    val minBlocks: Int get() = ball.guaranteed + charge.bonusGuaranteed
+    val minBlocks: Int get() = ball.guaranteed + charge.bonusGuaranteed + certainRungs
 
     /** The best it can do, which it will hardly ever do. */
-    val maxBlocks: Int get() = minBlocks + ball.extraChances.size + charge.bonusChances.size
+    val maxBlocks: Int
+        get() = ball.guaranteed + charge.bonusGuaranteed + ball.extraChances.size + charge.bonusChances.size
 
     /** How many blocks the charge is worth at most, for a tooltip that has to justify the extra cost. */
     val chargeBonus: Int get() = charge.bonusGuaranteed + charge.bonusChances.size
 
     /** How many surviving blocks this round sets alight, or 0 if it starts no fires. */
-    val incendiaryBlocks: Int get() = if (charge == CannonCharge.INCENDIARY) ball.incendiary else 0
+    val incendiaryBlocks: Int
+        get() = when {
+            charge == CannonCharge.INCENDIARY -> ball.incendiary
+            // (0.1.5) The enchantment's count is its own, by level, whatever metal carries it.
+            enchants.has(RoundEnchant.INCENDIARY) ->
+                LevelSpec.at(EurekaConfig.SERVER.cannonEnchantIncendiaryBlocks, enchants[RoundEnchant.INCENDIARY]).toInt()
+            else -> 0
+        }
 
     /**
      * Whether this round craters as a sphere instead of biting a hole.
@@ -163,7 +192,36 @@ class Load(val ball: Cannonball, val charge: CannonCharge) {
      * decides is what that count is spent on. Operators who preferred the old bore can turn it off.
      */
     val bursts: Boolean
-        get() = charge == CannonCharge.EXPLOSIVE && EurekaConfig.SERVER.cannonExplosiveBlastSphere
+        get() = detonates || charge == CannonCharge.EXPLOSIVE && EurekaConfig.SERVER.cannonExplosiveBlastSphere
+
+    /** (0.1.5) A Breach or Bomb round ends in an explosion: an explosive round's, and then some. See [rollBlast]. */
+    val detonates: Boolean get() = enchants.has(RoundEnchant.BREACH) || enchants.has(RoundEnchant.BOMB)
+
+    /** (0.1.5) What a Bomb round's sphere is wider by, in blocks, on top of what its roll buys. */
+    val blastExtraRadius: Double
+        get() = if (enchants.has(RoundEnchant.BOMB)) {
+            LevelSpec.at(EurekaConfig.SERVER.cannonEnchantBombRadius, enchants[RoundEnchant.BOMB])
+        } else 0.0
+
+    /** (0.1.5) The most blocks [rollBlast] can come to, for the tooltip's sphere. */
+    val maxBlast: Int
+        get() = maxBlocks + CannonCharge.EXPLOSIVE.bonusGuaranteed + CannonCharge.EXPLOSIVE.bonusChances.size + breachBonus
+
+    private val breachBonus: Int
+        get() = if (enchants.has(RoundEnchant.BREACH)) {
+            EurekaConfig.SERVER.cannonEnchantBreachBonusBlocks.coerceAtLeast(0)
+        } else 0
+
+    /**
+     * (0.1.5) Roll a Breach or Bomb round's explosion: this round's own roll, the gunpowder bonus an explosive round of
+     * the same metal has, and for Breach the block more the owner asked of it. Bomb's extra is a width, not a count
+     * ([blastExtraRadius]).
+     */
+    fun rollBlast(random: RandomSource): Int {
+        var blocks = roll(random) + CannonCharge.EXPLOSIVE.bonusGuaranteed + breachBonus
+        for (chance in CannonCharge.EXPLOSIVE.bonusChances) if (random.nextDouble() < chance) blocks++
+        return blocks
+    }
 
     /**
      * How many times this round strikes before it is spent. One, unless it is armor-piercing -- and for an
@@ -200,8 +258,10 @@ class Load(val ball: Cannonball, val charge: CannonCharge) {
      * than the tables say -- netherite's 12 would go from one shot in a hundred to one in several thousand.
      */
     fun roll(random: RandomSource): Int {
-        var blocks = minBlocks
-        for (chance in ball.extraChances) if (random.nextDouble() < chance) blocks++
+        val certain = certainRungs
+        var blocks = ball.guaranteed + charge.bonusGuaranteed + certain
+        val rungs = ball.extraChances
+        for (i in certain until rungs.size) if (random.nextDouble() < rungs[i]) blocks++
         for (chance in charge.bonusChances) if (random.nextDouble() < chance) blocks++
         return blocks
     }

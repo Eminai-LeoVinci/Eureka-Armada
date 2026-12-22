@@ -41,8 +41,8 @@ import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.crew.ShipCrews
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmScreen
 import org.valkyrienskies.eureka.crew.ShipStores
-import org.valkyrienskies.eureka.item.Cannonball
-import org.valkyrienskies.eureka.item.CannonCharge
+import org.valkyrienskies.eureka.item.RoundEnchants
+import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.eureka.fabric.client.ClientCrewMarkers
 import org.valkyrienskies.eureka.fabric.client.PathHud
 import org.valkyrienskies.eureka.fabric.client.crew.CrewManifestScreen
@@ -810,13 +810,10 @@ object PathNetworkingFabric {
                 }
                 OPS_RESTOCK_SHOT -> {
                     val side = readSide(buf) ?: return@registerGlobalReceiver
-                    val ball = Cannonball.entries.getOrNull(buf.readByte().toInt())
-                        ?: return@registerGlobalReceiver
-                    val charge = CannonCharge.entries.getOrNull(buf.readByte().toInt())
-                        ?: return@registerGlobalReceiver
+                    val round = readRound(buf) ?: return@registerGlobalReceiver
                     val layer = readLayer(buf)
                     ({ level: ServerLevel ->
-                        CrewOperations.requestRestockShot(level, player, helm, side, ball, charge, layer)
+                        CrewOperations.requestRestockShot(level, player, helm, side, round, layer)
                     })
                 }
                 OPS_REFUEL -> { level: ServerLevel ->
@@ -847,12 +844,9 @@ object PathNetworkingFabric {
                 }
                 OPS_GUN_AMMO -> {
                     val villager = buf.readUUID()
-                    val ball = Cannonball.entries.getOrNull(buf.readByte().toInt())
-                        ?: return@registerGlobalReceiver
-                    val charge = CannonCharge.entries.getOrNull(buf.readByte().toInt())
-                        ?: return@registerGlobalReceiver
+                    val round = readRound(buf) ?: return@registerGlobalReceiver
                     { level: ServerLevel ->
-                        CrewOperations.requestGunAmmo(level, player, helm, villager, ball, charge)
+                        CrewOperations.requestGunAmmo(level, player, helm, villager, round)
                     }
                 }
                 OPS_LOCK -> {
@@ -1398,11 +1392,10 @@ object PathNetworkingFabric {
 
     /** Client: run the chosen round to [side]'s battery on deck [layer] (0 = all) from the holds. */
     @Environment(EnvType.CLIENT)
-    fun sendCrewRestockShot(helm: Long, side: CrewOperations.Side, ball: Cannonball, charge: CannonCharge, layer: Int) =
+    fun sendCrewRestockShot(helm: Long, side: CrewOperations.Side, round: RoundKind, layer: Int) =
         sendOps(helm, OPS_RESTOCK_SHOT) {
             it.writeByte(side.ordinal)
-            it.writeByte(ball.ordinal)
-            it.writeByte(charge.ordinal)
+            writeRound(it, round)
             it.writeByte(layer.coerceIn(0, MAX_LAYERS))
         }
 
@@ -1446,12 +1439,22 @@ object PathNetworkingFabric {
 
     /** Client: arm one gunner's cannon with the chosen round from the holds. */
     @Environment(EnvType.CLIENT)
-    fun sendCrewGunAmmo(helm: Long, villager: UUID, ball: Cannonball, charge: CannonCharge) =
+    fun sendCrewGunAmmo(helm: Long, villager: UUID, round: RoundKind) =
         sendOps(helm, OPS_GUN_AMMO) {
             it.writeUUID(villager)
-            it.writeByte(ball.ordinal)
-            it.writeByte(charge.ordinal)
+            writeRound(it, round)
         }
+
+    /** (0.1.5) One kind of round: its metal, its charge, and what it is enchanted with. */
+    private fun writeRound(buf: FriendlyByteBuf, round: RoundKind) {
+        buf.writeByte(round.ball.ordinal)
+        buf.writeByte(round.charge.ordinal)
+        buf.writeUtf(round.enchants.take(RoundEnchants.MAX_SIGNATURE))
+    }
+
+    /** What [writeRound] wrote; null for a round this build does not have, with the buffer read past it either way. */
+    private fun readRound(buf: FriendlyByteBuf): RoundKind? =
+        RoundKind.read(buf.readByte().toInt(), buf.readByte().toInt(), buf.readUtf(RoundEnchants.MAX_SIGNATURE))
 
     /** Client: reopen the helm menu the manifest's book came from. */
     @Environment(EnvType.CLIENT)
@@ -1478,10 +1481,10 @@ object PathNetworkingFabric {
         val buf = FriendlyByteBuf(Unpooled.buffer())
         buf.writeLong(helm)
         buf.writeVarInt(stores.gunpowder)
-        buf.writeVarInt(stores.ammo.size)
-        for (ammo in stores.ammo) {
-            buf.writeByte(ammo.ball.ordinal)
-            buf.writeByte(ammo.charge.ordinal)
+        val kinds = stores.ammo.take(MAX_AMMO_KINDS)
+        buf.writeVarInt(kinds.size)
+        for (ammo in kinds) {
+            writeRound(buf, ammo.kind)
             buf.writeVarInt(ammo.count)
         }
         buf.writeVarInt(stores.fuels.size)
@@ -1516,6 +1519,7 @@ object PathNetworkingFabric {
             buf.writeByte(memory.crewLayer.coerceIn(0, MAX_LAYERS))
             buf.writeByte(memory.ctrlLayer.coerceIn(0, MAX_LAYERS))
             buf.writeByte(memory.shotLayer.coerceIn(0, MAX_LAYERS))
+            buf.writeUtf(memory.ammoEnchants.take(RoundEnchants.MAX_SIGNATURE))
         }
         return toArray(buf)
     }
@@ -1536,10 +1540,9 @@ object PathNetworkingFabric {
         val ammoCount = buf.readVarInt().coerceIn(0, MAX_AMMO_KINDS)
         val ammo = ArrayList<ShipStores.AmmoCount>(ammoCount)
         repeat(ammoCount) {
-            val ball = Cannonball.entries.getOrNull(buf.readByte().toInt())
-            val charge = CannonCharge.entries.getOrNull(buf.readByte().toInt())
+            val round = readRound(buf)
             val count = buf.readVarInt()
-            if (ball != null && charge != null) ammo.add(ShipStores.AmmoCount(ball, charge, count))
+            if (round != null) ammo.add(ShipStores.AmmoCount(round, count))
         }
 
         val fuelCount = buf.readVarInt().coerceIn(0, ShipStores.MAX_FUEL_KINDS)
@@ -1567,7 +1570,8 @@ object PathNetworkingFabric {
                 ammoCharge = buf.readByte().toInt(),
                 crewLayer = buf.readByte().toInt().coerceIn(0, MAX_LAYERS),
                 ctrlLayer = buf.readByte().toInt().coerceIn(0, MAX_LAYERS),
-                shotLayer = buf.readByte().toInt().coerceIn(0, MAX_LAYERS)
+                shotLayer = buf.readByte().toInt().coerceIn(0, MAX_LAYERS),
+                ammoEnchants = buf.readUtf(RoundEnchants.MAX_SIGNATURE)
             )
         } else {
             null
@@ -1575,8 +1579,11 @@ object PathNetworkingFabric {
         return StoresUpdate(helm, ShipStores.Stores(gunpowder, ammo, fuels), decks, firing, memory)
     }
 
-    /** Decode bound on shot kinds; the item set is 15 today, and a hostile length is clamped, not trusted. */
-    private const val MAX_AMMO_KINDS = 64
+    /**
+     * Bound on shot kinds, on both ends; a hostile length is clamped, not trusted. (0.1.5) The item set is 25, but a kind
+     * is an item AND its enchantments now, so a well-stocked magazine can hold many more.
+     */
+    private const val MAX_AMMO_KINDS = 128
 
     /** Decode bound on gun decks; a real ship carries a handful, and a hostile count is clamped, not trusted. */
     private const val MAX_LAYERS = 64
@@ -1705,6 +1712,7 @@ object PathNetworkingFabric {
         buf.writeByte(detail.ammoBall)
         buf.writeByte(detail.ammoCharge)
         buf.writeVarInt(detail.ammoCount)
+        buf.writeUtf(detail.ammoEnchants.take(RoundEnchants.MAX_SIGNATURE))
         return toArray(buf)
     }
 
@@ -1741,9 +1749,10 @@ object PathNetworkingFabric {
         val ammoBall = buf.readByte().toInt()
         val ammoCharge = buf.readByte().toInt()
         val ammoCount = buf.readVarInt()
+        val ammoEnchants = buf.readUtf(RoundEnchants.MAX_SIGNATURE)
         return CrewManifest.Detail(
             villager, name, profession, level, xp, offers, aboard, duty, guns, gunners, fireParty,
-            stationLabel, gunOptions, locked, chargeOrdinal, elevationIndex, ammoBall, ammoCharge, ammoCount
+            stationLabel, gunOptions, locked, chargeOrdinal, elevationIndex, ammoBall, ammoCharge, ammoCount, ammoEnchants
         )
     }
 

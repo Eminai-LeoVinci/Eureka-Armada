@@ -11,9 +11,7 @@ import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.entity.ChestBlockEntity
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.armada.ArmadaGroup
-import org.valkyrienskies.eureka.item.Cannonball
-import org.valkyrienskies.eureka.item.CannonCharge
-import org.valkyrienskies.eureka.item.CannonballItem
+import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.eureka.registry.FuelRegistry
 import org.valkyrienskies.mod.common.shipObjectWorld
 
@@ -50,7 +48,7 @@ import org.valkyrienskies.mod.common.shipObjectWorld
 object ShipStores {
 
     /** One cannonball kind in the holds. */
-    data class AmmoCount(val ball: Cannonball, val charge: CannonCharge, val count: Int)
+    data class AmmoCount(val kind: RoundKind, val count: Int)
 
     /** One furnace-fuel kind in the holds, with how long one of it burns. */
     data class FuelCount(val itemId: String, val count: Int, val burnTicks: Int)
@@ -483,7 +481,7 @@ object ShipStores {
     fun tally(manifest: Manifest): Stores {
         val level = manifest.level
         var gunpowder = 0
-        val ammo = HashMap<Pair<Cannonball, CannonCharge>, Int>()
+        val ammo = HashMap<RoundKind, Int>()
         val fuels = HashMap<String, IntArray>() // itemId -> [count, burnTicks]
 
         // One stack, counted into whichever pile it belongs to. Answers whether it was stock at all, which
@@ -494,8 +492,8 @@ object ShipStores {
                 gunpowder += stack.count
                 return true
             }
-            if (item is CannonballItem) {
-                ammo.merge(item.ball to item.charge, stack.count, Int::plus)
+            RoundKind.of(stack)?.let {
+                ammo.merge(it, stack.count, Int::plus)
                 return true
             }
             val burn = FuelRegistry.INSTANCE.get(stack)
@@ -525,8 +523,8 @@ object ShipStores {
         return Stores(
             gunpowder = gunpowder,
             ammo = ammo.entries
-                .map { (kind, count) -> AmmoCount(kind.first, kind.second, count) }
-                .sortedWith(compareBy({ it.charge.ordinal }, { it.ball.ordinal })),
+                .map { (kind, count) -> AmmoCount(kind, count) }
+                .sortedWith(compareBy(RoundKind.ORDER) { it.kind }),
             fuels = fuels.entries
                 .map { (id, tallied) -> FuelCount(id, tallied[0], tallied[1]) }
                 .sortedByDescending { it.burnTicks }

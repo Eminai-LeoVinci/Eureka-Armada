@@ -445,6 +445,9 @@ object ShipMarine {
         return if (strength == 0) dose.title() else EurekaPotions.levelled(dose.effect, strength - 1)
     }
 
+    /** (0.1.5) Whether [ship] is under Thawing now: she can't be frozen in, and it lets go one that is (ShipFreeze). */
+    internal fun isThawing(ship: LoadedServerShip, now: Long): Boolean = thawing(ship, now)
+
     private fun thawing(ship: LoadedServerShip, now: Long): Boolean =
         (ship.getAttachment(EurekaShipControl::class.java)?.marineThawUntil ?: 0L) > now
 

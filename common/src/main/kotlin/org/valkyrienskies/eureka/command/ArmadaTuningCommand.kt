@@ -211,6 +211,26 @@ object ArmadaTuningCommand {
                 }
             )
 
+    /** (0.1.5) A per-level list of plain numbers ("6,11,16"), level I first. Stored as written, warned about like [chancesNode]. */
+    private fun levelsNode(word: String, label: String, unit: String, prop: KMutableProperty0<String>):
+        LiteralArgumentBuilder<CommandSourceStack> =
+        literal(word)
+            .executes { show(it, label, "\"${prop.get()}\" $unit, level I first") }
+            .then(
+                argument("spec", StringArgumentType.greedyString()).executes { ctx ->
+                    val spec = StringArgumentType.getString(ctx, "spec")
+                    val result = store(ctx, label, { prop.set(spec) }, "\"$spec\" $unit, level I first")
+                    val bad = spec.split(',', ';').count { it.isNotBlank() && it.trim().toDoubleOrNull() == null }
+                    if (bad > 0) {
+                        ctx.source.sendSuccess({
+                            Component.literal("$bad of the entries were not numbers and will be ignored.")
+                                .withStyle(ChatFormatting.YELLOW)
+                        }, false)
+                    }
+                    result
+                }
+            )
+
     /** One node covering a per-powder-charge triple, plus "all" to sweep the three at once. */
     private fun chargeNode(name: String, unit: String, charges: List<Pair<String, KMutableProperty0<Double>>>):
         LiteralArgumentBuilder<CommandSourceStack> {
@@ -386,6 +406,24 @@ object ArmadaTuningCommand {
                     )
                 )
         )
+        // (0.1.5) Emerald rounds and what their enchantments do. The per-level lists are plain numbers, level I first.
+        root.then(
+            literal("emerald")
+                .then(intNode("guaranteed", "emerald guaranteed", "rungs made certain", cfg::cannonEmeraldBonusGuaranteed))
+                .then(intNode("max-enchantments", "emerald max-enchantments", "per ball", cfg::emeraldCannonballMaxEnchantments))
+                .then(intNode("homing-strength", "homing strength", "of 100", cfg::cannonEnchantHomingStrength))
+                .then(doubleNode("homing-range", "homing range", "blocks", cfg::cannonEnchantHomingRange))
+                .then(levelsNode("velocity-speed", "velocity speed", "% faster", cfg::cannonEnchantVelocitySpeedPercents))
+                .then(levelsNode("velocity-drop", "velocity drop", "% of gravity and drag", cfg::cannonEnchantVelocityDropPercents))
+                .then(doubleNode("velocity-range", "velocity range", "blocks", cfg::cannonEnchantVelocityRange))
+                .then(levelsNode("incendiary-blocks", "incendiary blocks", "blocks lit", cfg::cannonEnchantIncendiaryBlocks))
+                .then(levelsNode("incendiary-spread", "incendiary spread", "s", cfg::cannonEnchantIncendiarySpreadSeconds))
+                .then(levelsNode("storm-strikes", "storm strikes", "bolts", cfg::cannonEnchantStormStrikes))
+                .then(intNode("storm-fires", "storm fires", "blocks at most per bolt", cfg::cannonEnchantStormFires))
+                .then(doubleNode("freeze-seconds", "freeze", "s", cfg::cannonEnchantFreezeSeconds))
+                .then(intNode("breach-bonus", "breach bonus", "blocks over explosive", cfg::cannonEnchantBreachBonusBlocks))
+                .then(levelsNode("bomb-radius", "bomb radius", "blocks over explosive", cfg::cannonEnchantBombRadius))
+        )
         root.then(
             literal("fire")
                 .then(
@@ -436,6 +474,18 @@ object ArmadaTuningCommand {
                 "max ${cfg.cannonExplosiveMaxBlastRadius}"
         )
         lines.add("armor-piercing strikes: \"${cfg.cannonArmorPiercingStrikePercents}\"")
+        lines.add(
+            "emerald: ${cfg.cannonEmeraldBonusGuaranteed} certain, up to ${cfg.emeraldCannonballMaxEnchantments} enchantments; " +
+                "homing ${cfg.cannonEnchantHomingStrength} of 100 within ${cfg.cannonEnchantHomingRange}; " +
+                "velocity +${cfg.cannonEnchantVelocitySpeedPercents}%, drop ${cfg.cannonEnchantVelocityDropPercents}%, " +
+                "range ${cfg.cannonEnchantVelocityRange}"
+        )
+        lines.add(
+            "emerald: incendiary ${cfg.cannonEnchantIncendiaryBlocks} blocks, spread ${cfg.cannonEnchantIncendiarySpreadSeconds} s; " +
+                "storm ${cfg.cannonEnchantStormStrikes} bolts, 1-${cfg.cannonEnchantStormFires} fires; " +
+                "freeze ${cfg.cannonEnchantFreezeSeconds} s; breach +${cfg.cannonEnchantBreachBonusBlocks} blocks; " +
+                "bomb +${cfg.cannonEnchantBombRadius} radius"
+        )
         lines.add(
             "fire: spreads ${cfg.shipFireSpreads}, burn ${cfg.shipFireBurnSecondsMin}-${cfg.shipFireBurnSecondsMax} s, " +
                 "watch ${cfg.fireWatchHorizontalBlocks}x${cfg.fireWatchVerticalBlocks} douse ${cfg.fireWatchDouseBlocks} " +

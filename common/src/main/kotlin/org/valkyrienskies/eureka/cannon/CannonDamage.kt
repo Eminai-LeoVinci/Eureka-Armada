@@ -142,17 +142,39 @@ object CannonDamage {
      * actually struck; it does not reach across into another. A shell that craters the seabed beside a ship
      * leaves the ship alone, which is the same rule the solid shot has always followed.
      */
-    fun burst(level: ServerLevel, origin: BlockPos, count: Int, effects: Int = Int.MAX_VALUE): Int =
-        BreakCause.asHostile { burstHull(level, origin, count, effects) }
+    fun burst(
+        level: ServerLevel,
+        origin: BlockPos,
+        count: Int,
+        effects: Int = Int.MAX_VALUE,
+        /** (0.1.5) Blocks of radius on top of what [count] buys: a Bomb round's. */
+        extraRadius: Double = 0.0
+    ): Int = BreakCause.asHostile { burstHull(level, origin, count, effects, extraRadius) }
 
-    private fun burstHull(level: ServerLevel, origin: BlockPos, rolled: Int, effects: Int): Int {
+    /**
+     * (0.1.5) Take out exactly [cells], showing the break effect for at most [effects] of them: the way a Breach round
+     * makes through the walls before the one it explodes at ([BreachBore], which leaves unbreakable blocks out). Returns
+     * how many effects were spent. Cannon Resistance has its say on the explosion that follows, not on this.
+     */
+    fun bore(level: ServerLevel, cells: List<BlockPos>, effects: Int): Int = BreakCause.asHostile {
+        if (cells.isEmpty()) return@asHostile 0
+        ShipCombat.markHit(level, cells.first())
+        val shown = minOf(cells.size, maxOf(effects, 0))
+        for ((index, pos) in cells.withIndex()) {
+            if (index < shown) level.destroyBlock(pos, false) else remove(level, pos)
+        }
+        markLods(level, cells.first(), cells)
+        shown
+    }
+
+    private fun burstHull(level: ServerLevel, origin: BlockPos, rolled: Int, effects: Int, extraRadius: Double): Int {
         if (rolled <= 0) return 0
         ShipCombat.markHit(level, origin)
         // (0.1.4) Marine Defense spares some of her blocks; a hit that breaks nothing was still a hit (marked above).
         val count = defended(level, origin, rolled)
         if (count <= 0) return 0
 
-        val radius = blastRadius(count)
+        val radius = blastRadius(count, extraRadius)
         val reach = radius * radius
         val span = floor(radius).toInt()
 
@@ -206,8 +228,9 @@ object CannonDamage {
      * The ceiling is the only thing that says no. It exists because the carve is a cube's worth of block reads
      * and writes in a single tick, and it is deliberately set far above anything the damage ladders can reach.
      */
-    fun blastRadius(count: Int): Double {
+    fun blastRadius(count: Int, extra: Double = 0.0): Double {
         val cap = EurekaConfig.SERVER.cannonExplosiveMaxBlastRadius.coerceAtLeast(0.0)
+        if (extra > 0.0) return (blastRadius(count) + extra).coerceAtMost(cap)
         val fixed = EurekaConfig.SERVER.cannonExplosiveBlastRadius
         if (fixed > 0.0) return fixed.coerceAtMost(cap)
         if (count <= 1) return 0.0

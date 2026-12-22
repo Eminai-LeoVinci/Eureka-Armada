@@ -3,12 +3,12 @@ package org.valkyrienskies.eureka.cannon
 import net.minecraft.core.component.DataComponents
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.component.ItemContainerContents
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.crew.HoldTag
 import org.valkyrienskies.eureka.crew.ShipStores
+import org.valkyrienskies.eureka.item.RoundKind
 
 /**
  * (0.1.4) Where a player manning a gun draws powder and shot from, and how much there is: one snapshot per action
@@ -45,20 +45,19 @@ class GunnerSupply private constructor(
     }
 
     /**
-     * Every kind of item matching [matches] on hand, with how many: the player's inventory and the holds tagged for
-     * [tag], shulker boxes included, in one walk.
+     * Every kind of round on hand, with how many: the player's inventory and the holds tagged for Shot, shulker boxes
+     * included, in one walk. (0.1.5) By [RoundKind], so rounds with different enchantments are counted apart.
      */
-    fun tally(tag: HoldTag, matches: (ItemStack) -> Boolean): Map<Item, Int> {
-        val out = HashMap<Item, Int>()
-        fun add(stack: ItemStack) {
-            if (!stack.isEmpty && matches(stack)) out.merge(stack.item, stack.count, Int::plus)
+    fun rounds(): Map<RoundKind, Int> {
+        val tag = HoldTag.CANNONBALLS
+        val out = HashMap<RoundKind, Int>()
+        fun add(stack: ItemStack): Boolean {
+            val kind = RoundKind.of(stack) ?: return false
+            out.merge(kind, stack.count, Int::plus)
+            return true
         }
         fun walk(stack: ItemStack) {
-            if (stack.isEmpty) return
-            if (matches(stack)) {
-                add(stack)
-                return
-            }
+            if (stack.isEmpty || add(stack)) return
             stack.get(DataComponents.CONTAINER)?.nonEmptyItems()?.forEach { add(it) }
         }
         val inventory = player.inventory

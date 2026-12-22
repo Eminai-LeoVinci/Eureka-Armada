@@ -23,7 +23,6 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.item.ItemStack
 import org.lwjgl.glfw.GLFW
 import org.lwjgl.opengl.GL11
-import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.crew.CrewDuty
 import org.valkyrienskies.eureka.crew.CrewManifest
 import org.valkyrienskies.eureka.crew.CrewRoll
@@ -36,8 +35,8 @@ import org.valkyrienskies.eureka.gui.ScrollNotches
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmButton
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmIconButton
 import org.valkyrienskies.eureka.gui.shiphelm.ShipHelmTab
-import org.valkyrienskies.eureka.item.Cannonball
-import org.valkyrienskies.eureka.item.CannonCharge
+import org.valkyrienskies.eureka.item.RoundEnchants
+import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.mod.client.ShipGamepad
 import java.util.UUID
 import kotlin.math.abs
@@ -263,7 +262,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
      *
      * Reset by [forgetModes] when the connection drops, so it lives exactly as long as the voyage does.
      */
-    private var selectedAmmo: Pair<Cannonball, CannonCharge>?
+    private var selectedAmmo: RoundKind?
         get() = rememberedAmmo
         set(value) {
             rememberedAmmo = value
@@ -1060,7 +1059,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         }
         if (choose && padSel >= 0) {
             holds.ammo.getOrNull(padSel)?.let { pick ->
-                PathNetworkingFabric.sendCrewGunAmmo(snapshot.helm, card.villager, pick.ball, pick.charge)
+                PathNetworkingFabric.sendCrewGunAmmo(snapshot.helm, card.villager, pick.kind)
                 cardAmmoMenuOpen = false
             }
         }
@@ -1108,7 +1107,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         }
         if (choose && padSel >= 0) {
             holds.ammo.getOrNull(padSel)?.let { pick ->
-                selectedAmmo = pick.ball to pick.charge
+                selectedAmmo = pick.kind
                 ammoMenuOpen = false
             }
         }
@@ -1812,12 +1811,22 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         val holds = stores ?: return OPS_READING_TEXT
         if (holds.ammo.isEmpty()) return OPS_AMMO_NONE_TEXT
         val chosen = selectedAmmo ?: return OPS_AMMO_NONE_TEXT
-        val count = holds.ammo.firstOrNull { it.ball == chosen.first && it.charge == chosen.second }?.count ?: 0
-        return Component.literal("${ammoName(chosen.first, chosen.second)} x $count ▾")
+        val count = holds.ammo.firstOrNull { it.kind == chosen }?.count ?: 0
+        return Component.literal(ammoLine(chosen, " x $count ▾", OPS_AMMO_W))
     }
 
-    private fun ammoName(ball: Cannonball, charge: CannonCharge): String =
-        ItemStack(EurekaItems.cannonball(ball, charge)).hoverName.string
+    /**
+     * (0.1.5) A round and its [count] in a row [width] wide. An enchanted one leads with its metal and names what it holds,
+     * which is what tells two stacks apart; the count is always whole, and a list too long for the row ends in dots.
+     */
+    private fun ammoLine(kind: RoundKind, count: String, width: Int): String {
+        val name = ItemStack(kind.item).hoverName.string
+        val held = RoundEnchants.names(kind.enchants)?.string ?: return name + count
+        val room = ((width - 10) / SMALL).toInt() - font.width(count)
+        val text = "${kind.ball.metal.replaceFirstChar { it.uppercase() }}: $held"
+        if (font.width(text) <= room) return text + count
+        return font.plainSubstrByWidth(text, room - font.width("...")).trimEnd(' ', ',') + "..." + count
+    }
 
     /** One painted Operations button, lit by mouse or by being the pad's stop. */
     private fun opsButton(guiGraphics: GuiGraphics, stop: Int, text: Component, mouseX: Int, mouseY: Int) {
@@ -2053,8 +2062,8 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
                 fireAtWill = !fireAtWill
                 PathNetworkingFabric.sendCrewFireAtWill(snapshot.helm, fireAtWill)
             }
-            STOP_SHOT -> selectedAmmo?.let { (ball, charge) ->
-                PathNetworkingFabric.sendCrewRestockShot(snapshot.helm, shotSide, ball, charge, shotLayer)
+            STOP_SHOT -> selectedAmmo?.let { round ->
+                PathNetworkingFabric.sendCrewRestockShot(snapshot.helm, shotSide, round, shotLayer)
             }
             STOP_SHOT_SIDE -> shotSide = pickSide(shotSide, STOP_SHOT_SIDE, mouseX)
             STOP_SHOT_LAYER -> openLayerMenu(STOP_SHOT_LAYER)
@@ -2125,7 +2134,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
                     val index = ammoMenuScroll + (my - menuY) / AMMO_MENU_ROW_H
                     holds.ammo.getOrNull(index)?.let { pick ->
                         if ((my - menuY) / AMMO_MENU_ROW_H < AMMO_MENU_ROWS) {
-                            selectedAmmo = pick.ball to pick.charge
+                            selectedAmmo = pick.kind
                         }
                     }
                 }
@@ -2198,7 +2207,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
             if (hovered) guiGraphics.fill(x + 1, rowY, x + OPS_AMMO_W - 1, rowY + AMMO_MENU_ROW_H, ACCENT)
             small(
                 guiGraphics,
-                Component.literal("${ammoName(entry.ball, entry.charge)} x ${entry.count}"),
+                Component.literal(ammoLine(entry.kind, " x ${entry.count}", OPS_AMMO_W)),
                 x + 4, rowY + 3,
                 if (hovered) 0xFFFFFFFF.toInt() else TEXT
             )
@@ -2282,17 +2291,14 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
                 shotLayer = memory.shotLayer.coerceIn(0, decks.size)
                 CrewOperations.AssignMode.entries.getOrNull(memory.crewMode)?.let { crewMode = it }
                 CrewOperations.AssignMode.entries.getOrNull(memory.fireMode)?.let { fireMode = it }
-                val ball = Cannonball.entries.getOrNull(memory.ammoBall)
-                val charge = CannonCharge.entries.getOrNull(memory.ammoCharge)
-                if (ball != null && charge != null && next.ammo.any { it.ball == ball && it.charge == charge }) {
-                    selectedAmmo = ball to charge
-                }
+                val round = RoundKind.read(memory.ammoBall, memory.ammoCharge, memory.ammoEnchants)
+                if (round != null && next.ammo.any { it.kind == round }) selectedAmmo = round
             }
         }
         val chosen = selectedAmmo
-        val stillThere = chosen != null && next.ammo.any { it.ball == chosen.first && it.charge == chosen.second }
+        val stillThere = chosen != null && next.ammo.any { it.kind == chosen }
         if (!stillThere) {
-            selectedAmmo = next.ammo.firstOrNull()?.let { it.ball to it.charge }
+            selectedAmmo = next.ammo.firstOrNull()?.kind
         }
         // A deck that stopped existing -- guns torn out, the ship rebuilt under the open book -- falls
         // back to All rather than pointing an order at nothing.
@@ -2528,10 +2534,9 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         val ammoText = when {
             card.ammoBall < 0 -> CARD_AMMO_EMPTY_TEXT
             else -> {
-                val ball = Cannonball.entries.getOrNull(card.ammoBall)
-                val charge = CannonCharge.entries.getOrNull(card.ammoCharge)
-                if (ball == null || charge == null) CARD_AMMO_EMPTY_TEXT
-                else Component.literal("${ammoName(ball, charge)} x ${card.ammoCount} ▾")
+                val round = RoundKind.read(card.ammoBall, card.ammoCharge, card.ammoEnchants)
+                if (round == null) CARD_AMMO_EMPTY_TEXT
+                else Component.literal(ammoLine(round, " x ${card.ammoCount} ▾", GUN_AMMO_BTN_W))
             }
         }
         cardGunRow(guiGraphics, card, 2, CARD_AMMO_TEXT, ammoText, CARD_STOP_AMMO, mouseX, mouseY)
@@ -2680,7 +2685,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
             if (hovered) guiGraphics.fill(x + 1, rowY, x + GUN_AMMO_BTN_W - 1, rowY + AMMO_MENU_ROW_H, ACCENT)
             small(
                 guiGraphics,
-                Component.literal("${ammoName(entry.ball, entry.charge)} x ${entry.count}"),
+                Component.literal(ammoLine(entry.kind, " x ${entry.count}", GUN_AMMO_BTN_W)),
                 x + 4, rowY + 3,
                 if (hovered) 0xFFFFFFFF.toInt() else TEXT
             )
@@ -2700,7 +2705,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
                 val row = (my - menuY) / AMMO_MENU_ROW_H
                 if (row < AMMO_MENU_ROWS) {
                     holds.ammo.getOrNull(cardAmmoMenuScroll + row)?.let { pick ->
-                        PathNetworkingFabric.sendCrewGunAmmo(snapshot.helm, card.villager, pick.ball, pick.charge)
+                        PathNetworkingFabric.sendCrewGunAmmo(snapshot.helm, card.villager, pick.kind)
                     }
                 }
             }
@@ -3002,7 +3007,7 @@ class CrewManifestScreen private constructor(private var snapshot: CrewManifest.
         private var rememberedShotLayer = 0
 
         /** The round chosen in the ammunition dropdown. Null means "not chosen yet"; see [selectedAmmo]. */
-        private var rememberedAmmo: Pair<Cannonball, CannonCharge>? = null
+        private var rememberedAmmo: RoundKind? = null
 
         /** Every remembered order back to its default. Called when the client disconnects. */
         fun forgetModes() {

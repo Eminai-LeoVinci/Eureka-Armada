@@ -1,0 +1,20 @@
+{
+  "description": {
+    "translate": "enchantment.vs_eureka.storm_caller"
+  },
+  "supported_items": "#vs_eureka:enchantable/cannonball",
+  "weight": 5,
+  "max_level": 3,
+  "min_cost": {
+    "base": 8,
+    "per_level_above_first": 10
+  },
+  "max_cost": {
+    "base": 58,
+    "per_level_above_first": 10
+  },
+  "anvil_cost": 1,
+  "slots": [
+    "mainhand"
+  ]
+}
