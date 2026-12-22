@@ -179,7 +179,7 @@ internal class ShipwrightStock private constructor(
 
         // A single shulker box holding no more than a vanilla one can: one packed past 27 slots (a modded or hand-made
         // box) is left alone rather than rewritten into 27 and losing the rest.
-        private fun usableShulker(stack: ItemStack): Boolean {
+        fun usableShulker(stack: ItemStack): Boolean {
             if (!isShulker(stack) || stack.count != 1) return false
             // 1.20.1: every packed stack carries its Slot byte; one at slot 27 or past it is a box this would cut short.
             val packed = BlockItem.getBlockEntityData(stack)?.getList("Items", 10) ?: return true

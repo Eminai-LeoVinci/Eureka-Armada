@@ -9,13 +9,17 @@ import net.minecraft.world.ContainerHelper
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.entity.BarrelBlockEntity
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
+import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.entity.ChestBlockEntity
+import net.minecraft.world.level.block.state.properties.ChestType
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.armada.ArmadaGroup
 import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.eureka.registry.FuelRegistry
+import org.valkyrienskies.eureka.util.ShipwrightStock
 import org.valkyrienskies.mod.common.shipObjectWorld
 
 /**
@@ -106,8 +110,17 @@ object ShipStores {
 
     /** One box, with the number a captain reads and what it has learned it is for. */
     class Hold(val box: BaseContainerBlockEntity, val label: String?) {
-        val tags: Set<HoldTag> get() = HoldTags.tagsOf(box)
-        fun isFor(tag: HoldTag): Boolean = HoldTags.has(box, tag)
+        /** What it is for, as its screen shows it: each half of a double chest is for what either half is tagged. */
+        val tags: Set<HoldTag> by lazy(LazyThreadSafetyMode.NONE) {
+            HoldTags.tagsOf(box) + HoldTags.tagsOf(otherHalf())
+        }
+        fun isFor(tag: HoldTag): Boolean = tag in tags
+
+        private fun otherHalf(): BlockEntity? {
+            val state = box.blockState
+            if (state.block !is ChestBlock || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE) return null
+            return box.level?.getBlockEntity(box.blockPos.relative(ChestBlock.getConnectedDirection(state)))
+        }
 
         /** For a message. A hull with no claimed wheel has no numbers, so say where it is instead. */
         val name: String
@@ -159,19 +172,18 @@ object ShipStores {
         }
 
         /**
-         * Where stock of [tag]'s kind should be PAID BACK: the tagged boxes first, then the first box on the
-         * lowest deck, then anywhere it will go.
+         * Where stock of [tag]'s kind should be PAID BACK, each group to be filled before the next is touched: the
+         * boxes tagged for it, then the boxes tagged for nothing, then those that are for something else.
          *
          * The middle step is the "cold ship" rule. Ammunition unloaded from the guns of a hull that has never
          * had a cannonball in a chest has to land somewhere, and scattering it into whatever had room is how
-         * a captain ends up finding shot in three rooms. One predictable box, and the caller says which.
+         * a captain ends up finding shot in three rooms. The powder room is the last place it goes.
          */
-        fun payInto(tag: HoldTag?): List<Hold> {
-            if (tag == null) return holds
-            val preferred = holds.filter { it.isFor(tag) }
-            if (preferred.isNotEmpty()) return preferred + holds.filterNot { it.isFor(tag) }
-            val fallback = holds.firstOrNull() ?: return holds
-            return listOf(fallback) + holds.drop(1)
+        private fun payInto(tag: HoldTag?): List<List<Hold>> {
+            if (tag == null) return listOf(holds)
+            val (own, others) = holds.partition { it.isFor(tag) }
+            val (plain, claimed) = others.partition { it.tags.isEmpty() }
+            return listOf(own, plain, claimed)
         }
 
         /** The box a cold ship falls back on, for the message that has to name it. */
@@ -275,7 +287,8 @@ object ShipStores {
          * colour and everything else already inside it survive untouched.
          *
          * Only boxes that are ALREADY shulkers are used -- nothing is ever packed into a shulker that was
-         * not there, and no shulker is created. This tidies a hold; it does not reorganise one.
+         * not there, and no shulker is created. This tidies a hold; it does not reorganise one. A spare furnace,
+         * hopper or chest can hold items inside it as well, but nobody would look for the stock in there.
          */
         private fun repack(visit: List<Hold>, stack: ItemStack, into: MutableSet<String>) {
             for (hold in visit) {
@@ -283,19 +296,21 @@ object ShipStores {
                 val box = hold.box
                 var touched = false
 
-                // Emptiest first, and matching boxes ahead of untouched ones.
+                // Boxes with some of it already come first, the emptiest of them leading, then the empty ones.
                 val candidates = (0 until box.containerSize)
                     .mapNotNull { slot ->
                         val item = box.getItem(slot)
-                        if (item.isEmpty || item.count != 1) return@mapNotNull null
-                        val packed = packedItems(item) ?: return@mapNotNull null
+                        if (!ShipwrightStock.usableShulker(item)) return@mapNotNull null
+                        // A new shulker has no data at all yet. One with some but no items may still have loot to roll.
+                        val packed = packedItems(item)
+                            ?: if (BlockItem.getBlockEntityData(item) == null) emptyList() else return@mapNotNull null
                         val items = packed.map { it.copy() }
                         // A shulker holding something else entirely is somebody's filing; leave it be.
                         val holdsOther = items.any { !it.isEmpty && !ItemStack.isSameItemSameTags(it, stack) }
                         if (holdsOther) return@mapNotNull null
                         Triple(slot, item, items)
                     }
-                    .sortedBy { (_, _, items) -> items.sumOf { it.count } }
+                    .sortedWith(compareBy({ (_, _, items) -> items.all { it.isEmpty } }, { (_, _, items) -> items.sumOf { it.count } }))
 
                 for ((slot, boxStack, items) in candidates) {
                     if (stack.isEmpty) break
@@ -391,16 +406,21 @@ object ShipStores {
         /**
          * Pay [stack] back into the holds, preferring boxes tagged for [tag], and answer what would not fit.
          *
-         * Merges onto matching stacks first -- respecting the smaller of the item's and the container's stack
-         * limits -- then takes empty slots. The remainder is returned rather than dropped or voided, because
-         * only the caller knows where in the world "here" is; a swap-out at a gun drops its overflow at the
-         * gun, not at some chest.
+         * Every tagged box is filled, its shulkers with it, before any other box is touched ([payInto]). The remainder
+         * is returned rather than dropped or voided, because only the caller knows where in the world "here" is; a
+         * swap-out at a gun drops its overflow at the gun, not at some chest.
          */
         fun deposit(tag: HoldTag?, stack: ItemStack): Deposit {
-            if (stack.isEmpty) return Deposit(stack, emptyList())
-            val visit = payInto(tag)
             val into = LinkedHashSet<String>()
+            for (group in payInto(tag)) stow(group, stack, into)
+            return Deposit(stack, into.toList())
+        }
 
+        /**
+         * Put what fits of [stack] into the boxes of [visit]: onto matching stacks first -- respecting the smaller of the
+         * item's and the container's stack limits -- then into their shulkers, then into empty slots.
+         */
+        private fun stow(visit: List<Hold>, stack: ItemStack, into: MutableSet<String>) {
             // Merge pass first, so part-stacks fill up before fresh slots are broken into.
             for (hold in visit) {
                 if (stack.isEmpty) break
@@ -450,8 +470,6 @@ object ShipStores {
                     into.add(hold.name)
                 }
             }
-
-            return Deposit(stack, into.toList())
         }
     }
 
@@ -469,9 +487,6 @@ object ShipStores {
         amount: Int
     ): Int = manifest(level, ship).withdraw(null, predicate, amount).taken
 
-    fun deposit(level: ServerLevel, ship: LoadedServerShip, stack: ItemStack): ItemStack =
-        manifest(level, ship).deposit(null, stack).leftover
-
     // endregion
 
     /**
@@ -487,25 +502,22 @@ object ShipStores {
         val ammo = HashMap<RoundKind, Int>()
         val fuels = HashMap<String, IntArray>() // itemId -> [count, burnTicks]
 
-        // One stack, counted into whichever pile it belongs to. Answers whether it was stock at all, which
-        // is what tells the sweep below to look INSIDE a stack it did not recognise.
-        fun record(stack: ItemStack): Boolean {
+        // One stack, counted into whichever pile it belongs to, if any.
+        fun record(stack: ItemStack) {
             val item = stack.item
             if (stack.`is`(Items.GUNPOWDER)) {
                 gunpowder += stack.count
-                return true
+                return
             }
             RoundKind.of(stack)?.let {
                 ammo.merge(it, stack.count, Int::plus)
-                return true
+                return
             }
             val burn = FuelRegistry.INSTANCE.get(stack)
             if (burn > 0) {
                 val id = BuiltInRegistries.ITEM.getKey(item).toString()
                 fuels.getOrPut(id) { intArrayOf(0, burn) }[0] += stack.count
-                return true
             }
-            return false
         }
 
         for (hold in manifest.holds) {
@@ -513,7 +525,7 @@ object ShipStores {
             for (slot in 0 until box.containerSize) {
                 val stack = box.getItem(slot)
                 if (stack.isEmpty) continue
-                if (record(stack)) continue
+                record(stack)
 
                 // A shulker box in the hold is stock like anything else, and the restocks can reach into
                 // one -- so the tally has to see the same shelf they do, or the Operations tab reports an
