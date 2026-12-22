@@ -13,7 +13,6 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.joml.Vector3d
 import org.valkyrienskies.core.api.ships.LoadedServerShip
 import org.valkyrienskies.eureka.EurekaConfig
-import org.valkyrienskies.eureka.EurekaItems
 import org.valkyrienskies.eureka.EurekaProperties
 import org.valkyrienskies.eureka.block.CannonBlock
 import org.valkyrienskies.eureka.block.CannonPart
@@ -22,8 +21,7 @@ import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.PowderCharge
 import org.valkyrienskies.eureka.follow.ShipCrew
-import org.valkyrienskies.eureka.item.Cannonball
-import org.valkyrienskies.eureka.item.CannonCharge
+import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.eureka.path.PathMessages
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import java.util.UUID
@@ -84,7 +82,9 @@ object CrewOperations {
         val ammoCharge: Int,
         val crewLayer: Int,
         val ctrlLayer: Int,
-        val shotLayer: Int
+        val shotLayer: Int,
+        /** (0.1.5) What the remembered round is enchanted with (RoundEnchants.signature). */
+        val ammoEnchants: String = ""
     )
 
     /**
@@ -531,15 +531,15 @@ object CrewOperations {
         player: ServerPlayer,
         helm: Long,
         side: Side,
-        ball: Cannonball,
-        charge: CannonCharge,
+        round: RoundKind,
         layer: Int
     ) {
         val op = gate(level, player, helm) ?: return
         rememberOps(op) {
             it.opsShotSide = side.ordinal
-            it.opsAmmoBall = ball.ordinal
-            it.opsAmmoCharge = charge.ordinal
+            it.opsAmmoBall = round.ball.ordinal
+            it.opsAmmoCharge = round.charge.ordinal
+            it.opsAmmoEnchants = round.enchants
             it.opsShotLayer = layer
         }
         if (!storesManned(op)) return
@@ -558,7 +558,7 @@ object CrewOperations {
         val lockedGuns = ledger.stationedBerths()
             .filter { it.locked }
             .mapNotNullTo(HashSet()) { it.station }
-        val chosen = ItemStack(EurekaItems.cannonball(ball, charge))
+        val chosen = round.stack(level.registryAccess())
 
         // One walk of the ship, spent over every gun below. The old code took a fresh armada-wide chunk walk
         // per gun, so a sixty-gun broadside read every container sixty times -- and now that each read also
@@ -730,12 +730,11 @@ object CrewOperations {
         player: ServerPlayer,
         helm: Long,
         villager: UUID,
-        ball: Cannonball,
-        charge: CannonCharge
+        round: RoundKind
     ) {
         val op = gate(level, player, helm) ?: return
         val (berth, gun) = cardGun(op, villager) ?: return
-        val chosen = ItemStack(EurekaItems.cannonball(ball, charge))
+        val chosen = round.stack(level.registryAccess())
 
         if (!gun.shot.isEmpty && !ItemStack.isSameItemSameComponents(gun.shot, chosen)) {
             val out = gun.shot
@@ -969,7 +968,8 @@ object CrewOperations {
                 it.opsCrewSide, it.opsCtrlSide, it.opsShotSide,
                 it.opsCrewMode, it.opsFireMode,
                 it.opsAmmoBall, it.opsAmmoCharge,
-                it.opsCrewLayer, it.opsCtrlLayer, it.opsShotLayer
+                it.opsCrewLayer, it.opsCtrlLayer, it.opsShotLayer,
+                it.opsAmmoEnchants
             )
         }
         val tally = ShipStores.tally(level, ship)

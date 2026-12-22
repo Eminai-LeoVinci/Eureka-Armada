@@ -1,0 +1,12 @@
+{
+  "replace": false,
+  "values": [
+    "vs_eureka:homing",
+    "vs_eureka:velocity",
+    "vs_eureka:incendiary",
+    "vs_eureka:storm_caller",
+    "vs_eureka:freeze",
+    "vs_eureka:breach",
+    "vs_eureka:bomb"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "replace": false,
+  "values": [
+    "vs_eureka:emerald_copper_cannonball",
+    "vs_eureka:emerald_iron_cannonball",
+    "vs_eureka:emerald_steel_cannonball",
+    "vs_eureka:emerald_gold_cannonball",
+    "vs_eureka:emerald_netherite_cannonball"
+  ]
+}

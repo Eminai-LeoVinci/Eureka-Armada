@@ -19,6 +19,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.pirate.PirateHelm;
 import org.valkyrienskies.eureka.util.ShipFireBurn;
+import org.valkyrienskies.eureka.util.ShipFireSpread;
 import org.valkyrienskies.mod.common.VSGameUtilsKt;
 
 /**
@@ -139,6 +140,11 @@ public class MixinShipFireContainment {
         @Local(argsOnly = true) final BlockState fireState) {
 
         if (!vs_eureka$contained(level, firePos)) {
+            // (0.1.5) Spreading, for as long as an Incendiary round's time runs: vanilla does the burning, but the fire
+            // still goes on the list the crew's fire watch works from.
+            if (level instanceof ServerLevel serverLevel && ShipFireSpread.spreadingAt(level, firePos)) {
+                ShipFireBurn.INSTANCE.burnedThrough(serverLevel, firePos);
+            }
             checkBurnOut.call(self, level, neighbour, chance, random, age);
             return;
         }
@@ -213,7 +219,8 @@ public class MixinShipFireContainment {
     /** Whether this fire is one we are keeping on a leash. */
     private static boolean vs_eureka$contained(final Level level, final BlockPos firePos) {
         return !EurekaConfig.SERVER.getShipFireSpreads()
-            && VSGameUtilsKt.getShipManagingPos(level, firePos) != null;
+            && VSGameUtilsKt.getShipManagingPos(level, firePos) != null
+            && !ShipFireSpread.spreadingAt(level, firePos);
     }
 
     /**

@@ -1,0 +1,20 @@
+{
+  "description": {
+    "translate": "enchantment.vs_eureka.bomb"
+  },
+  "supported_items": "#vs_eureka:enchantable/cannonball",
+  "weight": 2,
+  "max_level": 3,
+  "min_cost": {
+    "base": 30,
+    "per_level_above_first": 4
+  },
+  "max_cost": {
+    "base": 80,
+    "per_level_above_first": 4
+  },
+  "anvil_cost": 1,
+  "slots": [
+    "mainhand"
+  ]
+}

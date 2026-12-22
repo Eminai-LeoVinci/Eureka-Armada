@@ -1,0 +1,20 @@
+{
+  "description": {
+    "translate": "enchantment.vs_eureka.velocity"
+  },
+  "supported_items": "#vs_eureka:enchantable/cannonball",
+  "weight": 10,
+  "max_level": 5,
+  "min_cost": {
+    "base": 1,
+    "per_level_above_first": 8
+  },
+  "max_cost": {
+    "base": 51,
+    "per_level_above_first": 8
+  },
+  "anvil_cost": 1,
+  "slots": [
+    "mainhand"
+  ]
+}

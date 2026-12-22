@@ -73,6 +73,32 @@ class CannonballItem(val ball: Cannonball, val charge: CannonCharge, properties:
                 Component.translatable("item.vs_eureka.cannonball.armor_piercing", load.impacts)
                     .withStyle(ChatFormatting.AQUA)
             )
+            // (0.1.5) The range line already shows the raised floor; this says where it came from. A round whose
+            // enchantments make it explode says how wide, as an explosive one does.
+            CannonCharge.EMERALD -> {
+                adder.accept(
+                    Component.translatable("item.vs_eureka.cannonball.emerald", load.certainRungs)
+                        .withStyle(ChatFormatting.GREEN)
+                )
+                val loaded = Load(ball, charge, RoundEnchants.of(stack))
+                if (loaded.detonates) {
+                    adder.accept(
+                        Component.translatable(
+                            "item.vs_eureka.cannonball.burst",
+                            String.format("%.1f", CannonDamage.blastRadius(loaded.maxBlast, loaded.blastExtraRadius))
+                        ).withStyle(ChatFormatting.GREEN)
+                    )
+                }
+                val held = stack.enchantments.size()
+                val room = maxRoundEnchants - held
+                if (room > 0) {
+                    adder.accept(
+                        (if (held == 0) Component.translatable("item.vs_eureka.cannonball.enchantable", maxRoundEnchants)
+                        else Component.translatable("item.vs_eureka.cannonball.enchant_room", room))
+                            .withStyle(ChatFormatting.DARK_GRAY)
+                    )
+                }
+            }
         }
     }
 }

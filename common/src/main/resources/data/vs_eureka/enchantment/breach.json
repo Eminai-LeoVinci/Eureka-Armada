@@ -1,0 +1,20 @@
+{
+  "description": {
+    "translate": "enchantment.vs_eureka.breach"
+  },
+  "supported_items": "#vs_eureka:enchantable/cannonball",
+  "weight": 6,
+  "max_level": 3,
+  "min_cost": {
+    "base": 5,
+    "per_level_above_first": 13
+  },
+  "max_cost": {
+    "base": 55,
+    "per_level_above_first": 13
+  },
+  "anvil_cost": 1,
+  "slots": [
+    "mainhand"
+  ]
+}

@@ -69,11 +69,27 @@ object EurekaItems {
                 put(ball to charge, ITEMS.register(load.itemName) {
                     // Read at registration, which is why EurekaMod loads the config first: a stack size is
                 // baked into the item's properties and cannot change after this line runs.
-                CannonballItem(ball, charge, itemProps().stacksTo(EurekaConfig.SERVER.cannonballStackSize.coerceIn(1, 99)))
+                CannonballItem(ball, charge, roundProps(charge))
                 })
             }
         }
     }
+
+    /**
+     * (0.1.5) Emerald rounds go in an enchanting table, by the stack: every ball in it takes the same enchantment. Up to
+     * the config's limit each, so an enchanted stack goes back in for more until it is full. The table's own rules for
+     * them are the Fabric side's MixinEnchantmentMenu; the number is what its costs ask of an item before they are worth
+     * anything, and is iron's own.
+     */
+    private fun roundProps(charge: CannonCharge): Item.Properties {
+        val props = itemProps().stacksTo(stackSize(charge))
+        return if (charge == CannonCharge.EMERALD) props.enchantable(14) else props
+    }
+
+    /** (0.1.5) Emerald rounds stack to their own, smaller size: a whole stack takes one enchantment, so it is the stake. */
+    private fun stackSize(charge: CannonCharge): Int =
+        (if (charge == CannonCharge.EMERALD) EurekaConfig.SERVER.emeraldCannonballStackSize
+        else EurekaConfig.SERVER.cannonballStackSize).coerceIn(1, 99)
 
     /** The item for one metal-and-charge combination. */
     fun cannonball(ball: Cannonball, charge: CannonCharge): Item = CANNONBALLS.getValue(ball to charge).get()

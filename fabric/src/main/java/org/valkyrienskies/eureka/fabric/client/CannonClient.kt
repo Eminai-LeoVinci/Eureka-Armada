@@ -25,6 +25,7 @@ import org.valkyrienskies.eureka.fabric.client.pad.GunPad
 import org.valkyrienskies.eureka.fabric.client.pad.PadBridge
 import org.valkyrienskies.eureka.item.Cannonball
 import org.valkyrienskies.eureka.item.CannonCharge
+import org.valkyrienskies.eureka.item.RoundEnchants
 import org.valkyrienskies.mod.client.ShipCameraZoom
 import org.valkyrienskies.mod.client.ShipGamepad
 import org.valkyrienskies.mod.common.entity.ShipMountingEntity
@@ -544,7 +545,7 @@ object CannonClient {
         val v = view ?: return
         val now = client.level?.gameTime ?: viewTick
         val left = (v.reloadLeft - (now - viewTick)).coerceAtLeast(0L)
-        val round = roundName(v.roundBall, v.roundCharge)
+        val round = roundName(v.roundBall, v.roundCharge, v.roundEnchants)
         val lay = EurekaProperties.elevationDegrees(v.elevation).toInt()
         val swing = EurekaProperties.traverseDegrees(v.traverse)
         val swingText = when {
@@ -566,10 +567,11 @@ object CannonClient {
         )
     }
 
-    private fun roundName(ball: Int, charge: Int): Component {
+    private fun roundName(ball: Int, charge: Int, enchants: String): Component {
         val metal = Cannonball.entries.getOrNull(ball) ?: return Component.translatable("hud.vs_eureka.cannon.no_round")
         val kind = CannonCharge.entries.getOrNull(charge) ?: CannonCharge.PLAIN
-        return Component.translatable("item.vs_eureka.${kind.prefix}${metal.metal}_cannonball")
+        val name = Component.translatable("item.vs_eureka.${kind.prefix}${metal.metal}_cannonball")
+        return RoundEnchants.names(enchants)?.let { name.append(" (").append(it).append(")") } ?: name
     }
 
     private fun format(value: Double): String = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")

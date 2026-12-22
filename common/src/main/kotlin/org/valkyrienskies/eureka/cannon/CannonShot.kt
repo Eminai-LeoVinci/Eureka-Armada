@@ -23,6 +23,9 @@ import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
+import org.joml.Vector3d
+import org.joml.Vector3f
+import org.joml.Vector3fc
 import org.valkyrienskies.eureka.EurekaConfig
 import org.valkyrienskies.eureka.EurekaEntities
 import org.valkyrienskies.mod.common.getShipManagingPos
@@ -31,6 +34,12 @@ import org.valkyrienskies.eureka.item.CannonCharge
 import org.valkyrienskies.eureka.item.Cannonball
 import org.valkyrienskies.eureka.item.Load
 import org.valkyrienskies.eureka.item.CannonballItem
+import org.valkyrienskies.eureka.item.LevelSpec
+import org.valkyrienskies.eureka.item.RoundEnchant
+import org.valkyrienskies.eureka.item.RoundEnchants
+import org.valkyrienskies.eureka.ship.ShipFreeze
+import org.valkyrienskies.eureka.util.ShipFireSpread
+import org.valkyrienskies.mod.common.getLoadedShipManagingPos
 
 /**
  * A round in flight.
@@ -151,6 +160,15 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
      */
     private var effectBudget = EFFECT_BUDGET
 
+    /** (0.1.5) A Homing round's steering; null for any other, and for one that woke from a save (it flies straight on). */
+    private var guide: HomingGuide? = null
+
+    /** (0.1.5) How far an enchanted round has come, in blocks. */
+    private var travelled = 0.0
+
+    /** (0.1.5) The chunks ahead a fast round has already asked for ([scoutAhead]). */
+    private val scouted = HashSet<Long>()
+
     /** A cannonball is not a thing you can attack. */
     override fun hurtServer(level: ServerLevel, source: DamageSource, amount: Float): Boolean = false
 
@@ -170,6 +188,32 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         builder.define(POWDER, PowderCharge.SINGLE.ordinal)
         builder.define(GRAVITY, PowderCharge.SINGLE.gravity.toFloat())
         builder.define(DRAG, PowderCharge.SINGLE.drag.toFloat())
+        builder.define(FLIGHT, Vector3f())
+    }
+
+    /**
+     * (0.1.5) The client takes a fast or steering round's velocity from [FLIGHT], whole, and not from the motion packets,
+     * so that nothing between here and there rounds it or cuts it short. Older versions' packets carry at most 3.9 blocks a
+     * tick along each axis, a third of what a Velocity V round does, and a client flying it at that between the server's
+     * corrections shows a ball that stutters backwards across the sky.
+     */
+    override fun onSyncedDataUpdated(key: EntityDataAccessor<*>) {
+        super.onSyncedDataUpdated(key)
+        if (key == FLIGHT && level().isClientSide) flight()?.let { deltaMovement = it }
+    }
+
+    override fun lerpMotion(motion: Vec3) {
+        if (flight() == null) super.lerpMotion(motion)
+    }
+
+    private fun flight(): Vec3? {
+        val v = entityData.get(FLIGHT)
+        return if (v.x() == 0f && v.y() == 0f && v.z() == 0f) null else Vec3(v.x().toDouble(), v.y().toDouble(), v.z().toDouble())
+    }
+
+    private fun syncFlight() {
+        if (!load.enchants.has(RoundEnchant.VELOCITY) && !load.enchants.has(RoundEnchant.HOMING)) return
+        entityData.set(FLIGHT, Vector3f(deltaMovement.x.toFloat(), deltaMovement.y.toFloat(), deltaMovement.z.toFloat()))
     }
 
     override fun getItem(): ItemStack = entityData.get(SHOWN)
@@ -204,13 +248,17 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         entityData.set(POWDER, charge.ordinal)
         // Frozen at launch: an /armada gravity change mid-flight must not bend an arc already flying, and a
         // guest client's local config must not disagree with the number the server integrates. See GRAVITY.
-        entityData.set(GRAVITY, charge.gravity.toFloat())
-        entityData.set(DRAG, charge.drag.toFloat())
+        // (0.1.5) The charge's numbers, as a Velocity enchantment changes them: RoundFlight, which the crews solve by too.
+        val flight = RoundFlight.of(charge, load.enchants)
+        entityData.set(GRAVITY, flight.gravity.toFloat())
+        entityData.set(DRAG, flight.drag.toFloat())
         setPos(from.x, from.y, from.z)
         // The override is the AI's solved muzzle speed -- spent once, right here, so it needs no syncing
         // and no persistence: the client reads the resulting velocity off the spawn packet like any other,
         // and gravity/drag still come from the synced charge.
-        deltaMovement = direction.normalize().scale(speedOverride ?: charge.speed)
+        deltaMovement = direction.normalize().scale(speedOverride ?: flight.speed)
+        if (load.enchants.has(RoundEnchant.HOMING)) guide = HomingGuide(ownVessel)
+        syncFlight()
     }
 
     /**
@@ -290,6 +338,13 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
             }
         }
 
+        // (0.1.5) An enchanted round has its own way there: it steers, it outruns the chunks, and it does not stop for
+        // people. An unenchanted one, emerald or not, never enters this.
+        if (!load.enchants.isEmpty) {
+            flyEnchanted(level() as ServerLevel)
+            return
+        }
+
         // Entities first: a round that punches through a crew to hit the hull behind them is not a
         // cannonball, it is a rumour. Except an armor-piercing one, whose whole purchase is that it does not
         // stop -- flesh costs it a strike like a wall does, and the ball flies on to whatever stands behind.
@@ -334,6 +389,145 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         deltaMovement = deltaMovement.scale(entityData.get(DRAG).toDouble())
             .subtract(0.0, entityData.get(GRAVITY).toDouble(), 0.0)
         smoke()
+    }
+
+    /**
+     * (0.1.5) One tick of an enchanted round's flight.
+     *
+     * Three things differ from the plain one. It steers first, if it homes. It goes THROUGH people, hurting each once: its
+     * enchantments are for a hull, and a stack of sixteen is too dear to be spent on whoever stood at the rail. And its
+     * step can be seventeen blocks long, so everything that was near enough at three has to be exact -- people are tested
+     * against the line it flies rather than the box round it, its own ship's blocks do not hide an enemy further down the
+     * same step ([firstHit]), and the ground ahead is asked for before it is flown over ([scoutAhead]).
+     */
+    private fun flyEnchanted(level: ServerLevel) {
+        val velocity = load.enchants[RoundEnchant.VELOCITY]
+        if (velocity > 0 && travelled > EurekaConfig.SERVER.cannonEnchantVelocityRange) {
+            discard()
+            return
+        }
+        val strength = EurekaConfig.SERVER.cannonEnchantHomingStrength.coerceIn(0, 100)
+        // Clear of her own muzzle and rigging before it turns.
+        guide?.takeIf { armedAt(position()) }?.let { deltaMovement = it.steer(level, position(), deltaMovement, strength) }
+
+        val from = position()
+        val to = from.add(deltaMovement)
+        if (EurekaConfig.SERVER.cannonballChunkLoading) {
+            if (velocity > 0) scoutAhead(level)
+            // Hang a moment rather than make the server load the chunk on the spot, or fly into one that is in but not
+            // running yet: nothing ticks there, so the round would stop in the air and never ask for another chunk. The
+            // flight-time cap is what ends a wait for a chunk that never comes.
+            if (!clearAhead(level, from, to)) return
+        }
+
+        val hit = firstHit(level, from, to)
+        val end = hit?.location ?: to
+        cutThrough(level, from, end)
+        if (hit != null) {
+            land(level, hit)
+            return
+        }
+
+        setPos(to.x, to.y, to.z)
+        travelled += from.distanceTo(to)
+        // Drawn to a ship, it holds its speed and its height by as much as it is steered: a magic bullet does neither.
+        val free = if (guide?.locked == true) 1.0 - strength / 100.0 else 1.0
+        val kept = 1.0 - (1.0 - entityData.get(DRAG).toDouble()) * free
+        deltaMovement = deltaMovement.scale(kept).subtract(0.0, entityData.get(GRAVITY).toDouble() * free, 0.0)
+        syncFlight()
+    }
+
+    /** (0.1.5) The first block between [from] and [to] the round may strike, looking past its own gun and vessel. */
+    private fun firstHit(level: ServerLevel, from: Vec3, to: Vec3): BlockHitResult? {
+        val gap = to.subtract(from)
+        val length = gap.length()
+        if (length < 1.0e-6) return null
+        val ahead = gap.scale(1.0 / length)
+        var start = from
+        repeat(LOOKS_PAST) {
+            val hit = level.clip(ClipContext(start, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this))
+            if (hit.type == HitResult.Type.MISS) return null
+            if (!gun.contains(hit.blockPos) && !friendlyBlockHit(hit)) return hit
+            // Half a block on from where it met her own timber, and look again from there.
+            start = hit.location.add(ahead.scale(0.5))
+            if (start.distanceToSqr(from) >= length * length) return null
+        }
+        return null
+    }
+
+    /** (0.1.5) Hurt everyone on the line from [from] to [end], once each for the whole flight, and fly on. */
+    private fun cutThrough(level: ServerLevel, from: Vec3, end: Vec3) {
+        for (who in level.getEntities(this, AABB(from, end).inflate(0.5))) {
+            if (!who.isPickable || who === firedBy || who.id in pierced || !armedAt(who.position()) ||
+                aboardOwnVessel(who.position())
+            ) continue
+            val body = who.boundingBox.inflate(0.5)
+            if (!body.contains(from) && body.clip(from, end).isEmpty) continue
+            pierced.add(who.id)
+            // Flying on, so only a hit is news yet: the hull behind them may still be struck.
+            if (onTarget(who)) reportAim(true)
+            who.hurt(damageSources().explosion(this, firedBy), load.maxBlocks.toFloat())
+            val at = who.boundingBox.center
+            level.sendParticles(ParticleTypes.CRIT, at.x, at.y, at.z, 12, 0.3, 0.3, 0.3, 0.3)
+        }
+    }
+
+    /** (0.1.5) The end of an enchanted round's flight: through whatever Breach takes it through, and then the strike. */
+    private fun land(level: ServerLevel, hit: BlockHitResult) {
+        var where = hit.location
+        var spot = hit.blockPos
+        val breach = load.enchants[RoundEnchant.BREACH]
+        if (breach > 0) {
+            val path = BreachBore.plan(level, spot, where, deltaMovement, breach)
+            if (path.through.isNotEmpty()) {
+                level.playSound(null, where.x, where.y, where.z, SoundEvents.GENERIC_EXPLODE, SoundSource.BLOCKS, 2.0f, 1.5f)
+                level.sendParticles(ParticleTypes.EXPLOSION, where.x, where.y, where.z, 1, 0.0, 0.0, 0.0, 0.0)
+                effectBudget -= CannonDamage.bore(level, path.through, minOf(EFFECTS_PER_IMPACT, effectBudget))
+                spot = path.end
+                val at = Vector3d(spot.x + 0.5, spot.y + 0.5, spot.z + 0.5)
+                level.getLoadedShipManagingPos(spot)?.shipToWorld?.transformPosition(at)
+                where = Vec3(at.x, at.y, at.z)
+            }
+        }
+        strike(where, spot)
+        // An emerald round has one strike, so this is already so; a commanded enchantment on another kind ends here too.
+        if (!isRemoved) discard()
+    }
+
+    /**
+     * (0.1.5) Ask for the chunks a fast round will be in over the next [SCOUT_TICKS] ticks. The ticket every shot buys
+     * reaches three chunks, which a Velocity V round crosses in as many ticks: not long enough for one to load behind the
+     * scenes. This is what lets it go on being simulated out past everybody's simulation distance.
+     *
+     * Asked for again every second: a ticket lasts three, and a round held up by fresh terrain can need longer.
+     */
+    private fun scoutAhead(level: ServerLevel) {
+        if (age % 20 == 0) scouted.clear()
+        var at = position()
+        var v = deltaMovement
+        val drag = entityData.get(DRAG).toDouble()
+        val fall = entityData.get(GRAVITY).toDouble()
+        repeat(SCOUT_TICKS) {
+            val next = at.add(v)
+            // A chunk is as long as a step can be, so half way along is looked at too.
+            for (point in arrayOf(at.add(next).scale(0.5), next)) {
+                val chunk = ChunkPos(BlockPos.containing(point))
+                if (scouted.add(chunk.toLong())) level.chunkSource.addTicketWithRadius(CHUNK_TICKET, chunk, 2)
+            }
+            at = next
+            v = v.scale(drag).subtract(0.0, fall, 0.0)
+        }
+    }
+
+    /** (0.1.5) Whether every chunk from [from] to [to] is in and the last one is running, without loading any. */
+    private fun clearAhead(level: ServerLevel, from: Vec3, to: Vec3): Boolean {
+        if (!level.isPositionEntityTicking(BlockPos.containing(to))) return false
+        val steps = (from.distanceTo(to) / 8.0).toInt() + 1
+        for (i in 0..steps) {
+            val at = BlockPos.containing(from.lerp(to, i.toDouble() / steps))
+            if (level.chunkSource.getChunkNow(at.x shr 4, at.z shr 4) == null) return false
+        }
+        return true
     }
 
     /** Whether the round has travelled far enough from the muzzle to strike things at [where]. */
@@ -430,7 +624,10 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
 
         if (blockHit != null) {
             aimTag?.let { tag -> reportAim(level.getShipManagingPos(blockHit)?.id?.let { it in tag.vessel } == true) }
-            val bite = if (blockImpacts == 0) {
+            val bite = if (load.detonates) {
+                // (0.1.5) Breach and Bomb: an explosive round's roll, and more. Bomb's width goes in beside it below.
+                load.rollBlast(level.random)
+            } else if (blockImpacts == 0) {
                 load.roll(level.random).also { baseRoll = it }
             } else {
                 load.followThrough(baseRoll, blockImpacts)
@@ -447,15 +644,30 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
             // where it stopped rather than boring on through -- see [Load.bursts] and CannonDamage.burst.
             val allowed = minOf(EFFECTS_PER_IMPACT, effectBudget)
             effectBudget -= if (load.bursts) {
-                CannonDamage.burst(level, blockHit, bite, allowed)
+                CannonDamage.burst(level, blockHit, bite, allowed, load.blastExtraRadius)
             } else {
                 CannonDamage.punch(level, blockHit, bite, allowed)
             }
             CannonDamage.kindle(level, blockHit, load.incendiaryBlocks)
+            if (!load.enchants.isEmpty) callDown(level, blockHit)
         }
 
         impactsLeft--
         if (impactsLeft <= 0) discard()
+    }
+
+    /** (0.1.5) What an enchanted round does to the whole ship it hit, once the hole is made and its fires are set. */
+    private fun callDown(level: ServerLevel, struck: BlockPos) {
+        val cfg = EurekaConfig.SERVER
+        val fire = load.enchants[RoundEnchant.INCENDIARY]
+        if (fire > 0) {
+            level.getLoadedShipManagingPos(struck)?.let {
+                ShipFireSpread.open(level, it, LevelSpec.at(cfg.cannonEnchantIncendiarySpreadSeconds, fire))
+            }
+        }
+        val storm = load.enchants[RoundEnchant.STORM_CALLER]
+        if (storm > 0) StormCaller.call(level, struck, LevelSpec.at(cfg.cannonEnchantStormStrikes, storm).toInt())
+        if (load.enchants.has(RoundEnchant.FREEZE)) ShipFreeze.freeze(level, struck)
     }
 
     // "Charge" is the SHELL type (plain/explosive/incendiary) and predates this; the powder measure gets its
@@ -464,13 +676,17 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         age = input.getIntOr("Age", 0)
         load = Load(
             Cannonball.entries.getOrNull(input.getIntOr("Ball", Cannonball.IRON.ordinal)) ?: Cannonball.IRON,
-            CannonCharge.entries.getOrNull(input.getIntOr("Charge", 0)) ?: CannonCharge.PLAIN
+            CannonCharge.entries.getOrNull(input.getIntOr("Charge", 0)) ?: CannonCharge.PLAIN,
+            RoundEnchants.parse(input.getStringOr("Enchants", ""))
         )
+        travelled = input.getDoubleOr("Travelled", 0.0)
         entityData.set(POWDER, input.getIntOr("PowderCharge", PowderCharge.SINGLE.ordinal))
         // Not saved: a reloaded shot re-arms against the charge's CURRENT config numbers, matching how the
         // rest of this method re-reads the world it wakes into.
-        entityData.set(GRAVITY, charge.gravity.toFloat())
-        entityData.set(DRAG, charge.drag.toFloat())
+        val flight = RoundFlight.of(charge, load.enchants)
+        entityData.set(GRAVITY, flight.gravity.toFloat())
+        entityData.set(DRAG, flight.drag.toFloat())
+        syncFlight()
         entityData.set(SHOWN, input.read("Shown", ItemStack.CODEC).orElse(ItemStack.EMPTY))
         // After load, which sets what "all of them" means for this round.
         impactsLeft = input.getIntOr("ImpactsLeft", load.impacts)
@@ -483,6 +699,8 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         output.putInt("Age", age)
         output.putInt("Ball", load.ball.ordinal)
         output.putInt("Charge", load.charge.ordinal)
+        if (load.enchants.signature.isNotEmpty()) output.putString("Enchants", load.enchants.signature)
+        if (travelled > 0.0) output.putDouble("Travelled", travelled)
         output.putInt("PowderCharge", entityData.get(POWDER))
         output.putInt("ImpactsLeft", impactsLeft)
         output.putInt("BaseRoll", baseRoll)
@@ -510,6 +728,16 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
             SynchedEntityData.defineId(CannonShot::class.java, EntityDataSerializers.FLOAT)
         private val DRAG: EntityDataAccessor<Float> =
             SynchedEntityData.defineId(CannonShot::class.java, EntityDataSerializers.FLOAT)
+
+        /** (0.1.5) A Velocity or Homing round's velocity, whole; zero for every other. See [onSyncedDataUpdated]. */
+        private val FLIGHT: EntityDataAccessor<Vector3fc> =
+            SynchedEntityData.defineId(CannonShot::class.java, EntityDataSerializers.VECTOR3)
+
+        /** (0.1.5) How many ticks ahead [scoutAhead] looks. */
+        private const val SCOUT_TICKS = 16
+
+        /** (0.1.5) How many times one step looks on past the round's own ship: half a block each, longer than any step. */
+        private const val LOOKS_PAST = 64
 
         // Speed, gravity and drag live on EurekaConfig.SERVER, cut three ways by powder charge, so an arc can
         // be dialled in against a real ship with a /reload rather than a rebuild. The lifetime cap used to be
@@ -579,6 +807,11 @@ class CannonShot(type: EntityType<out CannonShot>, level: Level) : Entity(type, 
         }
 
         /** What a stack in the shot slot actually is, or null if it is not shot at all. */
-        fun loadOf(stack: ItemStack): Load? = (stack.item as? CannonballItem)?.load
+        fun loadOf(stack: ItemStack): Load? {
+            val round = stack.item as? CannonballItem ?: return null
+            // (0.1.5) Read off the stack in the breech, so before the round is taken out of it.
+            val enchants = RoundEnchants.of(stack)
+            return if (enchants.signature.isEmpty()) round.load else Load(round.ball, round.charge, enchants)
+        }
     }
 }

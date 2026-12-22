@@ -1,6 +1,7 @@
 package org.valkyrienskies.eureka.cannon
 
 import net.minecraft.core.BlockPos
+import net.minecraft.core.component.DataComponents
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerLevel
@@ -224,7 +225,11 @@ object CannonFire {
         // The shot flies as the PLAIN ball of its metal. A charge is inside the shell, so an explosive round
         // in the air is still just an iron ball -- and the gunpowder pip on the item sprite is a label for
         // the player's inventory, not something you would see going past you.
-        val shown = ItemStack(EurekaItems.cannonball(load.ball, CannonCharge.PLAIN))
+        //
+        // (0.1.5) A coat is on the outside, so the diamond and emerald rounds fly as what they look like, and an
+        // enchanted one glints.
+        val shown = ItemStack(EurekaItems.cannonball(load.ball, if (load.charge.coats) load.charge else CannonCharge.PLAIN))
+        if (load.enchants.signature.isNotEmpty()) shown.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true)
         if (consume) {
             magazine.consumePowder(charge.powder)
             magazine.shot.shrink(1)
