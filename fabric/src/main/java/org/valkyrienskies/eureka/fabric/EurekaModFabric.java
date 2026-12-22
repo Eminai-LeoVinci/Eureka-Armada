@@ -339,6 +339,13 @@ public class EurekaModFabric implements ModInitializer {
         ctx.getSource().sendFeedback(Component.literal(
             "Shader sub fog (shader-sub-fog): "
                 + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describeSubFog()));
+        // (0.1.5) The shader sub fog 2 and the shader hull fog: their switches and radii, and what their last frame drew.
+        ctx.getSource().sendFeedback(Component.literal(
+            "Shader sub fog 2 (shader-sub-fog2): "
+                + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describeSubFog2()));
+        ctx.getSource().sendFeedback(Component.literal(
+            "Shader hull fog (shader-hull-fog): "
+                + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describeHullFog()));
         // (0.1.5) The shader fog's colour: the measurement of the pack's own underwater colour, and its table.
         ctx.getSource().sendFeedback(Component.literal(
             "Shader fog colour: " + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describeColour()));
@@ -356,6 +363,36 @@ public class EurekaModFabric implements ModInitializer {
             "Shader sub fog (shader-sub-fog): "
                 + org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.describeSubFog()));
         return 1;
+    }
+
+    /**
+     * (0.1.5) /vs shader-sub-fog2 and /vs shader-hull-fog, the vanilla sub surface fog's and hull fog's commands mirrored
+     * for the shader fog: "<true|false>", and "radius <chunks>" for how far the clarity sphere reaches past her hull (0:
+     * the plain sea alone). Start, end and strengths are shader-sub-fog's, as vanilla-sub-fog's are the vanilla ones'.
+     * Each replies with its own line alone ({@code status}).
+     */
+    @Environment(EnvType.CLIENT)
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> shaderSurfaceFog(
+        final String name, final String label, final java.util.function.Consumer<Boolean> enabled,
+        final java.util.function.IntConsumer radius, final java.util.function.Supplier<String> status) {
+        final java.util.function.ToIntFunction<com.mojang.brigadier.context.CommandContext<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource>> changed = ctx -> {
+            org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+            EurekaConfigLoader.save();
+            ctx.getSource().sendFeedback(Component.literal(label + " (" + name + "): " + status.get()));
+            return 1;
+        };
+        return ClientCommandManager.literal(name)
+            .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
+                .executes(ctx -> {
+                    enabled.accept(BoolArgumentType.getBool(ctx, "enabled"));
+                    return changed.applyAsInt(ctx);
+                }))
+            .then(ClientCommandManager.literal("radius")
+                .then(ClientCommandManager.argument("chunks", IntegerArgumentType.integer(0, 2048))
+                    .executes(ctx -> {
+                        radius.accept(IntegerArgumentType.getInteger(ctx, "chunks"));
+                        return changed.applyAsInt(ctx);
+                    })));
     }
 
     @Environment(EnvType.CLIENT)
@@ -718,6 +755,14 @@ public class EurekaModFabric implements ModInitializer {
                                             EurekaConfigLoader.save();
                                             return shaderSubFogStatus(ctx);
                                         })))))
+                        // (0.1.5) The shader sub fog 2 (a sub, the camera not under water in her sub air) and the shader hull
+                        // fog (a boat with hull air), aboard her or seen from outside, under a shaderpack.
+                        .then(shaderSurfaceFog("shader-sub-fog2", "Shader sub fog 2",
+                            EurekaConfig.CLIENT::setShaderSubFog2, EurekaConfig.CLIENT::setShaderSubFog2ClarityChunks,
+                            org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay::describeSubFog2))
+                        .then(shaderSurfaceFog("shader-hull-fog", "Shader hull fog",
+                            EurekaConfig.CLIENT::setShaderHullFog, EurekaConfig.CLIENT::setShaderHullFogClarityChunks,
+                            org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay::describeHullFog))
                         // (0.1.5) The shader fog (under a shaderpack), its switch for all of it and the settings the
                         // shader sub fog above does not hold: on/off, "color <hex>" (typed without the #, which is not
                         // a word character), "day <1..10>" (the noon brightness), "linear <bool>" (mix in linear
@@ -726,12 +771,13 @@ public class EurekaModFabric implements ModInitializer {
                         // (blocks of sea to the full colour for that glass seen by a swimmer), "depth-min <0..1>" (how
                         // dark the model's sea colour gets deep down), "measure <bool>" (measure the pack's own
                         // underwater colour while swimming), "measure-reset" (the measured table emptied, this
-                        // session), "hull-light <bool>" (a dived sub's sea-facing faces drawn with the sea's sky
+                        // session), "eye-light <0..15>" (the sky light packs are told of at an eye in a dived sub's
+                        // air, so they do not take her for a cave), "hull-light <bool>" (a dived sub's sea-facing faces drawn with the sea's sky
                         // light, not her shipyard's open sky; rebuilds her meshes), and "debug <0..3>", for this
                         // session only: 1 the fog amount as grey, 2 which depth said what
-                        // (red: water in front, green: drawn after the world's water, blue: nothing opaque; until copy
-                        // B comes there is no red, and green is every translucent, the sea's surface from below
-                        // included), 3 a tint by mode (green dived, yellow surface; a debug view leaves a swimmer's
+                        // (red: water in front, green: drawn after the world's water, blue: nothing opaque; red only
+                        // with the camera above the water, and otherwise green is every translucent, the sea's surface
+                        // from below included), 3 a tint by mode (green dived, yellow surface; a debug view leaves a swimmer's
                         // frame as the pack drew it).
                         .then(ClientCommandManager.literal("shader-fog")
                             .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
@@ -817,6 +863,14 @@ public class EurekaModFabric implements ModInitializer {
                                     org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.resetMeasurements();
                                     return subStatus(ctx);
                                 }))
+                            .then(ClientCommandManager.literal("eye-light")
+                                .then(ClientCommandManager.argument("level", IntegerArgumentType.integer(0, 15))
+                                    .executes(ctx -> {
+                                        EurekaConfig.CLIENT.setShaderFogEyeLight(IntegerArgumentType.getInteger(ctx, "level"));
+                                        org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay.settingsChanged();
+                                        EurekaConfigLoader.save();
+                                        return subStatus(ctx);
+                                    })))
                             .then(ClientCommandManager.literal("hull-light")
                                 .then(ClientCommandManager.argument("enabled", BoolArgumentType.bool())
                                     .executes(ctx -> {

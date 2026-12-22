@@ -2,6 +2,7 @@ package org.valkyrienskies.eureka.fabric.client;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import java.lang.ref.WeakReference;
+import java.util.Arrays;
 import java.util.Locale;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
@@ -19,6 +20,7 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
+import org.joml.FrustumIntersection;
 import org.joml.Matrix4d;
 import org.joml.Matrix4dc;
 import org.joml.Matrix4f;
@@ -36,7 +38,8 @@ import org.valkyrienskies.eureka.fabric.mixin.client.LightTextureAccessor;
 import org.valkyrienskies.mod.common.VSGameUtilsKt;
 
 /**
- * (0.1.5) The shader fog: under an Iris shaderpack, the sea seen from inside a submerged hull, fogged by Armada itself,
+ * (0.1.5) The shader fog: under an Iris shaderpack, the sea seen from inside a submerged hull, or through a hull from
+ * over the water, aboard her or from outside, fogged by Armada itself,
  * in any pack and with nothing needed from the pack. The vanilla fogs ({@link SubFogClient}, {@link HullFogGl}) stand
  * down under a pack and are left exactly as they are; this is their counterpart there, drawn over the pack's finished
  * frame by {@link ShaderFogGl}.
@@ -51,33 +54,53 @@ import org.valkyrienskies.mod.common.VSGameUtilsKt;
  * <p>The fog goes by distance and her own geometry only, never by what the pack drew or how it lit a pane. Along each
  * pixel's ray, the part that lies outside the box of her dry air grown by a block (her glass shell), up to the opaque
  * hit, is sea, and fogs by per-channel Beer-Lambert toward the sea colour. Her glass, an open door and the far view
- * (the sky, distant terrain, the surface seen from below) are one rule. An opaque hit above the water's plane outside
- * every hull, an island through the surface, is wholly fogged; her own parts above the water are spared through her
- * whole block box.
+ * (the sky, distant terrain, the surface seen from below) are one rule. Voxy's distant terrain is a hit like any other,
+ * by its own depth ({@link ShaderFogVoxy}). While she lies at the surface the sea ends at its surface; once she is well
+ * under, an opaque hit above the water's plane outside every hull, an island through the surface, is wholly fogged, and
+ * her own parts above the water are spared through her whole block box.
  *
  * <p>(The shader sub fog, /vs shader-sub-fog) Its range and strength mirror the vanilla sub fog's command, with saved
  * values of their own. The first shaderSubFogStart blocks of sea along a ray, nearest first, stay clear; past them it
  * is wholly the sea colour by shaderSubFogEnd less shaderSubFogStart blocks of sea, and the plain sea's absorption per
  * block is the approved look's (0.25 of the base, over 96 blocks) scaled by 96 over that length, so start 0 and end
- * 96 are that look exactly and a nearer end is murkier. Dived (mode 1), the sea past the start is weighed block by
- * block by the camera's own sub's clarity sphere, the vanilla sub fog's sphere (shaderSubFogClarityChunks past her
- * hull, centred on the middle of her sub air): shaderSubFogCenterStrength percent of the plain sea at its centre,
- * rising in a straight line to shaderSubFogEdgeStrength at its edge, the plain sea outside it. The weighed depth runs
- * the same curve, so a clearer sphere sees farther. Under the plane (mode 2) the plain sea, no sphere, past the same
- * start. In both, the sea is wholly its colour by the render distance, faded in over vanilla's own ramp there (a tenth
- * of it, 4 to 64 blocks), since nothing past it is drawn: a clear sea never shows the seabed up to the loaded world's
- * edge and stops there in a line. shaderSubFog off stands mode 1 down whole: no fog, no glass redraw, the pack's glass
- * not kept out, the pack's own look (the hull light, ShaderFogHullLight, keeps its own switch); her shell's top then
- * passes the dived line by {@value #SUB_FOG_OFF_BAND} either way before the look switches, so it never flips at it.
+ * 96 are that look exactly and a nearer end is murkier. Her clarity sphere, the vanilla sub fog's sphere (so many chunks
+ * past her hull, centred on the middle of her sub air), thins it as the vanilla fogs' does: a point is fogged a share as
+ * much as in the plain sea at the same distance, shaderSubFogCenterStrength percent at the sphere's centre, rising in a
+ * straight line to shaderSubFogEdgeStrength at its edge and past it to the plain sea. All three colours then take the
+ * depth of plain sea that fogs green that much, so they stay on the approved curve. One rule on both sides of the plane
+ * and through the dive ({@link #diveShare}): at the surface the shader sub fog 2's radius and shaderFogColor by day, going
+ * over into the shader sub fog's radius and the sea's colour at that depth as she goes under, past the same
+ * start. In both, a sea clearer than the approved look's is wholly its colour by where drawing ends, the render distance
+ * or the end of Voxy's distant terrain, faded in over vanilla's own ramp there (a tenth of it, 4 to 64 blocks): a clear
+ * sea never shows the seabed up to the loaded world's edge and stops there in a line. shaderSubFog off stands both down whole: no fog, no glass redraw, the pack's glass not
+ * kept out, the pack's own look (the hull light, ShaderFogHullLight, keeps its own switch), as the vanilla sub fog
+ * switched off leaves its place to no other fog.
  *
  * <p>Stage 1 is the camera dived in her sub air: it reads no fluid and the world at it is water. Mode 1 while her shell
  * is wholly under the water (with shaderSubFog on). Mode 2 while her shell reaches above it (a surfaced sub's
  * lower deck): the shader's camera-under-the-plane branch, which fogs up to the surface and needs nothing past copy A.
  * A camera that rises just out of the water in her air keeps mode 2 while it is under {@value #UNDER_PLANE_KEEP} over
  * her plane, or higher for under {@value #UNDER_PLANE_HOLD_MS} ms, so a bob at the waterline never flickers her glass
- * between the pack's and Armada's. The surface case (a boat's hull air, a sub's air above the water) comes later,
- * with copy B and the sea's mask. A swimmer's fog is the pack's own; mode 3 draws a dived sub's glass for the swimmer,
+ * between the pack's and Armada's. A swimmer's fog is the pack's own; mode 3 draws a dived sub's glass for the swimmer,
  * and no fog.
+ *
+ * <p>(The surface fogs: the shader sub fog 2, /vs shader-sub-fog2, and the shader hull fog, /vs shader-hull-fog) Seen
+ * from outside, up to four ships at once, the nearest hole in the water first ({@link #seeHoles}), or aboard her with the camera not under water in her sub air, as the vanilla sub surface fog and hull fog take it (the ship by
+ * {@link SubFogClient#aboardForPass}): a submarine's rooms above the surface, her bridge and her deck, or a boat with
+ * hull air, in her hold under the waterline, in her cabins and on her deck. Each has its own switch and its own clarity
+ * sphere's radius; the start, the end and the strengths are the shader sub fog's. Both are mode 2 (a sub wholly under
+ * the water, the camera in a dry patch of the world inside her: mode 1). With the camera under the plane, in her dry
+ * shell, that is the branch above. With the camera over the plane only the sea seen through her is fogged: a ray that
+ * goes under the plane inside her dry shell, where the pocket occluder took the pack's water surface out, from there on
+ * to what it hits. Copy B, the depth right after the world's translucent layer ({@link #afterWorldTranslucent}), tells
+ * those pixels from the ones that still have the pack's surface (over her side, a moonpool), which are left to the pack.
+ * So a frame from above needs the occluder's mask and that copy, and stands down without either, as it does where no ray
+ * could pass (her shell wholly over or wholly under the plane). While they can draw, a camera rising through the plane
+ * in her sub air goes from the one fog to the other without a step: the plane's height reaches the shader with its sign,
+ * and her sphere and the sea's colour are the same on both sides of it. So the hold above is not needed; with the shader sub fog 2 off, it is as it was. Her glass is drawn again for
+ * these two only where it is needed ({@link #hideWanted}): with the camera under the plane a ship whose glass is all
+ * above the water keeps the pack's; from over it all of the glass that looks onto the sea is read and drawn again, over
+ * the pack's own. One ship's is: the panes of the others in view are left as the pack drew them.
  *
  * <p>With no pack it costs two reflective Iris calls a frame (the shadow pass, the pack) and does no GL. A failure
  * turns it off until the game restarts, with one WARN; /vs sub-status tells what its last frame came to. Render
@@ -131,8 +154,9 @@ import org.valkyrienskies.mod.common.VSGameUtilsKt;
  * there, between the nearest measured levels on either side, or the nearest one on one side carried over by the
  * model's depth term. Swimming (mode 3) her glass fogs toward the latest measurements, read the same way. With nothing
  * measured, the model: shaderFogColor, brightened by day, times mix(shaderFogDepthMin, 1, sky light / 15).
- * shaderFogMeasure off is the model alone. Under the plane (mode 2) the colour is shaderFogColor brightened by day, as
- * before. The table is one world's and one load of one pack's: another world, another pack or a reload empties it.
+ * shaderFogMeasure off is the model alone. Her shell reaching above the water (mode 2, the surface fogs with it) the
+ * colour is shaderFogColor brightened by day, going over into the depth's own as she goes under ({@link #diveColour}).
+ * The table is one world's and one load of one pack's: another world, another pack or a reload empties it.
  */
 @Environment(EnvType.CLIENT)
 public final class ShaderFogOverlay {
@@ -145,10 +169,22 @@ public final class ShaderFogOverlay {
     private static final int MODE_OFF = 0;
     /** Mode 1: the camera dived in her sub air, her shell wholly under the water. */
     private static final int MODE_DIVED = 1;
-    /** Mode 2, under the plane: the camera dived in her sub air while her shell reaches above the water. */
+    /**
+     * Mode 2: her shell reaches above the water. The camera dived in her sub air, or (the surface fogs) aboard her, under
+     * the plane or over it.
+     */
     private static final int MODE_UNDER_PLANE = 2;
     /** Mode 3, the swimmer: the camera in the sea near a dived sub, her glass seen from outside and drawn alone. */
     private static final int MODE_SWIMMER = ShaderFogGl.MODE_SWIMMER;
+
+    // Which fog a frame is: the mode says how its rays are worked out, this whose switch, sphere and status line it goes
+    // by. None in mode 3 (her glass alone).
+    private static final int FOG_NONE = 0;
+    private static final int FOG_SUB = 1;
+    /** The shader sub fog 2: aboard a submarine, the camera not under water in her sub air, or seen from outside. */
+    private static final int FOG_SUB2 = 2;
+    /** The shader hull fog: aboard a boat with hull air, or seen from outside. */
+    private static final int FOG_HULL = 3;
 
     /** A swimmer's sub is looked for this far out at most, in blocks from the camera to her block box. */
     private static final double SWIM_RANGE = 160.0;
@@ -172,12 +208,6 @@ public final class ShaderFogOverlay {
     private static final String DEFAULT_COLOUR = "1D3554";
     /** Her shell's top this far under the plane, or farther, counts as wholly under the water (the hull light too). */
     static final double DIVED_MARGIN = 0.5;
-    /**
-     * (The shader sub fog off) With shaderSubFog off, the dived line switches the whole look (dived: the pack's own;
-     * under the plane: Armada's fog and glass), so her shell's top must pass it by this much, in blocks, either way,
-     * before it switches back: a sub holding her depth with her top at the line never flips frame to frame.
-     */
-    private static final double SUB_FOG_OFF_BAND = 0.25;
     // (The world's edge) Vanilla's own fog at the render distance (FogRenderer.setupFog's terrain fog): it starts this
     // share of the distance short of it, held to these blocks, and the distance is taken as this much at least.
     private static final double EDGE_RAMP_SHARE = 0.1;
@@ -187,7 +217,10 @@ public final class ShaderFogOverlay {
     // Where that ramp goes when it is not to apply ({@link #edgeFades}): past anything drawn, so it takes nothing off.
     private static final float NO_EDGE_FROM = 1.0e8F;
     private static final float NO_EDGE_TO = 2.0e8F;
-    /** Under the plane, the plane less the camera's height is held at least this, so the shader takes that branch. */
+    /**
+     * (The shader sub fog, mode 2) With the shader sub fog 2 not there to go on with, the plane less the camera's height
+     * is held at least this, so the shader takes its camera-under-the-plane branch.
+     */
     private static final double MIN_PLANE_HEIGHT = 0.01;
     /**
      * (Mode 2's hold) Under the plane, a camera risen out of the water's top block in her sub air stays in mode 2 while
@@ -196,8 +229,44 @@ public final class ShaderFogOverlay {
     private static final double UNDER_PLANE_KEEP = 0.3;
     /** (Mode 2's hold) And for this long once it is higher, before the frame stands down. */
     private static final long UNDER_PLANE_HOLD_MS = 250L;
+    /** (The surface fogs) Sodium takes a section to be this much larger each way when it asks how near it is. */
+    private static final double SECTION_PAD = 0.0;
+    /** How far the top of a still sea lies under its level, in blocks. */
+    private static final double SURFACE_DROP = 1.0 / 9.0;
+    /** (The pack's own light) How far to each side of the eye the light at the surface is looked for, in blocks. */
+    private static final double EYE_LIGHT_REACH = 4.0;
     /** The plane's height for no plane at all. */
     private static final float NO_PLANE = 1.0e9F;
+    /**
+     * (The surface fogs) With the camera under the plane, her glass is meshed and drawn again once some of it is less than
+     * this over it, in blocks.
+     */
+    private static final double GLASS_NEAR = 2.0;
+    /** (The surface fogs) The eye still counts as in her dry air, for whose her glass is, this little over it or beside it. */
+    private static final double HATCH_KEEP = 0.6;
+    private static final double DOOR_KEEP = 0.4;
+    /** (The surface fogs) The pack's glass comes back once nothing has kept it out for this long. */
+    private static final long HIDE_HOLD_MS = 250L;
+    /** (The surface fogs) And for this long while the camera is still in her dry air: longer than a wave keeps it up. */
+    private static final long HIDE_HOLD_DRY_MS = 5_000L;
+    /**
+     * (The surface fogs) With none of her glass near the water, the pack's stays out only while the camera is less than
+     * this over the plane, in blocks: a bob at the waterline never swaps it, a climb to her upper rooms gives it back.
+     */
+    private static final double HIDE_CAMERA_KEEP = 1.0;
+    /**
+     * (The dive) Surfaced she has the shader sub fog 2's sphere and shaderFogColor by day, whichever side of the plane the
+     * camera is on; wholly under the water the shader sub fog's sphere and the sea's colour at that depth. The one goes
+     * over into the other by how far her shell's top has gone under, over this many blocks: what the sky's light takes to
+     * run out in the sea.
+     */
+    private static final double DIVE_BLOCKS = 16.0;
+    /** (The dive) The sea's own colour takes this many: the seabed under her stays lit long after her shell has gone under. */
+    private static final double DIVE_COLOUR_BLOCKS = 48.0;
+    /** (The dive) That share follows with this time constant, in seconds: a wave, or a plane read anew, never steps it. */
+    private static final double DIVE_SECONDS = 1.0;
+    /** The clarity sphere's edge: past it the sea is the plain sea again over this share of the fog's length or its radius. */
+    private static final double SPHERE_EASE_SHARE = 0.5;
     /** The sea colour follows a change of light or depth with this time constant, in seconds. */
     private static final double COLOUR_SECONDS = 1.0;
     /** After this long without a capture the colour snaps to where it should be instead. */
@@ -267,9 +336,27 @@ public final class ShaderFogOverlay {
     private static final String REASON_SWIM_OVER_FACES = "swimming near a dived sub whose block box's glass is over "
         + ShaderFogGlass.MAX_FACES + " faces, so the pack can not be kept from drawing her glass: her glass is the "
         + "pack's (her whole box is tried again every minute)";
-    private static final String REASON_SUB_FOG_OFF = "dived, and shaderSubFog is off (/vs shader-sub-fog false): the "
-        + "pack's own look (but for the hull light, /vs shader-fog hull-light, which keeps its own switch)";
-    private static final String REASON_NOT_DIVED = "the camera is not under water in a sub's air";
+    private static final String REASON_SUB_FOG_OFF = "the camera is under water in a sub's air, and shaderSubFog is off "
+        + "(/vs shader-sub-fog false): the pack's own look (but for the hull light, /vs shader-fog hull-light, which "
+        + "keeps its own switch)";
+    // (The surface fogs) Why neither has the frame, besides SubFogClient's own answer to who is aboard what.
+    private static final String REASON_SUB2_OFF = "aboard a submarine, and shaderSubFog2 is off (/vs shader-sub-fog2 "
+        + "false): the pack's own look";
+    private static final String REASON_HULL_OFF = "aboard a boat with hull air, and shaderHullFog is off (/vs "
+        + "shader-hull-fog false): the pack's own look";
+    private static final String REASON_DRY = "she is not in water";
+    private static final String REASON_NO_WORLD_DEPTH = "the camera is above the water, and the depth right after the "
+        + "world's water can not be taken (its hook in Sodium's draw is not reached: see the log)";
+    private static final String REASON_NO_MASK = "the camera is above the water, and the pack's water is not kept out of "
+        + "her (the pocket occluder or its shaderpack mask is off or has failed, see the Pocket occluder line: /vs "
+        + "sub-occluder on, /vs sub-occluder mask true)";
+    private static final String REASON_NOTHING_THROUGH = "no sea can be seen through her from here (her dry air is all "
+        + "above the water, or all under it with the camera over it)";
+    private static final String REASON_OUTSIDE_HER = "the camera is lower than the water and not in her dry air";
+    private static final String REASON_NO_HOLE = "aboard no ship, and none in view has dry air across the water's surface "
+        + "with its fog on";
+    private static final String REASON_NOT_DIVED = "the camera is not under water in a sub's air, and the shader sub fog 2 "
+        + "and the shader hull fog are off";
     private static final String REASON_NO_SHIP = "no ship's sub air at the camera";
     private static final String REASON_NO_BOX = "her block box is not known yet";
     private static final String REASON_NO_DEPTH = "the main target has no depth";
@@ -279,10 +366,11 @@ public final class ShaderFogOverlay {
     // 2) as dived.
     private static final String GLASS_OFF = "switched off";
     private static final String GLASS_DEBUG = "a debug view is on";
-    private static final String GLASS_NO_CENSUS = "her sub air is not read yet";
+    private static final String GLASS_NO_CENSUS = "her dry air is not read yet";
     private static final String GLASS_TOO_LARGE = "her block box and shell are too large";
     private static final String GLASS_WAITING = "her blocks are being read";
     private static final String GLASS_EMPTY = "no glass aboard";
+    private static final String GLASS_NOT_NEEDED = "none of her glass is under the water or near it: hers is the pack's";
     private static final String GLASS_TOO_MANY = "her glass has over " + ShaderFogGlass.MAX_FACES + " faces";
     /** The glass mesh and its GL buffers are let go after this long unused (the glass off, no sub near). */
     private static final long GLASS_IDLE_MS = 30_000L;
@@ -301,6 +389,7 @@ public final class ShaderFogOverlay {
     private static final int HIDE_DRAW_SKIPPED = 9;
     private static final int HIDE_OVER_FACES = 10;
     private static final int HIDE_OUT_OF_VIEW = 11;
+    private static final int HIDE_NOT_WANTED = 12;
     /** Armed frames in a row in which no translucent call at all came to the Sodium hook before one WARN. */
     private static final int NOT_SKIPPED_WARN = 120;
 
@@ -314,8 +403,15 @@ public final class ShaderFogOverlay {
 
     // This frame: copy A taken and the numbers worked out, not yet drawn; and the target it was taken from.
     private static boolean captured = false;
-    // (Stage 2) Copy B is wanted this frame. Stage 1 never wants it.
-    private static boolean bOpen = false;
+    // Copy B: the main pass's translucent layer has begun and the hook after it is still to come (layerOpen); whether
+    // that hook came last frame, its first miss's log line, whether this frame wants the copy (the camera over the
+    // plane), its own first-time GL error check, and how many frames wanted it and had none.
+    private static boolean layerOpen = false;
+    private static boolean worldHookSeen = false;
+    private static boolean worldHookLogged = false;
+    private static boolean worldWanted = false;
+    private static boolean worldErrorsChecked = false;
+    private static long worldMissed = 0L;
     private static int capturedFramebuffer;
     private static int capturedWidth;
     private static int capturedHeight;
@@ -393,8 +489,8 @@ public final class ShaderFogOverlay {
     private static int missedInARow = 0;
     private static boolean hookMissing = false;
     private static boolean hookMissingLogged = false;
-    private static boolean divedLogged = false;
-    private static boolean underPlaneLogged = false;
+    // A bit per fog and mode: the first frame of each has its line.
+    private static int fogLogged = 0;
     private static boolean swimmerLogged = false;
 
     // What the last frame came to, for /vs sub-status: why it stood down (null: it captured), the mode, the ship, her
@@ -402,6 +498,8 @@ public final class ShaderFogOverlay {
     private static long statusMs = 0L;
     private static String statusReason = null;
     private static int statusMode = MODE_OFF;
+    private static int statusFog = FOG_NONE;
+    private static int statusCells = 0;
     private static long statusShip = -1L;
     private static boolean statusDryShell = false;
     private static int statusShellX = 0;
@@ -409,19 +507,22 @@ public final class ShaderFogOverlay {
     private static int statusShellZ = 0;
     private static double statusPlane = Double.NaN;
     private static double statusCameraY = 0.0;
-    // (The shader sub fog) The last captured frame's clarity sphere (mode 1 only): its radius in blocks (0: none drawn)
-    // and the camera's distance from its centre.
+    // (The shader sub fog) The last captured frame's clarity sphere: the radius it was set to in chunks, its radius in
+    // blocks (0: none drawn) and the camera's distance from its centre.
+    private static int statusSphereChunks = 0;
     private static double statusSphereRadius = 0.0;
+    // (The dive) How far she has gone from the surfaced look to the dived one, whose and as of when.
+    private static double diveShare = 0.0;
+    private static double diveColour = 0.0;
+    private static long diveShip = -1L;
+    private static long diveMs = 0L;
     private static double statusSphereCamera = 0.0;
     // (The shader fog's commands) Bumped by every /vs shader-fog and /vs shader-sub-fog command (settingsChanged), and
     // the count the last frame was captured or stood down under: the status line, printed by the command itself, then
     // tells a frame under the old settings instead of describing it.
     private static int settingsSeq = 0;
     private static int statusSeq = 0;
-    // (The shader sub fog off) The ship whose last frame stood down dived with shaderSubFog off (-1: none), for the
-    // dived line's band (SUB_FOG_OFF_BAND).
-    private static long subFogOffShip = -1L;
-    // (Mode 2's hold) The ship the last captured frame was under the plane in (-1: none), since when a held camera has
+    // (Mode 2's hold) The ship the shader sub fog's last frame was under the plane in (-1: none), since when a held camera has
     // been UNDER_PLANE_KEEP or more over her plane (0: not), and whether the last captured frame was held.
     private static long underPlaneShip = -1L;
     private static long underPlaneHighSince = 0L;
@@ -477,6 +578,10 @@ public final class ShaderFogOverlay {
     private static int hideLoggedModes = 0;
     private static boolean notSkippedLogged = false;
     private static int notHiddenLogged = 0;
+    // (The surface fogs) The ship whose glass is kept from the pack (-1: none), and when the camera was last in her dry
+    // air: hideWanted.
+    private static long hideShip = -1L;
+    private static long hideDryMs = 0L;
 
     // Scratch: the render thread alone.
     private static final Matrix4d SCRATCH_PROJECTION = new Matrix4d();
@@ -489,6 +594,61 @@ public final class ShaderFogOverlay {
     private static final Vector3d SCRATCH_SPHERE = new Vector3d();
     private static final Vector3d SCRATCH_EYE = new Vector3d();
     private static final BlockPos.MutableBlockPos SCRATCH_POS = new BlockPos.MutableBlockPos();
+    private static final FrustumIntersection VIEW = new FrustumIntersection();
+
+    // (The surface fogs from outside) The ships whose holes in the pack's water this frame fogs besides the first one, or
+    // with nobody aboard all of them: nearest first ({@link #seeHoles}).
+    /** A ship drawn last frame counts this many blocks nearer, so two about as far never take turns. */
+    private static final double HOLE_STICKY = 8.0;
+    /** One with no windows comes after every one with some: a wooden hull shows no sea but through an open bottom. */
+    private static final double HOLE_NO_WINDOW = 1.0e6;
+
+    /** One ship the camera sees a hole of, and what its fog takes. */
+    private static final class Seen {
+        private LoadedShip ship;
+        private ArmadaPocketOccluder.Hole hole;
+        private double plane;
+        private int fog;
+        private double rank;
+        private boolean inView;
+        /** The camera itself is in her dry air. */
+        private boolean dry;
+
+        private void take(final Seen from) {
+            ship = from.ship;
+            hole = from.hole;
+            plane = from.plane;
+            fog = from.fog;
+            rank = from.rank;
+            inView = from.inView;
+            dry = from.dry;
+        }
+    }
+
+    private static final Seen[] SEEN = new Seen[ShaderFogGl.MAX_SHIPS];
+    private static final Seen SEEN_NOW = new Seen();
+    /** The ships of last frame's slots, the first one's first; -1 for none. */
+    private static final long[] SLOT_SHIPS = new long[ShaderFogGl.MAX_SHIPS];
+
+    static {
+        for (int i = 0; i < SEEN.length; i++) {
+            SEEN[i] = new Seen();
+            SLOT_SHIPS[i] = -1L;
+        }
+    }
+
+    private static int seenCount = 0;
+    /** Whether the last captured frame's first ship was picked from outside, for the status line, and how many were drawn. */
+    private static boolean statusOutside = false;
+    private static int statusHoles = 0;
+
+    // (The pack's own light) What a pack is told of the sky's light at an eye in a dived sub's air (eyeSkyLight).
+    private static final int EYE_SKY_UNASKED = -2;
+    private static final int EYE_SKY_OWN = -1;
+    private static int eyeSky = EYE_SKY_UNASKED;
+    /** Whether Iris has ever asked: without the hook the packs go on taking a dived sub for a cave. */
+    private static boolean eyeSkyAsked = false;
+    private static boolean eyeSkyBroken = false;
 
     // region frame
 
@@ -498,6 +658,7 @@ public final class ShaderFogOverlay {
      * A measurement's readback in flight is asked after here, once a frame, without a wait.
      */
     public static void frameBegins() {
+        eyeSky = EYE_SKY_UNASKED;
         // Nothing of the last frame's keeping out carries over: a capture arms it again for its own frame. (Its shadow
         // hold does, for this frame's shadow pass alone, which comes before that capture.)
         ShaderFogHide.frameBegins();
@@ -526,7 +687,18 @@ public final class ShaderFogOverlay {
         }
         captured = false;
         measureCaptured = false;
-        bOpen = false;
+        worldWanted = false;
+        if (layerOpen) {
+            // The last frame's translucent layer began and the hook after it never came.
+            layerOpen = false;
+            worldHookSeen = false;
+            if (!worldHookLogged && SubAirClient.shaderPackInUse()) {
+                worldHookLogged = true;
+                LOGGER.warn("Shader fog: the hook right after the world's translucent layer was not reached (another "
+                    + "Sodium build, or a mod that replaces its draw). While that lasts, the shader sub fog 2 and the "
+                    + "shader hull fog draw nothing with the camera above the water.");
+            }
+        }
         // The glass mesh and its buffers go once unused for a while, or once the world they were built in is gone.
         if (ShaderFogGlass.held() || ShaderFogGl.glassAllocated()) {
             if (glassLevel.get() != Minecraft.getInstance().level
@@ -560,6 +732,77 @@ public final class ShaderFogOverlay {
         }
     }
 
+    /**
+     * What a pack is told of the sky's light at the eye, 0 to 15 (MixinIrisEyeLightSubAir), or -1 to leave it the world's.
+     * In a sub's dry air under the water packs are told the eye is dry (MixinCameraSubAir), and from about 15 blocks down
+     * the world's sky light there is 0: a dry eye with no sky is a cave to them. They lay cave fog over the seabed, a haze
+     * that comes in seconds after the dive, and take the sun off it. So while the shader sub fog stands in for the sea
+     * between, they are told of the light at the sea's surface over the camera instead (shaderFogEyeLight at most, 0: the
+     * world's own), so the look goes on from the surface into the dive; under a cave's roof it is dark there too, and
+     * stays so. Worked out once a frame, at the first ask: Iris asks for every program.
+     */
+    public static int eyeSkyLight() {
+        if (eyeSky == EYE_SKY_UNASKED) {
+            eyeSkyAsked = true;
+            eyeSky = EYE_SKY_OWN;
+            if (!eyeSkyBroken) {
+                try {
+                    eyeSky = workOutEyeSky();
+                } catch (final Throwable t) {
+                    // The light alone: the fog goes on without it.
+                    eyeSkyBroken = true;
+                    LOGGER.warn("The light at the eye in a dived sub could not be worked out: packs go by the world's own, "
+                        + "and may take her for a cave, until the game restarts", t);
+                }
+            }
+        }
+        return eyeSky;
+    }
+
+    /**
+     * The height a pack is told the eye is at (MixinIrisEyeHeightSubAir): the sea's surface over it while it is told of the
+     * light there ({@link #eyeSkyLight}), its {@code own} otherwise. A pack may take a dry eye's height in the light for the
+     * water's surface once that eye goes in, as the Eclipse packs do: swimming out of a deep sub the sea around was then
+     * lit as if its surface were at her door.
+     */
+    public static double eyeAltitude(final double own) {
+        final ClientLevel level = Minecraft.getInstance().level;
+        if (eyeSkyLight() < 0 || level == null) {
+            return own;
+        }
+        // With no plane known lately the sea is taken to be open, as for the light.
+        final boolean known = !Double.isNaN(statusPlane) && System.currentTimeMillis() - statusMs <= COLOUR_SNAP_MS;
+        return Math.max(own, known ? statusPlane : level.getSeaLevel() - SURFACE_DROP);
+    }
+
+    private static int workOutEyeSky() {
+        final int most = eyeLight();
+        final Minecraft mc = Minecraft.getInstance();
+        final ClientLevel level = mc.level;
+        if (most <= 0 || level == null || !level.dimensionType().hasSkyLight() || broken || hookMissing || !EurekaConfig.CLIENT.getShaderFog()
+            || !EurekaConfig.CLIENT.getShaderSubFog() || EurekaConfig.CLIENT.getSubmarineShaderLegacyUnderwater()
+            || !SubAirClient.cameraSubmergedInPocket()) {
+            return EYE_SKY_OWN;
+        }
+        final Vec3 cam = ((CameraPositionDuck) mc.gameRenderer.getMainCamera()).vs_eureka$cameraPosition();
+        // Her water's plane as the last captured frame had it; with none known lately the sea is taken to be open.
+        final boolean known = !Double.isNaN(statusPlane) && System.currentTimeMillis() - statusMs <= COLOUR_SNAP_MS;
+        if (!known || cam == null) {
+            return most;
+        }
+        // The brightest of five columns: a narrow thing at the surface (a pier, a floe, a broken roof) is no cave.
+        int sky = 0;
+        for (int i = 0; i < 5; i++) {
+            sky = Math.max(sky, skyLightAt(level, cam.x + (i == 1 ? EYE_LIGHT_REACH : i == 2 ? -EYE_LIGHT_REACH : 0.0),
+                statusPlane + 1.0, cam.z + (i == 3 ? EYE_LIGHT_REACH : i == 4 ? -EYE_LIGHT_REACH : 0.0)));
+        }
+        return Math.min(most, sky);
+    }
+
+    private static int eyeLight() {
+        return Mth.clamp(EurekaConfig.CLIENT.getShaderFogEyeLight(), 0, 15);
+    }
+
     private static void capture(final Matrix4f modelView, final Matrix4f projection, final double camX,
         final double camY, final double camZ) {
         // First of all: Iris draws the translucent layer a second time for its shadow map, before the main pass. That
@@ -568,6 +811,9 @@ public final class ShaderFogOverlay {
         if (SubAirClient.renderingShadowPass()) {
             return;
         }
+        layerOpen = true;
+        worldWanted = false;
+        FRAME.worldDepth = false;
         measureWanted = false;
         captureFrame(modelView, projection, camX, camY, camZ);
         // (The fog colour) A swimmer's frame due to measure: a captured frame has copy A and the matrices already, one
@@ -579,6 +825,36 @@ public final class ShaderFogOverlay {
                 measureCapture(modelView, projection);
             }
         }
+    }
+
+    /**
+     * Right after the world's translucent layer has drawn and the pocket occluder has put the depth back, before VS2 draws
+     * the ships' glass (the restore's own hook, MixinRenderSectionManagerPocket, which runs for every pass): copy B, where this frame's capture asked for it. Nothing for any
+     * pass but the one the capture opened.
+     */
+    public static void afterWorldTranslucent() {
+        if (!layerOpen) {
+            return;
+        }
+        layerOpen = false;
+        worldHookSeen = true;
+        if (!worldWanted || !captured || broken) {
+            return;
+        }
+        try {
+            copyB();
+        } catch (final Throwable t) {
+            fail("could not capture", t);
+        }
+    }
+
+    /**
+     * (The surface fogs) Why a camera over the water's plane can be shown nothing, or null when it can: copy B's hook must
+     * have been reached, and the pack's water be kept out of her, since what is fogged from there is the sea seen where
+     * that water was taken out.
+     */
+    private static String noSeaFromAbove() {
+        return !worldHookSeen ? REASON_NO_WORLD_DEPTH : !ArmadaPocketOccluder.keepsSeaOut() ? REASON_NO_MASK : null;
     }
 
     private static void captureFrame(final Matrix4f modelView, final Matrix4f projection, final double camX,
@@ -616,10 +892,15 @@ public final class ShaderFogOverlay {
         }
         final Vec3 cam = ((CameraPositionDuck) camera).vs_eureka$cameraPosition();
         final boolean swimmer = fluid != FogType.NONE;
-        final LoadedShip ship;
-        final SubFogClient.Census census;
-        final double plane;
+        LoadedShip ship = null;
+        SubFogClient.Census census = null;
+        double plane = Double.NaN;
+        int fog = FOG_NONE;
         boolean held = false;
+        // Whether the camera itself is in her dry air.
+        boolean cameraDry = false;
+        // (The surface fogs from outside) Her hole, where she was picked by it and nobody need be aboard her.
+        ArmadaPocketOccluder.Hole hole = null;
         if (swimmer) {
             // (Mode 3) The camera in the sea: the pack's own underwater look fogs the view, and is left to. What is drawn
             // is a dived sub's glass seen from outside, the pack kept from drawing hers (its sky reflections made it a
@@ -651,35 +932,90 @@ public final class ShaderFogOverlay {
             // Read, known to hold sub air and her plane known: the pick's own.
             census = swimCensus;
             plane = swimPlane;
-        } else {
-            // (The shader sub fog) The vanilla sub fog's switch (submarineExteriorFog) is vanilla rendering's alone and
-            // no longer stands this down: dived, shaderSubFog does, below, once the mode is known.
-            // (Mode 2's hold) A camera that has just risen out of the water's top block in her sub air, under the plane
-            // a moment ago (a bob, a wave, an eye at the top of the surface block), stays in mode 2 a little: the block
-            // test steps where her plane does not, and every step would switch her whole glass between the pack's and
-            // Armada's, each way back in beginning with a frame of both.
-            final boolean submerged = SubAirClient.cameraSubmergedInPocket();
-            if (!submerged && underPlaneShip < 0L) {
-                stands(now, REASON_NOT_DIVED);
+        } else if (SubAirClient.cameraSubmergedInPocket()) {
+            // (The shader sub fog) Its place, whatever its switch says, as the vanilla one's is: switched off, no other fog
+            // steps in. (The vanilla sub fog's own switch, submarineExteriorFog, is vanilla rendering's alone.)
+            if (!EurekaConfig.CLIENT.getShaderSubFog()) {
+                stands(now, REASON_SUB_FOG_OFF);
                 return;
             }
             ship = cam == null ? null : SubFogClient.subAirShipAt(level, cam);
-            if (submerged) {
-                underPlaneHighSince = 0L;
-            } else if (!underPlaneHeld(level, ship, cam, now)) {
-                stands(now, REASON_NOT_DIVED);
-                return;
-            }
-            held = !submerged;
             if (ship == null) {
                 stands(now, REASON_NO_SHIP);
                 return;
             }
+            underPlaneHighSince = 0L;
             // Her sub air, read a slice a frame while a read is under way (null until the first one is done), and the
             // water's plane (NaN: none).
             SubFogClient.sweep(level, now);
             census = SubFogClient.census(level, ship, now, true, true);
             plane = SubFogClient.waterPlane(level, ship, now);
+            fog = FOG_SUB;
+            cameraDry = true;
+        } else {
+            String why = REASON_NOT_DIVED;
+            long read = -1L;
+            // (The surface fogs) Why a camera over the water can be shown nothing at all, or null.
+            final String blind = noSeaFromAbove();
+            // (The surface fogs) The ship the player is aboard, by the vanilla two's own rule, and which of the two is hers.
+            if (EurekaConfig.CLIENT.getShaderSubFog2() || EurekaConfig.CLIENT.getShaderHullFog()) {
+                final SubFogClient.Aboard aboard = SubFogClient.aboardForPass(mc, level, now);
+                why = aboard.why;
+                read = aboard.ship == null ? -1L : aboard.ship.getId();
+                if (aboard.flavour != SubFogClient.ABOARD_NONE) {
+                    final int hers = aboard.flavour == SubFogClient.ABOARD_HULL ? FOG_HULL : FOG_SUB2;
+                    final double water = SubFogClient.waterPlane(level, aboard.ship, now);
+                    why = !fogOn(hers) ? hers == FOG_HULL ? REASON_HULL_OFF : REASON_SUB2_OFF
+                        : Double.isNaN(water) ? REASON_DRY : camY <= water ? null : blind != null ? blind
+                            : ArmadaPocketOccluder.hole(read) == null && hideShip != read ? REASON_NOTHING_THROUGH : null;
+                    if (why == null) {
+                        ship = aboard.ship;
+                        census = aboard.census;
+                        plane = water;
+                        fog = hers;
+                        cameraDry = aboard.cameraIn;
+                    }
+                }
+            }
+            // (Mode 2's hold) With no surface fog to go on with, a camera that has just risen out of the water's top block
+            // in her sub air, under the plane a moment ago (a bob, a wave, an eye at the top of the surface block), stays in
+            // the shader sub fog's mode 2 a little: the block test steps where her plane does not, and every step would
+            // switch her whole glass between the pack's and Armada's, each way back in beginning with a frame of both.
+            if (fog == FOG_NONE && underPlaneShip >= 0L && EurekaConfig.CLIENT.getShaderSubFog()) {
+                final LoadedShip in = cam == null ? null : SubFogClient.subAirShipAt(level, cam);
+                if (underPlaneHeld(level, in, cam, now)) {
+                    SubFogClient.sweep(level, now);
+                    ship = in;
+                    // Her read has been moved on already this frame if she is the one asked about above.
+                    census = SubFogClient.census(level, in, now, in.getId() != read, true);
+                    plane = SubFogClient.waterPlane(level, in, now);
+                    fog = FOG_SUB;
+                    held = true;
+                    cameraDry = true;
+                }
+            }
+            // (The surface fogs from outside) Aboard no ship, or one with nothing to fog: the pocket occluder cuts the pack's
+            // water out of every hull across the surface, whoever is aboard, and the sea seen there is as bare from the
+            // air, a dock, another deck. So the nearest such hole takes the frame, with the ship's own fog.
+            if (fog == FOG_NONE && cam != null
+                && (EurekaConfig.CLIENT.getShaderSubFog2() || EurekaConfig.CLIENT.getShaderHullFog())) {
+                final Seen first = blind == null ? firstHole(mc, level, cam, modelView, projection, camX, camY, camZ, now)
+                    : null;
+                if (first != null) {
+                    ship = first.ship;
+                    hole = first.hole;
+                    plane = first.plane;
+                    fog = first.fog;
+                    census = SubFogClient.airCensus(level, ship, hole.sub(), now);
+                    cameraDry = first.dry;
+                } else if (read < 0L) {
+                    why = blind != null ? blind : REASON_NO_HOLE;
+                }
+            }
+            if (fog == FOG_NONE) {
+                stands(now, why);
+                return;
+            }
         }
         final AABBic vox = ship.getShipAABB();
         if (vox == null) {
@@ -699,8 +1035,9 @@ public final class ShaderFogOverlay {
             return;
         }
 
-        // inverse(projection * model-view), worked in doubles from copies: the layer's matrices are shared. The model-
-        // view is rotation only, so this takes the screen to camera-relative world positions.
+        // inverse(projection * model-view), worked in doubles from copies: the layer's matrices are shared. The view
+        // bobbing is in them, and together they take camera-relative world positions to the screen, so this takes the
+        // screen back to those.
         SCRATCH_PROJECTION.set(projection).mul(SCRATCH_VIEW.set(modelView)).invert();
         SCRATCH_FLOAT.set(SCRATCH_PROJECTION).get(FRAME.invProjView, 0);
 
@@ -734,6 +1071,13 @@ public final class ShaderFogOverlay {
             dryMaxX = census.maxX + 2 - rx;
             dryMaxY = census.maxY + 2 - ry;
             dryMaxZ = census.maxZ + 2 - rz;
+        } else if (hole != null) {
+            dryMinX = hole.minX() - rx;
+            dryMinY = hole.minY() - ry;
+            dryMinZ = hole.minZ() - rz;
+            dryMaxX = hole.maxX() - rx;
+            dryMaxY = hole.maxY() - ry;
+            dryMaxZ = hole.maxZ() - rz;
         } else {
             dryMinX = 0.0;
             dryMinY = 0.0;
@@ -746,69 +1090,114 @@ public final class ShaderFogOverlay {
         set(FRAME.dryMax, dryMaxX, dryMaxY, dryMaxZ);
         FRAME.shipCount = 1;
 
-        // Wholly under the water, or her shell reaching above it: the highest of its corners in the world.
+        // Wholly under the water, or her shell reaching above it: the highest of its corners in the world, and the lowest.
         final Matrix4dc shipToWorld = xf.getShipToWorld();
         double shellTop = Double.NEGATIVE_INFINITY;
+        double shellBottom = Double.POSITIVE_INFINITY;
         for (int corner = 0; corner < 8; corner++) {
             shipToWorld.transformPosition(rx + ((corner & 1) == 0 ? dryMinX : dryMaxX),
                 ry + ((corner & 2) == 0 ? dryMinY : dryMaxY), rz + ((corner & 4) == 0 ? dryMinZ : dryMaxZ),
                 SCRATCH_CORNER);
             shellTop = Math.max(shellTop, SCRATCH_CORNER.y);
+            shellBottom = Math.min(shellBottom, SCRATCH_CORNER.y);
         }
         final int mode;
-        // (The shader sub fog off) The dived line moved by the band, away from the side this ship's last frame was on:
-        // stood down dived, she stays dived until her top is the band over the line; under the plane, she stays there
-        // until it is the band under it. With shaderSubFog on, or no such last frame, the line itself.
-        double band = 0.0;
-        if (!swimmer && !EurekaConfig.CLIENT.getShaderSubFog()) {
-            if (ship.getId() == subFogOffShip) {
-                band = SUB_FOG_OFF_BAND;
-            } else if (ship.getId() == underPlaneShip) {
-                band = -SUB_FOG_OFF_BAND;
-            }
+        // The camera in her space: whether it is in her dry shell.
+        SCRATCH_SHIP.transformPosition(0.0, 0.0, 0.0, SCRATCH_EYE);
+        final boolean inShell = SCRATCH_EYE.x >= dryMinX && SCRATCH_EYE.x <= dryMaxX && SCRATCH_EYE.y >= dryMinY
+            && SCRATCH_EYE.y <= dryMaxY && SCRATCH_EYE.z >= dryMinZ && SCRATCH_EYE.z <= dryMaxZ;
+        final double open = SubFogClient.openPlane(ship);
+        if (open > plane) {
+            // Her water was followed up to a roof (a cave, a ledge, ice) or not all the way up a deep sea: taken for its
+            // surface that would give her the surface's look, and a pack the dark there. The last surface she had air over
+            // stands in, asked before the dived test: her top may lie at that roof.
+            plane = open;
+        } else if (plane != open && (swimmer || fog == FOG_SUB)) {
+            // None seen yet (in under a roof from the start), and the camera is in the water she lies in: the sea's own.
+            plane = Math.max(plane, level.getSeaLevel() - SURFACE_DROP);
         }
+        final boolean dived = Double.isNaN(plane) || shellTop <= plane - DIVED_MARGIN;
         if (swimmer) {
             // Picked only dived (swimmerShip: this same test, her plane known), so her shell is wholly under it.
             mode = MODE_SWIMMER;
             FRAME.planeHeight = (float) (plane - camY);
-        } else if (Double.isNaN(plane) || shellTop <= plane - DIVED_MARGIN + band) {
+        } else if (dived && (fog == FOG_SUB || fog == FOG_SUB2 && inShell && camY < plane)) {
             mode = MODE_DIVED;
-            FRAME.planeHeight = Double.isNaN(plane) ? NO_PLANE : (float) (plane - camY);
-        } else {
+            FRAME.planeHeight = Double.isNaN(plane) ? NO_PLANE : (float) Math.max(plane - camY, MIN_PLANE_HEIGHT);
+        } else if (fog == FOG_SUB && (held || !fogOn(FOG_SUB2) || noSeaFromAbove() != null)) {
             // A surfaced sub's lower deck: the camera is held under the plane, so the shader fogs up to the surface.
             mode = MODE_UNDER_PLANE;
             FRAME.planeHeight = (float) Math.max(plane - camY, MIN_PLANE_HEIGHT);
+        } else {
+            // The same deck with the shader sub fog 2 to go on with once the camera is over the plane (the block test holds
+            // a little past it), and the surface fogs themselves: the plane's height as it is, whichever side it is on.
+            mode = MODE_UNDER_PLANE;
+            FRAME.planeHeight = (float) (plane - camY);
         }
-        // (The shader sub fog) Dived, its own switch: off, the frame stands down whole (no fog, no glass redraw, the
-        // pack's glass not kept out), the pack's own look, as the master switch leaves it. The ship is kept for the
-        // dived line's band in the next frame (stands() lets it go, so it is set after).
-        if (mode == MODE_DIVED && !EurekaConfig.CLIENT.getShaderSubFog()) {
-            stands(now, REASON_SUB_FOG_OFF);
-            subFogOffShip = ship.getId();
-            return;
+        if (fog == FOG_SUB2 || fog == FOG_HULL) {
+            // Over the plane, no ray passes it inside a shell that does not lie across it: nothing would be fogged. But not
+            // while her glass is kept from the pack (hideWanted): standing down would give all of it back on every bob, and
+            // once her glass is clear of the water it is let go and this stands down. Under the plane, the sea begins at
+            // her shell only for a camera in it: anywhere else that low and dry (a cave, a dock) there is air around it.
+            if (camY >= plane ? hole == null && hideShip != ship.getId() && (shellBottom >= plane || shellTop <= plane)
+                : !inShell) {
+                stands(now, camY >= plane ? REASON_NOTHING_THROUGH : REASON_OUTSIDE_HER);
+                return;
+            }
         }
         FRAME.mode = mode;
-        // (Mode 2's hold) Only a frame under the plane is held over into the next.
-        underPlaneShip = mode == MODE_UNDER_PLANE ? ship.getId() : -1L;
+        // (Mode 2's hold) Only the shader sub fog's own frame under the plane is held over into the next.
+        underPlaneShip = fog == FOG_SUB && mode == MODE_UNDER_PLANE ? ship.getId() : -1L;
         statusHeld = held && mode == MODE_UNDER_PLANE;
 
         // (The shader sub fog) The plain sea's absorption from its range (the approved look's at start 0, end 96), its
-        // clear start and its length; then, dived, her clarity sphere. Modes 1 and 2 read these; mode 3 fogs her glass
-        // by the swimmer's own numbers below.
+        // clear start and its length; then her clarity sphere, the same on both sides of the plane and through the dive
+        // (diveShare). Modes 1 and 2 read these; mode 3 fogs her glass by the swimmer's own numbers below.
         final double fogStart = subFogStart();
         final double fogLength = subFogLength();
         final double absorb = APPROVED_STRENGTH * APPROVED_LENGTH / fogLength;
         set(FRAME.extinction, absorb * ABSORB_RED, absorb * ABSORB_GREEN, absorb * ABSORB_BLUE);
         FRAME.fogStart = (float) fogStart;
         FRAME.fogLength = (float) fogLength;
-        sphereFrame(ship, census, xf, mode, camX, camY, camZ);
-        // (The world's edge) The render distance in blocks, and vanilla's own fog ramp short of it: a sea clearer than
+        // (The dive) A submarine's alone: a boat's hold has the surfaced look, and a swimmer sees her from outside.
+        final double dive = swimmer ? 1.0 : fog == FOG_HULL ? 0.0
+            : diveShare(ship.getId(), plane - DIVED_MARGIN - shellTop, now);
+        FRAME.dived = (float) dive;
+        final int surfaced = fog == FOG_SUB && !fogOn(FOG_SUB2) ? fogChunks(FOG_SUB) : fogChunks(fog == FOG_SUB ? FOG_SUB2 : fog);
+        final double clear = sphereFrame(ship, census, hole, xf, surfaced,
+            fog == FOG_SUB2 ? fogChunks(FOG_SUB) : fogChunks(fog), dive, fogLength, camX, camY, camZ);
+        final double renderDistance = worldEdge(mc);
+        FRAME.waterReach = (float) renderDistance;
+        FRAME.camInSection[0] = (float) (camX - Math.floor(camX / 16.0) * 16.0);
+        FRAME.camInSection[1] = (float) (camY - Math.floor(camY / 16.0) * 16.0);
+        FRAME.camInSection[2] = (float) (camZ - Math.floor(camZ / 16.0) * 16.0);
+        // (The surface fogs from above) The other ships' holes in view, each with her own plane, shell and sphere.
+        FRAME.shipPlane[0] = FRAME.planeHeight;
+        double clearest = clear;
+        if (mode == MODE_UNDER_PLANE && FRAME.planeHeight < 0.0F && fog != FOG_SUB) {
+            otherHoles(mc, level, cam, ship, modelView, projection, camX, camY, camZ, fogLength, now);
+            clearest = anotherSphere() ? 1.0 : clear;
+        }
+        rememberSlots(ship);
+        // (Voxy's distant terrain) This frame's, if there is any: its own depth, which the fog then reads where vanilla's
+        // has nothing, and how far out it goes. The world then does not end at the render distance, so the sea need not be
+        // full there: the ramp moves out to where that terrain ends. The world's own water still ends at the render distance.
+        // A swimmer's frame draws her glass alone and reads none.
+        if (swimmer) {
+            ShaderFogVoxy.none(FRAME);
+        } else {
+            ShaderFogVoxy.read(mc.levelRenderer, projection, modelView, main.width, main.height, camX, camY, camZ,
+                renderDistance, FRAME);
+        }
+        // (The world's edge) How far out anything is drawn, and vanilla's own fog ramp short of it: a sea clearer than
         // the approved look's goes wholly to its colour there in modes 1 and 2. The approved look has no such ramp, so
-        // the defaults draw exactly it (set in every mode, so the uniform always holds a ramp).
-        if (edgeFades(FRAME.sphereRadius > 0.0F)) {
-            final double edge = worldEdge(mc);
-            FRAME.worldEdge[0] = (float) (edge - edgeRamp(edge));
-            FRAME.worldEdge[1] = (float) edge;
+        // 100 percent throughout draws exactly it (set in every mode, so the uniform always holds a ramp).
+        if (edgeFades(clearest > 0.0)) {
+            final double edge = Math.max(renderDistance, FRAME.voxyReach);
+            // Where only her sphere asks for it and it goes with the dive, the ramp goes far out with it.
+            final double in = edgeFades(false) ? 1.0 : Math.max(clearest, 1.0e-6);
+            FRAME.worldEdge[0] = (float) ((edge - edgeRamp(edge)) / in);
+            FRAME.worldEdge[1] = (float) (edge / in);
         } else {
             FRAME.worldEdge[0] = NO_EDGE_FROM;
             FRAME.worldEdge[1] = NO_EDGE_TO;
@@ -845,7 +1234,7 @@ public final class ShaderFogOverlay {
             // Under the plane her top is above the water, so the hull light has none of her.
             set(FRAME.swimExtinction, 0.0, 0.0, 0.0);
             FRAME.swimEnd = 1.0F;
-            seaColour(level, plane, camY, sky, mode, now, partialTick);
+            seaColour(level, plane, camY, sky, mode, fog == FOG_HULL ? 0.0 : diveColour, now, partialTick);
             FRAME.glassSkyMax = 15.0F;
             if (mode == MODE_DIVED) {
                 final int hullSky = ShaderFogHullLight.appliedSky(ship.getId());
@@ -854,28 +1243,39 @@ public final class ShaderFogOverlay {
                 }
             }
         }
-        // The surface's mask is a later stage's.
-        set(FRAME.mask, 0.0, 0.0, 0.0);
         FRAME.linearBlend = EurekaConfig.CLIENT.getShaderFogLinearBlend();
         FRAME.debugView = debugView;
         // The glass redraw's share of the frame: its mesh kept up, and its matrices where the layer's are. Then whether
         // the pack is kept from drawing her glass this frame: decided here, before Sodium draws its translucent lists.
         // Then her faces put back to front for the camera, where any are to be drawn.
-        glassFrame(level, ship, census, vox, xf, mode, modelView, projection, camX, camY, camZ, now);
-        hideFrame(level, ship, vox);
+        // (The surface fogs) Both only where they are needed: with the camera under the plane, her glass near it or under it.
+        final boolean always = swimmer || fog == FOG_SUB;
+        final double lowestGlass = always ? Double.NEGATIVE_INFINITY
+            : SubFogClient.lowestGlass(census, shipToWorld, plane + GLASS_NEAR);
+        // (The hatch, a doorway) Once kept out, her glass stays so while the eye is just out of her dry air: a sway there
+        // never swaps it.
+        final boolean dry = cameraDry || hideShip == ship.getId() && cam != null && nearDryAir(level, ship, cam);
+        final boolean hide = hideWanted(ship.getId(), always, dry, lowestGlass < plane,
+            lowestGlass < plane + GLASS_NEAR || camY < plane + HIDE_CAMERA_KEEP, now);
+        glassFrame(level, ship, census, vox, xf, mode, modelView, projection, camX, camY, camZ, now,
+            hide || lowestGlass < plane + GLASS_NEAR || camY > plane && lowestGlass < Double.POSITIVE_INFINITY);
+        hideFrame(level, ship, vox, hide);
         glassOrder(xf, mode, camX, camY, camZ);
 
         copyA(main);
         captured = true;
-        bOpen = false;
+        // Copy B, once the world's translucent layer has drawn: only for a camera over the plane. In every other frame copy
+        // A stands in for it, and nothing of what they show depends on it.
+        worldWanted = mode == MODE_UNDER_PLANE && FRAME.planeHeight < 0.0F;
         framesCaptured++;
 
         statusMs = now;
         statusSeq = settingsSeq;
         statusReason = null;
         statusMode = mode;
+        statusFog = fog;
+        statusCells = census == null ? 0 : census.cells;
         statusShip = ship.getId();
-        subFogOffShip = -1L;
         statusDryShell = dryShell;
         statusShellX = (int) Math.round(dryMaxX - dryMinX);
         statusShellY = (int) Math.round(dryMaxY - dryMinY);
@@ -883,26 +1283,230 @@ public final class ShaderFogOverlay {
         statusPlane = plane;
         statusCameraY = camY;
         statusSwimDistance = swimmer ? swimDistance : 0.0;
+        statusOutside = hole != null;
+        statusHoles = FRAME.shipCount;
     }
 
     /**
-     * (The shader sub fog) Mode 1's clarity sphere into the frame: the vanilla sub fog's sphere for the camera's own
-     * sub ({@link SubFogClient#claritySphere}: the middle of her sub air, her hull's reach plus 16 blocks a chunk), its
-     * centre camera-relative (the layer's camera, as the fog's rays are), its radius in blocks, and the strengths as
-     * shares of the plain sea's, the edge's never below the centre's (as SubFogSphere.fit takes them: a sea that thins
-     * outwards is read as the centre's throughout). None, radius 0, in modes 2 and 3, at 0 chunks, with her sub air
-     * not read yet, and at 100 at the centre (then 100 to the edge as well: the plain sea throughout, drawn exactly as
-     * with none).
+     * (The surface fogs from outside) The ship whose hole takes the frame with nobody aboard one of her own: the hull the
+     * camera itself is dry in (a spectator in a boat's hold), else the nearest ({@link #seeHoles}). Null with none in view.
      */
-    private static void sphereFrame(final LoadedShip ship, final SubFogClient.Census census, final ShipTransform xf,
-        final int mode, final double camX, final double camY, final double camZ) {
-        final double centre = subFogCenterStrength() / 100.0;
-        final double edge = Math.max(centre, subFogEdgeStrength() / 100.0);
-        final double radius = mode == MODE_DIVED && centre < 1.0
-            ? SubFogClient.claritySphere(ship, census, xf, subFogChunks(), SCRATCH_SPHERE) : 0.0;
-        FRAME.sphereRadius = (float) radius;
-        FRAME.sphereStrength[0] = (float) centre;
-        FRAME.sphereStrength[1] = (float) edge;
+    private static Seen firstHole(final Minecraft mc, final ClientLevel level, final Vec3 cam, final Matrix4f modelView,
+        final Matrix4f projection, final double camX, final double camY, final double camZ, final long now) {
+        final LoadedShip in = SubFogClient.dryAirShipAt(level, cam);
+        if (in != null && seen(level, in, cam, true, now)) {
+            SEEN[0].take(SEEN_NOW);
+            return SEEN[0];
+        }
+        seeHoles(mc, level, cam, null, 1, modelView, projection, camX, camY, camZ, now);
+        return seenCount > 0 ? SEEN[0] : null;
+    }
+
+    /**
+     * (The surface fogs from outside) Up to {@code most} ships whose holes in the pack's water the camera is over, into SEEN,
+     * lowest rank first: how far the camera is from her box, {@value #HOLE_STICKY} blocks less for one drawn last frame (for
+     * the first slot: for the one that was first), those with no windows after all the others. Each with her own
+     * fog switched on, her sea's plane known and under the camera, and her box within the render distance, past which the
+     * world draws no water. Asked for one ({@code first} null), the nearest wins in view or not, so that turning round
+     * never swaps whose glass is drawn again, but none is given with no hole in view at all; asked for the others, only
+     * those in view count. Reads no block of any ship: the holes are the occluder's, the planes kept 200 ms.
+     */
+    private static void seeHoles(final Minecraft mc, final ClientLevel level, final Vec3 cam, final LoadedShip first,
+        final int most, final Matrix4f modelView, final Matrix4f projection, final double camX, final double camY,
+        final double camZ, final long now) {
+        seenCount = 0;
+        VIEW.set(SCRATCH_FLOAT.set(SCRATCH_CLIP.set(projection).mul(SCRATCH_VIEW.set(modelView))));
+        final double reach = worldEdge(mc);
+        boolean any = false;
+        for (final LoadedShip ship : VSGameUtilsKt.getShipObjectWorld(level).getLoadedShips()) {
+            if (first != null && ship.getId() == first.getId() || !seen(level, ship, cam, false, now)) {
+                continue;
+            }
+            if (!waterDrawn(ship, cam, reach)) {
+                continue;
+            }
+            final double distance = boxDistance(ship, cam);
+            final AABBdc box = ship instanceof final ClientShip cs ? cs.getRenderAABB() : ship.getWorldAABB();
+            SEEN_NOW.inView = VIEW.testAab((float) (box.minX() - camX), (float) (box.minY() - camY),
+                (float) (box.minZ() - camZ), (float) (box.maxX() - camX), (float) (box.maxY() - camY),
+                (float) (box.maxZ() - camZ));
+            any |= SEEN_NOW.inView;
+            if (first != null && !SEEN_NOW.inView) {
+                continue;
+            }
+            SEEN_NOW.rank = distance + (SEEN_NOW.hole.windows() ? 0.0 : HOLE_NO_WINDOW)
+                - (drawnLast(ship.getId(), first == null) ? HOLE_STICKY : 0.0);
+            if (seenCount == most && SEEN_NOW.rank >= SEEN[most - 1].rank) {
+                continue;
+            }
+            int at = seenCount < most ? seenCount++ : most - 1;
+            while (at > 0 && SEEN[at - 1].rank > SEEN_NOW.rank) {
+                SEEN[at].take(SEEN[at - 1]);
+                at--;
+            }
+            SEEN[at].take(SEEN_NOW);
+        }
+        if (!any) {
+            seenCount = 0;
+        }
+    }
+
+    /**
+     * Whether the ship has a hole to fog, into SEEN_NOW: cut in the last frame drawn, her own fog on, her sea's plane known
+     * and under the camera ({@code dry}: the camera is in her dry air, and may be under it).
+     */
+    private static boolean seen(final ClientLevel level, final LoadedShip ship, final Vec3 cam, final boolean dry,
+        final long now) {
+        final ArmadaPocketOccluder.Hole hole = ArmadaPocketOccluder.hole(ship.getId());
+        if (hole == null) {
+            return false;
+        }
+        final int fog = hole.sub() ? FOG_SUB2 : FOG_HULL;
+        if (!fogOn(fog) || !dry && cam.y <= hole.surfaceY()) {
+            return false;
+        }
+        final double plane = SubFogClient.waterPlane(level, ship, now);
+        if (Double.isNaN(plane) || !dry && cam.y <= plane) {
+            return false;
+        }
+        SEEN_NOW.ship = ship;
+        SEEN_NOW.hole = hole;
+        SEEN_NOW.plane = plane;
+        SEEN_NOW.fog = fog;
+        SEEN_NOW.dry = dry;
+        return true;
+    }
+
+    /** Whether the ship was one of last frame's slots, or ({@code first}) the first of them. */
+    private static boolean drawnLast(final long ship, final boolean first) {
+        for (int i = 0; i < (first ? 1 : SLOT_SHIPS.length); i++) {
+            if (SLOT_SHIPS[i] == ship) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** This frame's slots, for the next one's stickiness: {@code ship} first, then the others SEEN holds. */
+    private static void rememberSlots(final LoadedShip ship) {
+        SLOT_SHIPS[0] = ship.getId();
+        for (int i = 1; i < SLOT_SHIPS.length; i++) {
+            SLOT_SHIPS[i] = i < FRAME.shipCount ? SEEN[i - 1].ship.getId() : -1L;
+        }
+    }
+
+    /**
+     * (The surface fogs from above) The other slots of the frame, after {@code first} in slot 0: the other ships' holes in view,
+     * nearest first, each with her pose, her shell, her own sea's plane and her own fog's clarity sphere. The camera is over
+     * the plane; in every other mode slot 0 stands alone. Her glass is the pack's (one ship's is drawn again, the first's).
+     */
+    private static void otherHoles(final Minecraft mc, final ClientLevel level, final Vec3 cam, final LoadedShip first,
+        final Matrix4f modelView, final Matrix4f projection, final double camX, final double camY, final double camZ,
+        final double fogLength, final long now) {
+        if (cam == null) {
+            return;
+        }
+        seeHoles(mc, level, cam, first, SEEN.length - 1, modelView, projection, camX, camY, camZ, now);
+        final double centreSet = subFogCenterStrength() / 100.0;
+        final double edgeSet = Math.max(centreSet, subFogEdgeStrength() / 100.0);
+        for (int i = 0; i < seenCount; i++) {
+            final Seen seen = SEEN[i];
+            final AABBic vox = seen.ship.getShipAABB();
+            if (vox == null) {
+                continue;
+            }
+            final int slot = FRAME.shipCount;
+            // rememberSlots goes by SEEN's order: keep the ones that got a slot together.
+            if (slot - 1 != i) {
+                SEEN[slot - 1].take(seen);
+            }
+            final ShipTransform xf = seen.ship instanceof final ClientShip cs ? cs.getRenderTransform()
+                : seen.ship.getTransform();
+            final double rx = vox.minX();
+            final double ry = vox.minY();
+            final double rz = vox.minZ();
+            SCRATCH_SHIP.translation(-rx, -ry, -rz).mul(xf.getWorldToShip()).translate(camX, camY, camZ);
+            SCRATCH_FLOAT.set(SCRATCH_SHIP).get(FRAME.camToShip, 16 * slot);
+            final ArmadaPocketOccluder.Hole hole = seen.hole;
+            set(FRAME.dryMin, slot, hole.minX() - rx, hole.minY() - ry, hole.minZ() - rz);
+            set(FRAME.dryMax, slot, hole.maxX() - rx, hole.maxY() - ry, hole.maxZ() - rz);
+            set(FRAME.hullMin, slot, 0.0, 0.0, 0.0);
+            set(FRAME.hullMax, slot, vox.maxX() - rx + 1.0, vox.maxY() - ry + 1.0, vox.maxZ() - rz + 1.0);
+            FRAME.shipPlane[slot] = (float) (seen.plane - camY);
+            // The first one's rules for the sphere: she lies at the surface, so her surfaced radius.
+            final double radius = centreSet < 1.0
+                ? SubFogClient.claritySphere(seen.ship, hole, xf, fogChunks(seen.fog), SCRATCH_SPHERE) : 0.0;
+            FRAME.sphereRadius[slot] = (float) radius;
+            FRAME.sphereStrength[2 * slot] = (float) centreSet;
+            FRAME.sphereStrength[2 * slot + 1] = (float) edgeSet;
+            FRAME.sphereEase[slot] = (float) (SPHERE_EASE_SHARE * Math.max(fogLength, radius));
+            if (radius > 0.0) {
+                set(FRAME.sphereCentre, slot, SCRATCH_SPHERE.x - camX, SCRATCH_SPHERE.y - camY, SCRATCH_SPHERE.z - camZ);
+            } else {
+                set(FRAME.sphereCentre, slot, 0.0, 0.0, 0.0);
+            }
+            FRAME.shipCount++;
+        }
+    }
+
+    /** Whether any of the frame's ships but the first has a clarity sphere. */
+    private static boolean anotherSphere() {
+        for (int i = 1; i < FRAME.shipCount; i++) {
+            if (FRAME.sphereRadius[i] > 0.0F) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 0 to 1 without a corner at either end. */
+    private static double smooth(final double x) {
+        final double t = Mth.clamp(x, 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    /**
+     * (The dive) How far she has gone from the surfaced look (0) to the dived one (1), {@code under} blocks after her
+     * shell's top went under by the dived test's margin (NaN, no plane known: wholly), followed over
+     * {@value #DIVE_SECONDS} s, snapped for another ship or after a second without. 0 all the while she lies at the
+     * surface, so the swell never pulses it. The sea's colour goes the same way over more blocks ({@link #diveColour}).
+     */
+    private static double diveShare(final long ship, final double under, final long now) {
+        final double to = Double.isNaN(under) ? 1.0 : smooth(under / DIVE_BLOCKS);
+        final double toColour = Double.isNaN(under) ? 1.0 : smooth(under / DIVE_COLOUR_BLOCKS);
+        final boolean snap = diveShip != ship || now - diveMs > COLOUR_SNAP_MS;
+        final double rate = snap ? 1.0 : 1.0 - Math.exp(-(now - diveMs) / 1000.0 / DIVE_SECONDS);
+        diveShare += (to - diveShare) * rate;
+        diveColour += (toColour - diveColour) * rate;
+        diveShip = ship;
+        diveMs = now;
+        return diveShare;
+    }
+
+    /**
+     * (The shader sub fog) Her clarity sphere into the frame, {@code surfaced} chunks past her hull while she lies at the
+     * surface and {@code deep} once she is well under, the one going over into the other by {@code dive}: the vanilla
+     * fogs' sphere ({@link SubFogClient#claritySphere}: the middle of her dry air, her hull's reach plus 16 blocks a
+     * chunk), its centre camera-relative (the layer's camera, as the fog's rays are), its radius in blocks, and the
+     * strengths as shares of the plain sea's, the edge's never below the centre's (as SubFogSphere.fit takes them). Where
+     * one of the two has no sphere (0 chunks) the other's radius stands and its strengths go to the plain sea's. None,
+     * radius 0, with both at 0, with her dry air not read yet, and at 100 at the centre (then 100 to the edge as well: the
+     * plain sea throughout, drawn exactly as with none). Back comes how much of the sphere's clearness is there, 0 to 1.
+     */
+    private static double sphereFrame(final LoadedShip ship, final SubFogClient.Census census,
+        final ArmadaPocketOccluder.Hole hole, final ShipTransform xf, final int surfaced, final int deep, final double dive,
+        final double fogLength, final double camX, final double camY, final double camZ) {
+        final double centreSet = subFogCenterStrength() / 100.0;
+        final double edgeSet = Math.max(centreSet, subFogEdgeStrength() / 100.0);
+        final double from = centreSet < 1.0 ? sphereOf(ship, census, hole, xf, surfaced) : 0.0;
+        final double to = centreSet < 1.0 ? sphereOf(ship, census, hole, xf, deep) : 0.0;
+        final double clear = (from > 0.0 ? 1.0 - dive : 0.0) + (to > 0.0 ? dive : 0.0);
+        final double radius = clear <= 0.0 ? 0.0 : from <= 0.0 ? to : to <= 0.0 ? from : from + (to - from) * dive;
+        statusSphereChunks = dive < 0.5 ? surfaced : deep;
+        FRAME.sphereRadius[0] = (float) radius;
+        FRAME.sphereStrength[0] = (float) (1.0 - (1.0 - centreSet) * clear);
+        FRAME.sphereStrength[1] = (float) (1.0 - (1.0 - edgeSet) * clear);
+        FRAME.sphereEase[0] = (float) (SPHERE_EASE_SHARE * Math.max(fogLength, radius));
         if (radius > 0.0) {
             set(FRAME.sphereCentre, SCRATCH_SPHERE.x - camX, SCRATCH_SPHERE.y - camY, SCRATCH_SPHERE.z - camZ);
             statusSphereCamera = SCRATCH_SPHERE.distance(camX, camY, camZ);
@@ -911,6 +1515,15 @@ public final class ShaderFogOverlay {
             statusSphereCamera = 0.0;
         }
         statusSphereRadius = radius;
+        return clear;
+    }
+
+    /** Her clarity sphere so many chunks past her hull; from outside her census may not be read yet: her hole has the same cells. */
+    private static double sphereOf(final LoadedShip ship, final SubFogClient.Census census,
+        final ArmadaPocketOccluder.Hole hole, final ShipTransform xf, final int chunks) {
+        return hole != null && (census == null || census.cells == 0)
+            ? SubFogClient.claritySphere(ship, hole, xf, chunks, SCRATCH_SPHERE)
+            : SubFogClient.claritySphere(ship, census, xf, chunks, SCRATCH_SPHERE);
     }
 
     /**
@@ -936,6 +1549,33 @@ public final class ShaderFogOverlay {
         capturedFramebuffer = main.frameBufferId;
         capturedWidth = main.width;
         capturedHeight = main.height;
+    }
+
+    /**
+     * Copy B, off the same main target as copy A, unless that has changed since: then none, and the draw goes without. Its
+     * first one has a GL error check of its own.
+     */
+    private static void copyB() {
+        final RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
+        if (main.frameBufferId != capturedFramebuffer || main.width != capturedWidth
+            || main.height != capturedHeight) {
+            return;
+        }
+        final boolean checkErrors = !worldErrorsChecked;
+        if (checkErrors) {
+            HullFogGl.drainErrors();
+        }
+        ShaderFogGl.captureDepth(ShaderFogGl.SLOT_B, main.frameBufferId, main.getDepthTextureId(), main.width,
+            main.height);
+        if (checkErrors) {
+            worldErrorsChecked = true;
+            final int error = HullFogGl.takeError();
+            if (error != 0) {
+                throw new IllegalStateException("GL error 0x" + Integer.toHexString(error) + " in its first depth copy "
+                    + "after the world's water (" + main.width + "x" + main.height + ")");
+            }
+        }
+        FRAME.worldDepth = true;
     }
 
     /**
@@ -1033,6 +1673,38 @@ public final class ShaderFogOverlay {
     }
 
     /** How far {@code cam} lies from a ship's block box (her render box in the world), in blocks: 0 inside it. */
+    /** Whether her dry air is just under the eye or beside it (HATCH_KEEP, DOOR_KEEP). */
+    private static boolean nearDryAir(final ClientLevel level, final LoadedShip ship, final Vec3 cam) {
+        for (int i = 0; i < 5; i++) {
+            final double x = i == 1 ? DOOR_KEEP : i == 2 ? -DOOR_KEEP : 0.0;
+            final double z = i == 3 ? DOOR_KEEP : i == 4 ? -DOOR_KEEP : 0.0;
+            final LoadedShip in = SubFogClient.dryAirShipAt(level, cam.subtract(x, i == 0 ? HATCH_KEEP : 0.0, z));
+            if (in != null && in.getId() == ship.getId()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the world draws any of its water at her: a section of it is drawn while its nearest point is within the
+     * render distance, across, and up or down (the shader's waterDrawn asks it for each pixel). The occluder cuts her
+     * out of that water however far off she is.
+     */
+    private static boolean waterDrawn(final LoadedShip ship, final Vec3 cam, final double reach) {
+        final AABBdc box = ship instanceof final ClientShip cs ? cs.getRenderAABB() : ship.getWorldAABB();
+        final double dx = sectionsAway(box.minX(), box.maxX(), cam.x);
+        final double dy = sectionsAway(box.minY(), box.maxY(), cam.y);
+        final double dz = sectionsAway(box.minZ(), box.maxZ(), cam.z);
+        return Math.hypot(dx, dz) < reach && dy < reach;
+    }
+
+    /** How far the sections from one height or side to another stand from the camera's, 0 with it among them. */
+    private static double sectionsAway(final double from, final double to, final double at) {
+        return Math.max(0.0, Math.max(Math.floor(from / 16.0) * 16.0 - SECTION_PAD - at,
+            at - Math.floor(to / 16.0) * 16.0 - 16.0 - SECTION_PAD));
+    }
+
     private static double boxDistance(final LoadedShip ship, final Vec3 cam) {
         final AABBdc box = ship instanceof final ClientShip cs ? cs.getRenderAABB() : ship.getWorldAABB();
         final double dx = Math.max(0.0, Math.max(box.minX() - cam.x, cam.x - box.maxX()));
@@ -1186,6 +1858,14 @@ public final class ShaderFogOverlay {
                 framesDrawn++;
                 return;
             }
+            if (worldWanted && !FRAME.worldDepth) {
+                // A frame from above the water without copy B: which pixels have the pack's surface is not known, so none is
+                // fogged (a plane out of any ray's reach). Her glass is drawn all the same: the pack may have been kept from
+                // drawing hers this frame.
+                FRAME.planeHeight = -NO_PLANE;
+                Arrays.fill(FRAME.shipPlane, -NO_PLANE);
+                worldMissed++;
+            }
             // What this frame draws: the fog pass (modes 1 and 2), and her glass over it; mode 3 her glass alone, and
             // only while the pack drew none of it (else nothing at all, the glass's program made all the same). A
             // first-time GL error check counts as done only once the step it guards has drawn: the fog pass, mode 3's
@@ -1248,17 +1928,13 @@ public final class ShaderFogOverlay {
                         statusSkyLight));
                 }
             } else {
-                final boolean dived = FRAME.mode == MODE_DIVED;
-                if (dived ? !divedLogged : !underPlaneLogged) {
-                    if (dived) {
-                        divedLogged = true;
-                    } else {
-                        underPlaneLogged = true;
-                    }
+                // Once a fog and mode.
+                final int line = 1 << statusFog * 4 + FRAME.mode;
+                if ((fogLogged & line) == 0) {
+                    fogLogged |= line;
                     LOGGER.info(String.format(Locale.ROOT, "Shader fog overlay is on (%s): ship %d, shell %dx%dx%d, "
-                        + "shader sub fog start %.0f, end %.0f, %s", dived ? "dived"
-                        : "dived, her shell above the water", statusShip, statusShellX, statusShellY, statusShellZ,
-                        subFogStart(), subFogEnd(), dived ? sphereText() : "the plain sea (no sphere there)"));
+                        + "shader sub fog start %.0f, end %.0f, %s", modeText(FRAME.mode), statusShip, statusShellX,
+                        statusShellY, statusShellZ, subFogStart(), subFogEnd(), sphereText()));
                 }
             }
         } catch (final Throwable t) {
@@ -1290,18 +1966,20 @@ public final class ShaderFogOverlay {
         statusSeq = settingsSeq;
         statusReason = reason;
         statusMode = MODE_OFF;
+        statusFog = FOG_NONE;
+        hideShip = -1L;
         glassLanded = false;
         hideArmed = false;
+        Arrays.fill(SLOT_SHIPS, -1L);
         ShaderFogHide.standDown();
         underPlaneShip = -1L;
         underPlaneHighSince = 0L;
         statusHeld = false;
-        subFogOffShip = -1L;
     }
 
     /**
      * (Mode 2's hold) Whether a camera in her sub air that no longer reads water at its block is still taken as under
-     * the plane: the last captured frame was mode 2 in this same ship ({@code ship}: the one whose sub air the camera is
+     * the plane: the last captured frame was the shader sub fog's mode 2 in this same ship ({@code ship}: the one whose sub air the camera is
      * in), her plane is known, and the camera is less than {@value #UNDER_PLANE_KEEP} over it, or has been higher for
      * less than {@value #UNDER_PLANE_HOLD_MS} ms. Climbing out of her sub air, or surfacing for good, stands down as
      * before.
@@ -1326,9 +2004,14 @@ public final class ShaderFogOverlay {
     }
 
     private static void set(final float[] to, final double x, final double y, final double z) {
-        to[0] = (float) x;
-        to[1] = (float) y;
-        to[2] = (float) z;
+        set(to, 0, x, y, z);
+    }
+
+    /** The same into a ship's slot of a uniform array of three a ship. */
+    private static void set(final float[] to, final int slot, final double x, final double y, final double z) {
+        to[3 * slot] = (float) x;
+        to[3 * slot + 1] = (float) y;
+        to[3 * slot + 2] = (float) z;
     }
 
     // endregion
@@ -1343,20 +2026,29 @@ public final class ShaderFogOverlay {
      * (diving and surfacing), keeps it, and the pack's glass stays kept out through it. The mesh's matrices are worked
      * out in doubles from the layer's own: shipToCam takes the mesh (her blocks less the corner of her block box it was
      * built at) to camera-relative world, camToShip's inverse there, straight from her render pose; shipToClip is
-     * projection * model-view * shipToCam. A failure here turns the glass alone off.
+     * projection * model-view * shipToCam. Not {@code wanted} (a surface fog, and none of her glass near the water with
+     * the camera under it, or none that looks onto the sea), it is left to the pack and nothing of hers is read. A failure here turns the glass alone off.
      */
     private static void glassFrame(final ClientLevel level, final LoadedShip ship, final SubFogClient.Census census,
         final AABBic vox, final ShipTransform xf, final int mode, final Matrix4f modelView, final Matrix4f projection,
-        final double camX, final double camY, final double camZ, final long now) {
+        final double camX, final double camY, final double camZ, final long now, final boolean wanted) {
         FRAME.glass = false;
         FRAME.glassData = null;
         FRAME.glassVertices = 0;
         FRAME.glassOrder = null;
+        // From over the water, panes that are not drawn again are left as the pack drew them, not painted over.
+        FRAME.glassWaiting = glassBroken;
         if (glassBroken) {
             return;
         }
         if (!EurekaConfig.CLIENT.getShaderFogGlass()) {
             glassReason = GLASS_OFF;
+            return;
+        }
+        if (!wanted) {
+            // (The surface fogs) Before anything of hers is read for it: the mesh, if there is one, goes once idle.
+            glassReason = GLASS_NOT_NEEDED;
+            FRAME.glassWaiting = census == null;
             return;
         }
         try {
@@ -1368,6 +2060,7 @@ public final class ShaderFogOverlay {
                 glassLevel = new WeakReference<>(level);
             }
             if (state != ShaderFogGlass.READY) {
+                FRAME.glassWaiting = state != ShaderFogGlass.EMPTY;
                 glassReason = switch (state) {
                     case ShaderFogGlass.NO_CENSUS -> GLASS_NO_CENSUS;
                     case ShaderFogGlass.TOO_LARGE -> GLASS_TOO_LARGE;
@@ -1402,6 +2095,30 @@ public final class ShaderFogOverlay {
     }
 
     /**
+     * Whether the pack's glass of hers is to be kept out this frame. {@code always}, for the shader sub fog and a swimmer,
+     * as ever. In a surface fog, once the camera is in her dry air ({@code cameraDry}) and some of her glass is under the
+     * water ({@code glassUnder}): there the fog would paint over the pack's glass, and its reflections of the sky lie on a
+     * floor that looks into the sea. From then on for as long as the camera stays in her dry air and there is still a
+     * reason near ({@code stays}: her lowest glass or the camera itself close to the water), and {@value #HIDE_HOLD_DRY_MS}
+     * ms after ({@value #HIDE_HOLD_MS} once the camera is out of her dry air), so a pane that dips in and out with the swell, a doorway or a ladder's top never switches all of her glass
+     * back and forth. On her deck, and in a ship whose glass is all above the water, the glass is
+     * the pack's (blended over where the sea behind it is fogged). Once a captured frame.
+     */
+    private static boolean hideWanted(final long ship, final boolean always, final boolean cameraDry,
+        final boolean glassUnder, final boolean stays, final long now) {
+        if (always || cameraDry && (glassUnder || stays && hideShip == ship)) {
+            hideShip = ship;
+            hideDryMs = now;
+            return true;
+        }
+        if (hideShip == ship && now - hideDryMs < (cameraDry ? HIDE_HOLD_DRY_MS : HIDE_HOLD_MS)) {
+            return true;
+        }
+        hideShip = -1L;
+        return false;
+    }
+
+    /**
      * Whether this frame keeps the pack from drawing her glass ({@link ShaderFogHide}), decided at the capture, the head
      * of the main pass's translucent layer, which comes before Sodium draws its translucent lists (Iris's shadow pass,
      * earlier in the frame, never gets here). Armed only while the glass is drawn this frame (any mode, switched on,
@@ -1410,10 +2127,15 @@ public final class ShaderFogOverlay {
      * frame's glass was drawn: hidden only while draws are landing, so her glass never vanishes for more than the one
      * frame a draw might be missed in. Otherwise the glass blends over the pack's as before.
      */
-    private static void hideFrame(final ClientLevel level, final LoadedShip ship, final AABBic vox) {
+    private static void hideFrame(final ClientLevel level, final LoadedShip ship, final AABBic vox,
+        final boolean wanted) {
         hideArmed = false;
         if (!FRAME.glass) {
             hideCode = HIDE_NO_GLASS;
+            return;
+        }
+        if (!wanted) {
+            hideCode = HIDE_NOT_WANTED;
             return;
         }
         if (!ShaderFogHide.available()) {
@@ -1496,7 +2218,12 @@ public final class ShaderFogOverlay {
     private static String modeText(final int mode) {
         return switch (mode) {
             case MODE_DIVED -> "dived";
-            case MODE_UNDER_PLANE -> "dived, her shell above the water";
+            case MODE_UNDER_PLANE -> switch (statusFog) {
+                case FOG_SUB2 -> statusOutside ? "a submarine at the surface, seen from outside"
+                    : "aboard a submarine, the camera not under water in her air";
+                case FOG_HULL -> statusOutside ? "a boat with hull air, seen from outside" : "aboard a boat with hull air";
+                default -> "dived, her shell above the water";
+            };
             case MODE_SWIMMER -> "swimming, seen from outside";
             default -> "mode " + mode;
         };
@@ -1541,6 +2268,7 @@ public final class ShaderFogOverlay {
             case HIDE_NOT_SKIPPED -> "no translucent draw at all reached the Sodium hook (the hook is not reached)";
             case HIDE_OUT_OF_VIEW -> "her glass was out of view (no translucent draw for her)";
             case HIDE_DRAW_SKIPPED -> "the last draw did not go through";
+            case HIDE_NOT_WANTED -> "the camera is not in her dry air, or none of her glass is under the water";
             case HIDE_OVER_FACES -> "her block box's glass is over " + ShaderFogGlass.MAX_FACES + " faces, so her "
                 + "shell's alone is drawn (her whole box is tried again every minute)";
             default -> "unknown";
@@ -1642,27 +2370,32 @@ public final class ShaderFogOverlay {
     /**
      * The sea colour for this frame, linear, into FRAME.seaColour, followed smoothly. Dived (mode 1): where the world's
      * sky light at the camera ({@code sky}) puts it ({@link #seaTarget}: the pack's measured colour there, or the
-     * model's). Swimming (mode 3, F for her glass): the same from the latest measurements. Under the plane (mode 2, a
-     * surfaced sub's lower deck, the surface case's stage): shaderFogColor brightened by day, as it was before the
-     * colour followed the depth; its camera sits a block or two under the surface, at sky light 12 to 14, which is never
-     * measured. The model's day brightening goes by the plane's (or, with none, the sea level's) height over the camera.
+     * model's). Swimming (mode 3, F for her glass): the same from the latest measurements. Her shell reaching above the
+     * water (mode 2: a surfaced sub's lower deck, and the surface fogs): shaderFogColor brightened by day, as it was before
+     * the colour followed the depth; its camera is a block or two under the surface, at sky light 12 to 14, which is never
+     * measured, or over it, in the open. Going under she goes from that to the depth's own by {@code dive}
+     * ({@link #diveColour}), so the look she had at the surface goes on into the dive. The model's day brightening goes by
+     * the plane's (or, with none, the sea level's) height over the camera.
      */
     private static void seaColour(final ClientLevel level, final double plane, final double camY, final int sky,
-        final int mode, final long now, final float partialTick) {
+        final int mode, final double dive, final long now, final float partialTick) {
         final double depth = Math.max(0.0, (Double.isNaN(plane) ? level.getSeaLevel() : plane) - camY);
-        if (mode == MODE_UNDER_PLANE) {
-            decodeReference();
-            final double gain = dayGain(level, depth, partialTick);
-            for (int i = 0; i < 3; i++) {
-                SEA_TARGET[i] = Mth.clamp(REFERENCE[i] * gain, 0.0, 1.0);
-            }
+        if (dive > 0.0) {
+            seaTarget(level, sky, depth, partialTick, mode == MODE_SWIMMER);
+        } else {
             colourSource = SOURCE_PLAIN;
             colourLatest = false;
             colourSky = Mth.clamp(sky, 0, SKY_LEVELS - 1);
             colourFrom = -1;
             colourTo = -1;
-        } else {
-            seaTarget(level, sky, depth, partialTick, mode == MODE_SWIMMER);
+        }
+        if (dive < 1.0) {
+            decodeReference();
+            final double gain = dayGain(level, depth, partialTick);
+            for (int i = 0; i < 3; i++) {
+                final double surfaced = Mth.clamp(REFERENCE[i] * gain, 0.0, 1.0);
+                SEA_TARGET[i] = dive > 0.0 ? surfaced + (SEA_TARGET[i] - surfaced) * dive : surfaced;
+            }
         }
         final boolean snap = !seaSet || now - seaMs > COLOUR_SNAP_MS;
         final double rate = snap ? 1.0 : 1.0 - Math.exp(-(now - seaMs) / 1000.0 / COLOUR_SECONDS);
@@ -1684,7 +2417,7 @@ public final class ShaderFogOverlay {
      */
     private static void swimFogColour(final ClientLevel level, final double plane, final double camY, final int sky,
         final long now, final float partialTick) {
-        seaColour(level, plane, camY, sky, MODE_SWIMMER, now, partialTick);
+        seaColour(level, plane, camY, sky, MODE_SWIMMER, 1.0, now, partialTick);
     }
 
     /**
@@ -1868,6 +2601,27 @@ public final class ShaderFogOverlay {
     /** Its clarity sphere's chunks past her hull: 0 (none) to the vanilla sub fog's cap. */
     private static int subFogChunks() {
         final int chunks = EurekaConfig.CLIENT.getShaderSubFogClarityChunks();
+        return Math.max(0, Math.min(SubFogSphere.MAX_CLARITY_CHUNKS, chunks));
+    }
+
+    /** Whether that fog (a FOG_ code) is switched on. */
+    private static boolean fogOn(final int fog) {
+        return switch (fog) {
+            case FOG_SUB -> EurekaConfig.CLIENT.getShaderSubFog();
+            case FOG_SUB2 -> EurekaConfig.CLIENT.getShaderSubFog2();
+            case FOG_HULL -> EurekaConfig.CLIENT.getShaderHullFog();
+            default -> false;
+        };
+    }
+
+    /** That fog's clarity sphere past her hull, in chunks, held to what the sphere takes; 0 for no fog (mode 3). */
+    private static int fogChunks(final int fog) {
+        final int chunks = switch (fog) {
+            case FOG_SUB -> subFogChunks();
+            case FOG_SUB2 -> EurekaConfig.CLIENT.getShaderSubFog2ClarityChunks();
+            case FOG_HULL -> EurekaConfig.CLIENT.getShaderHullFogClarityChunks();
+            default -> 0;
+        };
         return Math.max(0, Math.min(SubFogSphere.MAX_CLARITY_CHUNKS, chunks));
     }
 
@@ -2250,7 +3004,7 @@ public final class ShaderFogOverlay {
                 statusShellX, statusShellY, statusShellZ, statusPlane, statusCameraY, statusSkyLight));
         } else {
             out.append(String.format(Locale.ROOT, " | mode %d (%s), ship %d, shell %dx%dx%d (%s), %s, camera Y %.1f",
-                statusMode, statusMode == MODE_DIVED ? "dived" : "dived, her shell above the water", statusShip,
+                statusMode, modeText(statusMode), statusShip,
                 statusShellX, statusShellY, statusShellZ, statusDryShell ? "her dry air" : "her whole box until her air "
                     + "is read", Double.isNaN(statusPlane) ? "no water plane" : String.format(Locale.ROOT,
                     "plane Y %.2f", statusPlane), statusCameraY));
@@ -2311,13 +3065,23 @@ public final class ShaderFogOverlay {
         if (seaSet) {
             out.append(", now #").append(hex(SEA[0], SEA[1], SEA[2])).append(" (").append(colourSourceText());
             if (colourSource == SOURCE_MEASURED || colourSource == SOURCE_BETWEEN || colourSource == SOURCE_CARRIED) {
-                out.append("; shaderFogColor is not used while measured: /vs shader-fog measure false");
+                out.append(statusMode != MODE_SWIMMER && diveColour < 1.0
+                    ? "; shaderFogColor is still mixed in, less the deeper she goes"
+                    : "; shaderFogColor is not used while measured: /vs shader-fog measure false");
             }
             out.append(')');
         }
         // (The shader sub fog's range, sphere and strengths have their own line: describeSubFog.)
         out.append(String.format(Locale.ROOT, ", day x%.2f, depth-min %.2f, linear blend %s, swim end %.0f",
             dayBrightness(), depthMin(), EurekaConfig.CLIENT.getShaderFogLinearBlend(), swimEnd()));
+        out.append(", eye light ").append(eyeLight());
+        if (!eyeSkyAsked && SubAirClient.shaderPackInUse()) {
+            out.append(" (never asked for: this Iris is not one Armada knows, so packs may take a dived sub for a cave)");
+        } else if (eyeSkyBroken) {
+            out.append(" (BROKEN: off until the game restarts)");
+        } else if (eyeSky >= 0) {
+            out.append(String.format(Locale.ROOT, " (the pack is told %d at the eye now)", eyeSky));
+        }
         out.append(String.format(Locale.ROOT, " | frames captured %d, drawn %d (with glass %d, pack glass hidden %d), "
             + "missed-draw %d, skipped %d", framesCaptured, framesDrawn, framesGlass, framesHidden, missedDraws,
             skippedDraws));
@@ -2351,7 +3115,7 @@ public final class ShaderFogOverlay {
             out.append("on");
         } else {
             // The hull light is not this switch's: while it is on, a dived sub's hull keeps the sea's light.
-            out.append("off (dived: the pack's own look").append(EurekaConfig.CLIENT.getShaderFogHullLight()
+            out.append("off (the camera under water in her sub air: the pack's own look").append(EurekaConfig.CLIENT.getShaderFogHullLight()
                 ? ", but for the hull light, which keeps its own switch)" : ")");
         }
         out.append(String.format(Locale.ROOT, ", start %.0f, end %.0f (the plain sea's absorption per block %.4f red, "
@@ -2365,17 +3129,21 @@ public final class ShaderFogOverlay {
         if (subFogChunks() > 0 && subFogCenterStrength() >= 100.0) {
             out.append(" (the radius does nothing until the centre is under 100: /vs shader-sub-fog strength 10 100)");
         } else if (subFogChunks() == 0 && subFogCenterStrength() < 100.0) {
-            out.append(" (the strengths do nothing until the radius is over 0: /vs shader-sub-fog radius 8)");
+            out.append(" (this fog has no sphere until its radius is over 0: /vs shader-sub-fog radius 8; shader-sub-fog2 "
+                + "and shader-hull-fog use the strengths with a radius of their own)");
         }
         // (The world's edge) As the next frame will take it.
         final Minecraft mc = Minecraft.getInstance();
         if (!edgeFades(subFogChunks() > 0 && subFogCenterStrength() < 100.0)) {
             out.append(", no fade at the render distance (no clearer than the default look)");
         } else if (mc.gameRenderer != null) {
-            final double edge = worldEdge(mc);
-            out.append(String.format(Locale.ROOT, ", wholly the sea colour by the render distance (from %.0f to %.0f "
-                + "blocks out)", edge - edgeRamp(edge), edge));
+            final double near = worldEdge(mc);
+            final double edge = Math.max(near, FRAME.voxyReach);
+            out.append(String.format(Locale.ROOT, ", wholly the sea colour by %s (from %.0f to %.0f blocks out)",
+                edge > near ? "the end of Voxy's distant terrain" : "the render distance: no setting sees past it",
+                edge - edgeRamp(edge), edge));
         }
+        out.append(" | ").append(ShaderFogVoxy.describe());
         final boolean fresh = !broken && EurekaConfig.CLIENT.getShaderFog()
             && System.currentTimeMillis() - statusMs <= STATUS_FRESH_MS;
         final boolean drawing = fresh && statusReason == null && statusSeq == settingsSeq;
@@ -2388,29 +3156,102 @@ public final class ShaderFogOverlay {
         } else if (fresh && statusSeq != settingsSeq) {
             // A command a moment ago (it prints this line): the last frame's sphere was the old settings'.
             out.append(" | changed, they apply from the next frame (run /vs sub-status again to see them)");
-        } else if (drawing && statusMode == MODE_DIVED) {
+        } else if (drawing && statusFog == FOG_SUB && statusMode == MODE_DIVED) {
             out.append(" | dived now: ").append(sphereText());
-        } else if (drawing && statusMode == MODE_UNDER_PLANE) {
-            out.append(" | under the plane now: the plain sea past the start (no sphere there)");
+        } else if (drawing && statusFog == FOG_SUB) {
+            out.append(" | under the plane now, her top above the water: ").append(sphereText());
+        } else if (drawing && statusFog != FOG_NONE) {
+            out.append(" | not drawn now (the camera is not under water in her sub air: see Shader ")
+                .append(statusFog == FOG_HULL ? "hull fog)" : "sub fog 2)");
         } else if (fresh && statusReason != null) {
             out.append(" | not drawn now (").append(statusReason).append(')');
         }
         return out.toString();
     }
 
-    /** The last captured frame's clarity sphere in words (mode 1), or why it drew none. */
+    /** (The surface fogs) A line for /vs sub-status: the shader sub fog 2's switch and radius, and what it drew last. */
+    public static String describeSubFog2() {
+        return describeSurface(FOG_SUB2);
+    }
+
+    /** (The surface fogs) A line for /vs sub-status: the shader hull fog's switch and radius, and what it drew last. */
+    public static String describeHullFog() {
+        return describeSurface(FOG_HULL);
+    }
+
+    private static String describeSurface(final int fog) {
+        final int chunks = fogChunks(fog);
+        final StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "%s, radius %d chunks",
+            fogOn(fog) ? "on" : "off", chunks));
+        if (chunks > 0 && subFogCenterStrength() >= 100.0) {
+            out.append(" (it does nothing while shader-sub-fog's strength is 100 at the centre)");
+        }
+        out.append(String.format(Locale.ROOT, ", with shader-sub-fog's start %.0f, end %.0f and strengths %.0f / %.0f",
+            subFogStart(), subFogEnd(), subFogCenterStrength(), Math.max(subFogCenterStrength(), subFogEdgeStrength())));
+        if (subFogStart() > 0.0) {
+            out.append(String.format(Locale.ROOT, " (the first %.0f blocks of sea past her hull stay clear: over a seabed "
+                + "nearer than that there is no fog to see)", subFogStart()));
+        }
+        final boolean fresh = !broken && EurekaConfig.CLIENT.getShaderFog()
+            && System.currentTimeMillis() - statusMs <= STATUS_FRESH_MS;
+        if (broken) {
+            out.append(" | NOT DRAWN: the shader fog is broken until the game restarts (see the Shader fog line)");
+        } else if (!EurekaConfig.CLIENT.getShaderFog()) {
+            out.append(" | not drawn: /vs shader-fog is off");
+        } else if (!SubAirClient.shaderPackInUse()) {
+            out.append(" | not drawn: no shaderpack in use (see Vanilla ").append(fog == FOG_HULL ? "hull fog)"
+                : "sub surface fog)");
+        } else if (fresh && statusSeq != settingsSeq) {
+            out.append(" | changed, it applies from the next frame (run /vs sub-status again to see it)");
+        } else if (!fogOn(fog) || !fresh) {
+            // Nothing more to say: it is off, or no world has been drawn lately.
+            return out.toString();
+        } else if (statusReason != null) {
+            out.append(" | not drawn now (").append(statusReason).append(')');
+        } else if (statusFog == fog) {
+            final double above = statusCameraY - statusPlane;
+            out.append(String.format(Locale.ROOT, " | on now, ship %d (%d cells of %s), camera %.1f blocks %s, %s",
+                statusShip, statusCells, fog == FOG_HULL ? "hull air" : "sub air", Math.abs(above), above >= 0.0
+                ? "above the water (only the sea seen through her is fogged)" : "below the water's level",
+                sphereText()));
+            if (statusOutside) {
+                out.append(", seen from outside (nobody aboard need be)");
+            }
+            if (statusHoles > 1) {
+                out.append(String.format(Locale.ROOT, ", and %d more ship(s) in view", statusHoles - 1));
+            }
+            if (worldMissed > 0) {
+                out.append(String.format(Locale.ROOT, ", %d frame(s) left unfogged for want of the depth after the "
+                    + "world's water", worldMissed));
+            }
+        } else if (statusMode == MODE_SWIMMER) {
+            out.append(" | not drawn now (the camera is in the sea: the pack's own underwater look has it)");
+        } else {
+            out.append(" | not drawn now (").append(switch (statusFog) {
+                case FOG_SUB -> "the camera is under water in a sub's air: that is the shader sub fog's";
+                case FOG_HULL -> "a boat with hull air has the frame: see Shader hull fog";
+                default -> "a submarine at the surface has the frame: see Shader sub fog 2";
+            }).append(')');
+        }
+        return out.toString();
+    }
+
+    /** The last captured frame's clarity sphere in words, or why it drew none. */
     private static String sphereText() {
         if (statusSphereRadius > 0.0) {
-            return String.format(Locale.ROOT, "sphere %.0f blocks, camera %.1f from its centre", statusSphereRadius,
-                statusSphereCamera);
+            final String sphere = String.format(Locale.ROOT, "sphere %.0f blocks, camera %.1f from its centre",
+                statusSphereRadius, statusSphereCamera);
+            return diveShare <= 0.0 || diveShare >= 1.0 || statusFog == FOG_HULL ? sphere : sphere + String.format(
+                Locale.ROOT, " (%.0f percent of the way from shader-sub-fog2's radius to shader-sub-fog's by her depth)",
+                diveShare * 100.0);
         }
-        if (subFogChunks() == 0) {
+        if (statusSphereChunks == 0) {
             return "no sphere (radius 0 chunks: the plain sea)";
         }
         if (subFogCenterStrength() >= 100.0) {
             return "no sphere drawn (100 at the centre: the plain sea throughout)";
         }
-        return "no sphere yet (her sub air is still being read)";
+        return "no sphere yet (her dry air is still being read)";
     }
 
     private static int toByte(final double c) {

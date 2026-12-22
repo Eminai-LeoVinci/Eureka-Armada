@@ -70,6 +70,8 @@
     "client.MixinLevelRendererPocket",
     "client.MixinRenderSectionManagerPocket",
     "client.MixinGameRendererShaderFog",
+    "client.MixinIrisEyeLightSubAir",
+    "client.MixinIrisEyeHeightSubAir",
     "client.MixinDefaultChunkRendererShaderFog",
     "client.MixinLightDataAccessHullLight",
     "client.MixinBlockRendererHullLight",

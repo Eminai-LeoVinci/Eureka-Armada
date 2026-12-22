@@ -23,13 +23,12 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Plain GL calls, read and put back, as in {@link HullFogGl}, whose patterns this copies without sharing any of its
  * state, so the vanilla pass stays exactly as it was. Iris skips binds it takes for redundant, and GlStateManager
- * tracks texture units 0 to 11 only, so every piece of state changed here, units 12 to 17 included, is read first and
+ * tracks texture units 0 to 11 only, so every piece of state changed here, units 12 to 19 included, is read first and
  * put back exactly, also when something throws. Never a glClear: GlStateManager caches the clear colour. Nothing above
  * OpenGL 3.3 core; sampler objects are used where the context has them. Render thread only.
  *
- * <p>Stage 1 (the camera dived in her sub air) takes copy A alone. The shader's other inputs (copy B and the sea's mask)
- * come with the surface case; until then copy A is bound in their place, so every sampler the shader declares has a
- * texture.
+ * <p>Copy A is taken every frame. Copy B is taken for the frames from over the plane; otherwise copy A is bound in its
+ * place, as it is for Voxy's own depth when there is none, so every sampler the shader declares has a texture.
  *
  * <p>(The glass redraw) Dived, the fog replaces the pack's finished pixel, her glass included, by how much sea lies behind
  * it: where that is thick her panes went to flat sea colour. So right after the fog, into the same target, her
@@ -77,8 +76,13 @@ final class ShaderFogGl {
 
     /** Copy A's slot: the main depth right before the world's translucent layer. */
     static final int SLOT_A = 0;
-    /** Depth copies kept. Copy B (after the world's water) belongs to the surface and swimmer cases, still to come. */
-    private static final int SLOTS = 1;
+    /**
+     * Copy B's slot: the main depth right after the world's translucent layer, before the ships' glass. Taken only for a
+     * frame whose camera is over the water's plane (Frame.worldDepth).
+     */
+    static final int SLOT_B = 1;
+    /** Depth copies kept. */
+    private static final int SLOTS = 2;
     /** Ships the shader takes at most: the length of its arrays. */
     static final int MAX_SHIPS = 4;
 
@@ -110,8 +114,9 @@ final class ShaderFogGl {
         //
         //   DepthOpaque  A: copy of the main depth at HEAD of renderSectionLayer(translucent), taken BEFORE the pocket
         //                   occluder: opaque world, ship solids/cutouts, entities, Iris's solid hand. No water, no ship glass.
-        //   DepthWorldTr B: (stage 2/3) copy after the world's translucent lists and the occluder's restore, before VS2's
-        //                   ship translucents. Stage 1 binds A here.
+        //   DepthWorldTr B: copy after the world's translucent lists and the occluder's restore, before VS2's ship
+        //                   translucents. Taken only with the camera over the water's
+        //                   plane; A is bound here otherwise.
         //   DepthFull    C: the live main depth (not attached to the target FBO): everything, ship glass included.
         // All three hold identical bits where nothing nearer was drawn in between, so plain compares are exact.
 
@@ -119,23 +124,29 @@ final class ShaderFogGl {
         uniform sampler2D DepthOpaque;
         uniform sampler2D DepthWorldTr;
         uniform sampler2D DepthFull;
-        uniform sampler2D WaterMask;      // stage 2: the sea mask at the plane's height (HullFogGl's), linear filtered
+        uniform sampler2D DepthVoxy;      // Voxy's opaque distant terrain, its own depth (no water in it); A when there is none
+        uniform mat4 InvVoxyProjView;     // inverse(the matrix Voxy drew it with): NDC -> camera-relative
+        uniform int VoxyDepth;            // Voxy's distant terrain: 1 in DepthVoxy, 2 in vanilla's own depth (water and all), 0 none
 
         uniform mat4 InvProjView;         // inverse(projection * modelView) of the translucent layer: NDC -> camera-relative
         uniform vec2 ScreenSize;
-        uniform int Mode;                 // 1 dived (cases A, B, D), 2 surfaced / hull air (C), 3 swimmer (E: glass pass only)
-        uniform float PlaneHeight;        // water plane less camera Y; 1e9 = none
+        uniform int Mode;                 // 1 dived (cases A, B, D), 2 her shell reaches above the water (C), 3 swimmer (E: glass only)
+        uniform float PlaneHeight;        // water plane less camera Y (mode 2: under 0, the camera is over it); 1e9 = none
         uniform vec3 Extinction;          // per block (modes 1, 2): (0.392389, 0.108329, 0.0660636) x 24 / FogLength
         uniform float FogStart;           // modes 1, 2: blocks of sea, nearest first, kept clear (shaderSubFogStart)
-        uniform float FogLength;          // modes 1, 2: the full sea colour by this much weighed sea past them
-        uniform vec3 SphereCentre;        // mode 1: the clarity sphere's centre, camera-relative (her sub air's middle)
-        uniform float SphereRadius;       // mode 1: its radius in blocks; 0 = no sphere (modes 2 and 3 always)
-        uniform vec2 SphereStrength;      // the sea's strength at its centre and its edge, shares of the plain sea's
-        uniform vec2 WorldEdge;           // modes 1, 2: the sea fades to its colour from x to y blocks out (render distance)
+        uniform float FogLength;          // modes 1, 2: the full sea colour by this much of the plain sea past them
+        uniform vec3 SphereCentre[4];     // modes 1, 2: each ship's clarity sphere: centre, camera-relative (her dry air's middle)
+        uniform float SphereRadius[4];    // modes 1, 2: its radius in blocks; 0 = no sphere (mode 3 always)
+        uniform vec2 SphereStrength[4];   // the sea's strength at its centre and its edge, shares of the plain sea's
+        uniform float SphereEase[4];      // blocks past its edge over which the sea is the plain sea again (over 0)
+        uniform float ShipPlane[4];       // mode 2 over the plane: each ship's own water plane less camera Y (0: PlaneHeight's)
+        uniform float Dived;              // modes 1, 2 under the plane: 0 her shell just under it (or over), 1 well under
+        uniform vec2 WorldEdge;           // modes 1, 2: the sea fades to its colour from x to y blocks out (what is drawn)
+        uniform float WaterReach;         // the render distance: how near a section of the world must come to be drawn
+        uniform vec3 CamInSection;        // the camera's place in its own 16-block section
         uniform vec3 SwimExtinction;      // mode 3: vec3(3 / SwimEnd), the pack's underwater fog stood in for
         uniform float SwimEnd;            // mode 3: blocks of sea to the full colour (shaderFogSwimEnd)
         uniform vec3 SeaColour;           // linear: the pack's measured underwater colour at this depth, or the model's
-        uniform vec3 Mask;                // stage 2: camera xz less the mask's corner, 1 / mask width in blocks
         uniform int ShipCount;            // 0..4, the camera's own ship first
         uniform mat4 CamToShip[4];        // camera-relative world -> ship blocks less the ship's reference corner (built in doubles)
         uniform vec3 DryMin[4];           // her dry air's cells grown by one (the shell), same space
@@ -143,6 +154,7 @@ final class ShaderFogGl {
         uniform vec3 HullMin[4];          // her whole block box, same space
         uniform vec3 HullMax[4];
         uniform float HandGuard;          // blocks: a live-depth hit nearer than this (a translucent held item) is left alone
+        uniform int GlassWaiting;         // 1: the first ship's glass is not drawn again (still being read, or too much of it)
         uniform int LinearBlend;          // 1: mix on sRGB-decoded colour
         uniform float Dither;             // 1 / 255
         uniform int DebugView;            // 0 off, 1 T as grey, 2 depth classes, 3 mode tint
@@ -159,6 +171,23 @@ final class ShaderFogGl {
         float depthAt(sampler2D tex, vec2 frag) {
             ivec2 p = clamp(ivec2(frag), ivec2(0), ivec2(ScreenSize) - 1);
             return texelFetch(tex, p, 0).r;
+        }
+
+        // The same for a texel of Voxy's depth, drawn with Voxy's own near and far planes.
+        vec3 voxyAt(float depth, vec2 frag) {
+            vec2 ndc = frag / ScreenSize * 2.0 - 1.0;
+            vec4 v = InvVoxyProjView * vec4(ndc, depth * 2.0 - 1.0, 1.0);
+            return v.xyz / v.w;
+        }
+
+        // Voxy's distant terrain where vanilla's depth has nothing: its depth, or 1 where it has none either (sky, the gap
+        // before its terrain is built, no Voxy). Under the world's own terrain Voxy leaves 1, or 0 with a pack that asks it to.
+        float voxyDepthAt(vec2 frag) {
+            if (VoxyDepth != 1) {
+                return 1.0;
+            }
+            float d = depthAt(DepthVoxy, frag);
+            return d > 0.0 ? d : 1.0;
         }
 
         // The ray from the camera (origin) along unit dir through ship i's box [lo, hi]: [tIn, tOut] in world blocks.
@@ -189,6 +218,25 @@ final class ShaderFogGl {
                 }
             }
             return false;
+        }
+
+        // Whether p is the first ship's: in her block box, and not in another's dry shell while out of hers (two hulls side by
+        // side, one's box over the other). In both shells it is the smaller one's (a hull lying in a dock's, a catamaran's).
+        bool firstShips(vec3 p) {
+            if (!inShipBox(0, p, HullMin[0], HullMax[0], BOX_PAD)) {
+                return false;
+            }
+            for (int i = 1; i < 4; i++) {
+                if (i >= ShipCount) {
+                    break;
+                }
+                if (inShipBox(i, p, DryMin[i], DryMax[i], BOX_PAD)) {
+                    vec3 hers = DryMax[0] - DryMin[0];
+                    vec3 its = DryMax[i] - DryMin[i];
+                    return inShipBox(0, p, DryMin[0], DryMax[0], BOX_PAD) && hers.x * hers.y * hers.z <= its.x * its.y * its.z;
+                }
+            }
+            return true;
         }
 
         bool inAnyDry(vec3 p, float pad) {
@@ -275,88 +323,53 @@ final class ShaderFogGl {
             return max(b - a - covered, 0.0);
         }
 
-        // The integral of sqrt(v^2 + p2) dv from 0 to u: (u sqrt(u^2 + p2) + p2 asinh(u / p)) / 2, p = sqrt(p2). The
-        // asinh is odd, so it is taken of |u| (u + sqrt(u^2 + p2) cancels badly for u < 0), as
-        // log((|u| + sqrt(u^2 + p2)) / p). As p goes to 0 its term goes to 0 too (p2 log(2 |u| / p) does), so for p2
-        // under 1e-12 it is left out.
-        float rootIntegral(float u, float p2) {
-            float q = sqrt(u * u + p2);
-            float l = p2 > 1.0e-12 ? p2 * log((abs(u) + q) / sqrt(p2)) : 0.0;
-            return 0.5 * (u * q + sign(u) * l);
+        // (The clarity sphere) The sea's strength at a point, as a share of the plain sea's: SubFogSphere's rho, from the
+        // centre's to the edge's in a straight line, then over SphereEase blocks back to the plain sea. s: whose sphere, the
+        // ship the ray goes under the water through.
+        float strengthAt(int s, vec3 p) {
+            if (SphereRadius[s] <= 0.0) {
+                return 1.0;
+            }
+            float x = length(p - SphereCentre[s]);
+            float inside = mix(SphereStrength[s].x, SphereStrength[s].y, min(x / SphereRadius[s], 1.0));
+            return mix(inside, 1.0, smoothstep(0.0, SphereEase[s], x - SphereRadius[s]));
         }
 
-        // (shader-sub-fog) One stretch [t0, t1] of sea along the ray, weighed block by block by the sea's strength
-        // where the block stands: m(r) = centre + (edge - centre) r / R inside the clarity sphere (r its distance from
-        // the sphere's centre, R the sphere's radius) and 1, the plain sea, outside it. In closed form: the stretch's
-        // length, less (1 - centre) times the part of it inside the sphere, plus (edge - centre) / R times the
-        // integral of r over that part, where r(t) = sqrt((t - tc)^2 + p^2), tc the centre's foot on the ray and p its
-        // distance off the ray.
-        float weighedSea(float t0, float t1, vec3 dir) {
-            float len = t1 - t0;
-            if (len <= 0.0) {
-                return 0.0;
-            }
-            if (SphereRadius <= 0.0) {
-                return len;
-            }
-            float tc = dot(SphereCentre, dir);
-            vec3 off = SphereCentre - dir * tc;
-            float p2 = dot(off, off);
-            float r2 = SphereRadius * SphereRadius;
-            if (p2 >= r2) {
-                return len;
-            }
-            // The ray inside the sphere: tc -/+ h, clipped to the stretch.
-            float h = sqrt(r2 - p2);
-            float i0 = max(t0, tc - h);
-            float i1 = min(t1, tc + h);
-            if (i1 <= i0) {
-                return len;
-            }
-            float rSum = rootIntegral(i1 - tc, p2) - rootIntegral(i0 - tc, p2);
-            return max(len - (1.0 - SphereStrength.x) * (i1 - i0)
-                + (SphereStrength.y - SphereStrength.x) / SphereRadius * rSum, 0.0);
+        // What s blocks of the plain sea leave of green, the channel the sphere is reckoned by: transmittance()'s.
+        float greenLeft(float s) {
+            return s >= FogLength ? 0.0 : exp(-Extinction.g * s) * (1.0 - smoothstep(0.5 * FogLength, FogLength, s));
         }
 
-        // The fog's depth along [a, b] (modes 1 and 2), in blocks of plain sea: the sea there (outside every dry
-        // shell), nearest first, its first FogStart blocks clear, the rest weighed by the clarity sphere (weighedSea).
-        // With no start and no sphere (the defaults) it is the sea's plain length, worked out exactly as seaLength
-        // works it.
-        float seaDepth(float a, float b, vec3 dir) {
-            if (FogStart <= 0.0 && SphereRadius <= 0.0) {
-                return seaLength(a, b, dir);
+        // The blocks of plain sea that fog as much as d blocks do at a point where the sea has this share of its strength.
+        // As vanilla's sub fog has it (SubFogSphere), a point is fogged that share as much as in the plain sea at the same
+        // distance: 1 - greenLeft(s) = share * (1 - greenLeft(d)). A strength by the point, not added up along the ray:
+        // added up, a bigger sphere hardly saw farther. All three channels then take s, so every colour stays on the
+        // approved curve, and at a share of 1 it is that curve itself, s = d. Up to half the length that is a logarithm;
+        // past it, where the curve is faded out, it is halved in on (10 steps: within a 2000th of the length).
+        float thinned(float d, float share) {
+            if (d <= 0.0 || share >= 1.0) {
+                return d;
             }
-            if (b <= a) {
-                return 0.0;
+            float left = 1.0 - share * (1.0 - greenLeft(d));
+            float lo = 0.5 * FogLength;
+            float s = -log(left) / Extinction.g;
+            if (s <= lo) {
+                return s;
             }
-            vec2 sp[4];
-            int n = drySpans(a, b, dir, sp);
-            float clearLeft = FogStart;
-            float depth = 0.0;
-            float lo = a;
-            // The stretches of sea: before each dry span, and after the last one up to b.
-            for (int i = 0; i < 5; i++) {
-                if (i > n) {
-                    break;
-                }
-                float hi = b;
-                if (i < n) {
-                    hi = sp[i].x;
-                }
-                if (hi > lo) {
-                    float skip = min(clearLeft, hi - lo);
-                    clearLeft -= skip;
-                    depth += weighedSea(lo + skip, hi, dir);
-                }
-                if (i < n) {
-                    lo = max(lo, sp[i].y);
+            float hi = min(d, FogLength);
+            for (int i = 0; i < 10; i++) {
+                float mid = 0.5 * (lo + hi);
+                if (greenLeft(mid) > left) {
+                    lo = mid;
+                } else {
+                    hi = mid;
                 }
             }
-            return depth;
+            return 0.5 * (lo + hi);
         }
 
         // The owner-approved look-test curve (armadaGlassTransmittance): per-channel Beer-Lambert, faded to 0 from end/2.
-        // Modes 1 and 2 take it over seaDepth with end = FogLength, so a clearer sphere (less depth) sees farther.
+        // Modes 1 and 2 take it over the sea thinned by her sphere, with end = FogLength (seaT).
         vec3 transmittance(float s, vec3 k, float end) {
             if (s <= 0.0) {
                 return vec3(1.0);
@@ -367,74 +380,115 @@ final class ShaderFogGl {
             return exp(-k * s) * (1.0 - smoothstep(0.5 * end, end, s));
         }
 
-        // (The world's edge) Nothing of the world is drawn past the render distance: the depth copies hold nothing
-        // there (the pack's sky, Voxy's distant terrain), which reads as sky, the full sea colour. So in modes 1 and 2
-        // the sea goes wholly to its colour by that edge, as vanilla's own fog does there: its ramp (WorldEdge, a tenth
-        // of the render distance, 4 to 64 blocks, set on the CPU), its smoothstep and its cylinder (the larger of the
+        // (The world's edge) Past the farthest thing drawn the depths hold nothing, which reads as sky, the full sea
+        // colour. So in modes 1 and 2 the sea goes wholly to its colour by that edge (the render distance, or how far out
+        // Voxy draws in a frame whose depth holds its terrain), as vanilla's own fog does there: its ramp (WorldEdge, a
+        // tenth of that distance, 4 to 64 blocks, set on the CPU), its smoothstep and its cylinder (the larger of the
         // distance across and the height). A clear sea (a clarity sphere, a long end, a large start) then fades out
         // before the loaded world ends instead of showing the seabed up to its edge and stopping there in a line. t is
-        // where the sea along the ray ends. At the defaults the fog is full well inside a render distance of 8 chunks
-        // or more.
+        // where the sea along the ray ends. (Voxy's terrain is not faded where it stops for good, in waters no one has been
+        // to: what is left of it there at the defaults is little, and a guess at where it stops showed in worse ways.)
         vec3 edgeFade(vec3 T, float t, vec3 dir) {
             float d = t * max(length(dir.xz), abs(dir.y));
             return T * (1.0 - smoothstep(WorldEdge.x, WorldEdge.y, d));
         }
 
+        // Modes 1 and 2: what is left of a point b out along the ray, the sea beginning at a: the sea between (outside
+        // every dry shell) less the clear start, thinned by the sphere where that point stands, and the world's edge.
+        // With no sphere (or 100 at its centre) and no start it is the approved look's curve over the sea's plain length.
+        // s: whose sphere.
+        vec3 seaT(int s, float a, float b, vec3 dir) {
+            float d = max(seaLength(a, b, dir) - FogStart, 0.0);
+            return edgeFade(transmittance(thinned(d, strengthAt(s, dir * b)), Extinction, FogLength), b, dir);
+        }
+
+        // Whether the world draws its water at p, a point of the sea's surface: Sodium draws a section whole while its nearest
+        // point is within the render distance, across, and up or down (OcclusionCuller.isWithinRenderDistance). Up to
+        // there the occluder cuts the surface out of her, and past it there is no hole to fog.
+        bool waterDrawn(vec3 p) {
+            vec3 lo = floor((p - vec3(0.0, 0.01, 0.0) + CamInSection) / 16.0) * 16.0 - CamInSection;
+            vec3 near = max(max(lo, -(lo + 16.0)), vec3(0.0));
+            return length(near.xz) < WaterReach && near.y < WaterReach;
+        }
+
+        // The same with the camera under the plane: the sea ends where the ray comes up through its surface, if it does
+        // before b. That is the look while she lies at the surface. Well under it (Dived 1) what shows past the surface is
+        // wholly the sea colour, her own parts there aside, as wholly dived it was approved. Dived goes from the one to the
+        // other as she goes down, so nothing steps when her shell goes under.
+        vec3 underT(float b, vec3 dir, bool hers) {
+            float up = dir.y > 1.0e-6 ? PlaneHeight / dir.y : FAR;
+            if (up >= b) {
+                return seaT(0, 0.0, b, dir);
+            }
+            vec3 T = seaT(0, 0.0, up, dir);
+            if (Dived <= 0.0) {
+                return T;
+            }
+            return mix(T, hers ? seaT(0, 0.0, b, dir) : vec3(0.0), Dived);
+        }
+
         vec3 tapT(vec2 frag) {
             float dA = depthAt(DepthOpaque, frag);
-            bool sky = dA >= 1.0;   // nothing opaque: sky, clouds, the pack's Voxy LODs (kept out of vanilla depth)
-            vec3 pA = worldAt(sky ? 0.5 : dA, frag);
+            bool sky = dA >= 1.0;   // nothing opaque of the world's: sky, clouds, Voxy's distant terrain
+            // Voxy's distant terrain is a hit like any other, read from its own depth; its water is not in there.
+            float dV = sky ? voxyDepthAt(frag) : 1.0;
+            bool distant = dV < 1.0;
+            // An open pixel's point serves for its direction alone, so it is taken far out (about 100 blocks): near the eye
+            // the view bobbing, a shift of up to 0.1 block, would tilt it by up to 45 degrees.
+            vec3 pA = distant ? voxyAt(dV, frag) : worldAt(sky ? 0.9995 : dA, frag);
+            sky = sky && !distant;
             float tA = length(pA);
             vec3 dir = pA / max(tA, 1.0e-6);
             float tHit = sky ? FAR : tA;
 
-            if (Mode == 1) {
-                // A dived camera in her sub air. Everything outside her dry shell up to the opaque hit is sea: through the
-                // glass (A), through the open door (B), and the sky / far / surface band, which all go to the sea colour (D).
-                // An opaque hit above the water plane and outside every hull (an island through the surface) as well.
-                // The sea is weighed by her clarity sphere, past the clear start (seaDepth), and is wholly its colour
-                // by the render distance (edgeFade).
-                if (!sky && pA.y > PlaneHeight && !inAnyHull(pA)) {
-                    return vec3(0.0);
-                }
-                return edgeFade(transmittance(seaDepth(0.0, tHit, dir), Extinction, FogLength), tHit, dir);
-            }
-
             float dB = depthAt(DepthWorldTr, frag);
-            bool waterFace = dB < dA;   // a world translucent (the sea's surface) landed in front of the opaque hit
+            // A world translucent (the sea's surface) landed in front of the opaque hit. The hair's slack is for a depth
+            // the occluder put back a rounding off.
+            bool waterFace = dB < dA - 1.0e-6;
             float tB = waterFace ? length(worldAt(dB, frag)) : FAR;
             float h = PlaneHeight;
 
-            if (Mode == 2) {
-                // C: camera dry, aboard, not dived. The run under the plane, outside her dry shell, up to the first world
-                // water face (past one the pack already fogs: the deck, over the rail).
-                float a;
-                float b;
-                float wet = 1.0;
+            if (Mode != 3) {
                 if (h < 0.0) {
-                    // Camera above the water: only what lies under it, from where the ray goes in (a hair under the plane).
-                    if (sky || dir.y >= -1.0e-6 || pA.y >= h - (0.25 + 2.0e-6 * abs(h) * tA)) {
+                    // C, the camera over the plane (mode 2). The pack fogs the sea behind its own water surface; what it can
+                    // not is the sea seen through her hull, where the pocket occluder took that surface out. So: a ray that
+                    // goes down, with no world translucent in front of the hit (one there, whichever and wherever, says this
+                    // pixel still has the pack's surface: a moonpool, the notch of an L, the sea beside a tapered bow, waves
+                    // moved off the plane), and that passes the plane inside her dry shell. From there on it is under the
+                    // water: outside her shell, sea, up to the hit; with no hit (sky), all the way.
+                    if (waterFace || dir.y >= -1.0e-6) {
                         return vec3(1.0);
                     }
-                    a = h / dir.y;
-                    vec2 uv = (dir.xz * a + Mask.xy) * Mask.z;
-                    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+                    // Each ship's own plane inside her own shell (a lake above the sea, two hulls side by side): the first
+                    // of them the ray meets, whose sphere then thins the sea past it.
+                    float a = FAR;
+                    int s = 0;
+                    for (int i = 0; i < 4; i++) {
+                        if (i >= ShipCount) {
+                            break;
+                        }
+                        float t = ShipPlane[i] / dir.y;
+                        if (t > 0.0 && t < a && inShipBox(i, dir * t, DryMin[i], DryMax[i], BOX_PAD)) {
+                            a = t;
+                            s = i;
+                        }
+                    }
+                    // Where the world draws no water of its own, none there says nothing: left alone.
+                    // And with no sea on the ray (her own dry floor under the plane) there is none to fade to at the edge.
+                    if (a >= tHit || !waterDrawn(dir * a) || seaLength(a, tHit, dir) <= 0.001) {
                         return vec3(1.0);
                     }
-                    wet = textureLod(WaterMask, uv, 0.0).r;
-                    if (wet < 0.01) {
-                        return vec3(1.0);
-                    }
-                    b = tA;
-                } else {
-                    // Camera under the plane (a hold or a sub's lower deck below the waterline): up to the surface or all the way.
-                    a = 0.0;
-                    b = dir.y > 1.0e-6 ? min(tHit, h / dir.y) : tHit;
+                    return seaT(s, a, tHit, dir);
                 }
-                b = min(b, tB);
-                // The plain sea (no sphere is uploaded in this mode), past the same clear start as mode 1's, wholly its
-                // colour by the render distance where it reaches that far.
-                return mix(vec3(1.0), edgeFade(transmittance(seaDepth(a, b, dir), Extinction, FogLength), b, dir), wet);
+                // The camera dry and under the plane, dived (mode 1: cases A, B, D) or in a surfaced sub's lower deck or a
+                // hold (mode 2). Everything outside her dry shell up to the opaque hit is sea: through the glass (A), through
+                // the open door (B), up to the surface or all the way, no farther than the first world translucent (A is
+                // bound for B here, so none ends it). No hit: the full sea colour (D).
+                // Voxy's distant water, where it stands in vanilla's depth, is the surface from below: no hit.
+                bool farSurface = VoxyDepth == 2 && !sky && pA.y > h - 1.5
+                    && max(length(pA.xz), abs(pA.y)) >= WaterReach;
+                float b = farSurface ? FAR : min(tHit, tB);
+                return underT(b, dir, !sky && inAnyHull(pA));
             }
 
             // Mode 3, E: camera in the sea. The pack fogged up to its first translucent. Only behind a SHIP translucent on a
@@ -498,13 +552,26 @@ final class ShaderFogGl {
                 float a = depthAt(DepthOpaque, f);
                 float b = depthAt(DepthWorldTr, f);
                 float c = depthAt(DepthFull, f);
-                fragColor = vec4(b < a ? 1.0 : 0.0, c < b ? 1.0 : 0.0, a >= 1.0 ? 1.0 : 0.0, 1.0);
+                // (Half blue where Voxy's distant terrain is read there.)
+                fragColor = vec4(b < a ? 1.0 : 0.0, c < b ? 1.0 : 0.0,
+                    a >= 1.0 ? voxyDepthAt(f) < 1.0 ? 0.5 : 1.0 : 0.0, 1.0);
                 return;
             }
             if (HandGuard > 0.0) {
                 float dC = depthAt(DepthFull, f);
                 if (dC < 1.0 && length(worldAt(dC, f)) < HandGuard) {
                     discard;
+                }
+            }
+            // (The other ships) One ship's glass is drawn again, the first's. Whatever else stands before the sea there, another's
+            // pane or smoke, would go to flat sea colour: left as the pack drew it.
+            if (HandGuard > 0.0 && Mode == 2 && PlaneHeight < 0.0 && (ShipCount > 1 || GlassWaiting != 0)) {
+                float dC = depthAt(DepthFull, f);
+                if (dC < depthAt(DepthOpaque, f) && dC < depthAt(DepthWorldTr, f)) {
+                    vec3 pC = worldAt(dC, f);
+                    if (GlassWaiting != 0 || !firstShips(pC)) {
+                        discard;
+                    }
                 }
             }
             vec3 T = crossT(f);
@@ -579,8 +646,8 @@ final class ShaderFogGl {
      * DUAL_SOURCE defined that is two outputs, the glass already weighed and the weight left for the frame; without, one
      * weight by the transmittance's luminance in alpha. The target has no depth: the depth copy A (her walls, engines,
      * the seabed) and the live depth (a nearer translucent, a pane in the hand) are tested here instead, by distance from
-     * the camera. Under the plane (mode 2) that sea ends where the ray comes up through the water's plane, as the fog
-     * pass's own mode 2 takes it: glass above the water, and the part of a ray above it, take no sea fog. In mode 3 (a
+     * the camera. In mode 2 that sea is the part of the ray under the water's plane, as the fog pass's own mode 2 takes
+     * it: glass above the water, and the part of a ray above it, take no sea fog. In mode 3 (a
      * swimmer, always with the pack's glass kept out) the whole way from the camera to the glass is sea: it is fogged by
      * the swimmer's curve over its full distance toward seaNow(), mixed the same way.
      */
@@ -614,35 +681,61 @@ final class ShaderFogGl {
             if (dA < 1.0 && dist > length(worldAt(dA, f)) + GlassBehind) {
                 discard;
             }
+            // (One look a pane) Over the pack's glass with her shell reaching above the water (mode 2), a pane with no sea
+            // before it keeps the pack's own pixel: only what is behind it is fogged. Below, once that is known.
+            bool kept = GlassHidden == 0 && Mode == 2;
+            float a = tex.a * vertexColour.a;
+            bool before = false;   // something of another's stands before this pane
             float dC = depthAt(DepthFull, f);
-            if (dC < 1.0 && length(worldAt(dC, f)) < dist - GlassFront) {
-                discard;
+            if (dC < 1.0) {
+                vec3 pC = worldAt(dC, f);
+                float tC = length(pC);
+                // Kept, a nearer pane of hers does not hide this one: the pack's reflections write depth over the clear part
+                // of a pane too, and her floor's frame lines behind her roof went missing in the fogged part.
+                if (tC < dist - GlassFront
+                    && !(kept && tC >= HandGuard && inShipBox(0, pC, HullMin[0], HullMax[0], BOX_PAD))) {
+                    // Before a texel of hers that covers what is behind it, a particle or another ship's pane is in the pack's
+                    // own pixel, put back whole below. Before anything else of hers it hides it.
+                    before = true;
+                    if (!kept || tC < HandGuard || a < 0.95) {
+                        discard;
+                    }
+                }
             }
             // Over the pack's glass, her shell's glass alone: the pack draws the rest, fogged by the fog pass already.
-            if (GlassHidden == 0 && !inShipBox(0, camPos, DryMin[0], DryMax[0], BOX_PAD)) {
+            // Kept, also what stands past her shell, as long as there is no sea before it.
+            bool shellGlass = inShipBox(0, camPos, DryMin[0], DryMax[0], BOX_PAD);
+            if (GlassHidden == 0 && !shellGlass && !kept) {
                 discard;
             }
-            float a = tex.a * vertexColour.a;
             if (a < 0.004) {
                 discard;
             }
-            vec3 g = min(tex.rgb * vertexColour.rgb * textureLod(LightMap, lightUv, 0.0).rgb * GlassBrightness, vec3(1.0));
+            vec3 lit = tex.rgb * vertexColour.rgb * textureLod(LightMap, lightUv, 0.0).rgb;
+            vec3 g = min(lit * GlassBrightness, vec3(1.0));
             // Glass beyond her shell (an outer dome, a fin's window) is seen through the sea between: fogged by it as the
-            // fog pass fogs a pixel, by the same curve toward the same colour, mixed the same way, its sea weighed by
-            // the same clarity sphere past the same clear start (seaDepth), faded out by the same world's edge
-            // (edgeFade). Her shell's own glass has no sea in front of it (Tg = 1). Mode 2, the camera under the
-            // plane while her shell reaches above it:
-            // the sea ends where the ray comes up through the plane, as the fog pass's mode 2 has it (PlaneHeight is
-            // held above 0 there), so her glass above the water is fogged only by the sea below it. Mode 3, a swimmer
+            // fog pass fogs a pixel (seaT and underT are both passes'), toward the same colour, mixed the same way. Her
+            // shell's own glass has no sea in front of it (Tg = 1). With the camera over the plane (mode 2) the sea begins
+            // where the ray goes down through it, so her glass above the water is not fogged. Mode 3, a swimmer
             // outside her: all of the way to the glass is sea, so it fogs over its whole distance by the swimmer's
             // curve, as the pack fogs what lies around her. (Her dry inside seen through the glass is fogged by the
             // pack as if it were sea too, a little more than it should be; that comes from the pack and is left as it
             // is.)
             vec3 dir = camPos / max(dist, 1.0e-6);
-            float seaEnd = (Mode == 2 && dir.y > 1.0e-6) ? min(dist, PlaneHeight / dir.y) : dist;
-            vec3 Tg = Mode == 3 ? transmittance(dist, SwimExtinction, SwimEnd)
-                : edgeFade(transmittance(seaDepth(0.0, seaEnd, dir), Extinction, FogLength), seaEnd, dir);
+            vec3 Tg = vec3(1.0);
+            if (Mode == 3) {
+                Tg = transmittance(dist, SwimExtinction, SwimEnd);
+            } else if (PlaneHeight >= 0.0) {
+                Tg = underT(dist, dir, true);
+            } else if (dir.y < -1.0e-6 && PlaneHeight / dir.y < dist
+                && seaLength(PlaneHeight / dir.y, dist, dir) > 0.001) {  // else over the plane, or on her dry side: no sea
+                Tg = seaT(0, PlaneHeight / dir.y, dist, dir);
+            }
             if (any(lessThan(Tg, vec3(0.9999)))) {
+                if (kept && (!shellGlass || before)) {
+                    discard;
+                }
+                kept = false;
                 vec3 sea = seaNow();
                 if (LinearBlend != 0) {
                     g = linearToSrgb(srgbToLinear(g) * Tg + sea * (vec3(1.0) - Tg));
@@ -659,12 +752,25 @@ final class ShaderFogGl {
                 return;
             }
             vec3 T = crossT(f);
+            float whole = 0.0;
+            if (kept) {
+                if (all(greaterThanEqual(T, vec3(0.9999)))) {
+                    discard;    // no fog on this pixel: it is the pack's as it stands
+                }
+                // An opaque texel (a frame line, a streak) covers what is behind it, so the pack's finished pixel is that
+                // texel alone, in the pack's own light: put back as it is, whole, whatever the fog behind it. A part-clear
+                // one (stained, tinted) holds the unfogged view behind it as well: it is laid over the fog by its alpha, in
+                // vanilla's light, and never brighter than the pack's pixel can have it (that pixel over its alpha).
+                vec3 own = texelFetch(SceneColour, ivec2(f), 0).rgb;
+                whole = smoothstep(0.8, 0.95, a);
+                g = mix(min(min(lit, vec3(1.0)), linearToSrgb(srgbToLinear(own) / a)), own, whole);
+            }
         #ifdef DUAL_SOURCE
-            vec3 w = a * (vec3(1.0) - T);
+            vec3 w = a * mix(vec3(1.0) - T, vec3(1.0), whole);
             fragColor = vec4(g * w, 0.0);
             fragWeight = vec4(vec3(1.0) - w, 1.0);
         #else
-            fragColor = vec4(g, a * (1.0 - dot(T, vec3(0.2126, 0.7152, 0.0722))));
+            fragColor = vec4(g, a * mix(1.0 - dot(T, vec3(0.2126, 0.7152, 0.0722)), 1.0, whole));
         #endif
         }
         """;
@@ -739,14 +845,14 @@ final class ShaderFogGl {
     private static final int UNIT_SCENE = 12;
     /** DepthOpaque: copy A. */
     private static final int UNIT_OPAQUE = 13;
-    /** DepthWorldTr: copy B once there is one; copy A until then. */
+    /** DepthWorldTr: copy B in a frame that took one (the camera over the plane), else copy A. */
     private static final int UNIT_WORLD_TRANSLUCENT = 14;
     /** DepthFull: the live main depth. */
     private static final int UNIT_FULL = 15;
-    /** WaterMask: the sea's mask once there is one; copy A until then. The measurement's grid in its second pass. */
+    /** MeasureGrid: the measurement's grid in its second pass. */
     private static final int UNIT_MASK = 16;
-    // Unit 17 is bound by nothing (the measured colour comes in as SeaColour, worked out on the CPU); it is saved and put
-    // back with the rest all the same, so units 12 to 19 stay one run.
+    /** DepthVoxy: Voxy's own opaque depth in a frame that has it, else copy A. */
+    private static final int UNIT_VOXY = 17;
     /** BlockAtlas: the glass pass's block atlas. */
     private static final int UNIT_ATLAS = 18;
     /** LightMap: the glass pass's vanilla lightmap. */
@@ -780,34 +886,56 @@ final class ShaderFogGl {
     static final class Frame {
         /** inverse(projection * model-view) of the translucent layer, column-major. */
         final float[] invProjView = new float[16];
-        /** 1 dived, 2 under the plane (stage 1's straddle case), 3 the swimmer ({@link #MODE_SWIMMER}: glass alone). */
+        /** Voxy's opaque depth texture this frame, 0 for none ({@link ShaderFogVoxy}); never drawn to, never kept. */
+        int voxyDepthTexture;
+        /** The inverse of the matrix Voxy drew it with, camera-relative too, its own near and far planes. */
+        final float[] invVoxyProjView = new float[16];
+        /** Its distant terrain stands in vanilla's own depth this frame, its water too: nothing of its own is read. */
+        boolean voxyInDepth;
+        /** How far out Voxy draws its distant terrain, in blocks; 0 when it draws none or that is not known. */
+        float voxyReach;
+        /** 1 dived, 2 her shell reaching above the water, 3 the swimmer ({@link #MODE_SWIMMER}: glass alone). */
         int mode;
-        /** The water's plane less the camera's height, in blocks; 1e9 for none. */
+        /** The water's plane less the camera's height, in blocks: under 0 in mode 2 with the camera over it; 1e9 for none. */
         float planeHeight;
+        /** Copy B was taken this frame ({@link #SLOT_B}): bound for it, where copy A stands in otherwise. */
+        boolean worldDepth;
         /** Per block of the plain sea, red, green, blue (modes 1 and 2): from the shader sub fog's start and end. */
         final float[] extinction = new float[3];
         /** Blocks of sea along a ray, nearest first, that stay clear (modes 1 and 2): shaderSubFogStart. */
         float fogStart;
-        /** Blocks of weighed sea past those by which the view is fully the sea colour: the end less the start. */
+        /** Blocks of the plain sea past those by which the view is fully the sea colour: the end less the start. */
         float fogLength;
         /**
-         * (Mode 1) The clarity sphere of the camera's own sub: its centre, camera-relative (the middle of her sub air),
-         * its radius in blocks (0: no sphere, as in modes 2 and 3), and the sea's strength at its centre and at its
-         * edge, as shares of the plain sea's (1: the plain sea).
+         * (Modes 1 and 2) Her clarity sphere: its centre, camera-relative (the middle of her dry air), its radius in
+         * blocks (0: no sphere, as in mode 3), the sea's strength at its centre and at its edge, as shares of the plain
+         * sea's (1: the plain sea), and the blocks past its edge over which the sea is the plain sea again.
          */
-        final float[] sphereCentre = new float[3];
-        float sphereRadius;
-        final float[] sphereStrength = new float[2];
+        final float[] sphereCentre = new float[3 * MAX_SHIPS];
+        final float[] sphereRadius = new float[MAX_SHIPS];
+        final float[] sphereStrength = new float[2 * MAX_SHIPS];
+        /**
+         * (Mode 2 over the plane) Per ship: her own water's plane less the camera's height, in blocks, under 0. The first
+         * is {@link #planeHeight}, which the glass and every other mode go by.
+         */
+        final float[] shipPlane = new float[MAX_SHIPS];
+        final float[] sphereEase = {1.0F, 1.0F, 1.0F, 1.0F};
+        /** (Modes 1 and 2, under the plane) 0 with her shell just under the water or over it, 1 well under it. */
+        float dived;
         /**
          * (Modes 1 and 2) The world's edge: from the first of these, in blocks out along a ray (vanilla's cylinder),
-         * the sea fades to wholly its colour by the second, the render distance, as vanilla's own fog does there.
+         * the sea fades to wholly its colour by the second, the farthest anything is drawn, as vanilla's own fog does
+         * at the render distance.
          */
         final float[] worldEdge = new float[2];
+        /** The render distance in blocks, set in every mode: a section of the world nearer than this is drawn whole. */
+        float waterReach;
+        /** The camera's place in its own 16-block section, for which sections those are. */
+        final float[] camInSection = new float[3];
         final float[] swimExtinction = new float[3];
         float swimEnd;
         /** The sea colour, linear: the pack's measured underwater colour at this depth, or the model's. */
         final float[] seaColour = new float[3];
-        final float[] mask = new float[3];
         int shipCount;
         /** Per ship: camera-relative world to her blocks less her box's corner, column-major. */
         final float[] camToShip = new float[16 * MAX_SHIPS];
@@ -828,6 +956,8 @@ final class ShaderFogGl {
          * glass is blended by its alpha alone. Set at the draw, once the translucent pass is over.
          */
         boolean glassHidden;
+        /** Her glass is to be drawn again but is not this frame (still being read, or too much of it): the pack's stays. */
+        boolean glassWaiting;
         /** The glass mesh: its vertex data (position 0, limit its bytes), its version, and the vertices to draw. */
         ByteBuffer glassData;
         int glassVersion;
@@ -872,7 +1002,10 @@ final class ShaderFogGl {
         private int depthOpaque;
         private int depthWorldTr;
         private int depthFull;
-        private int waterMask;
+        private int depthVoxy;
+        private int invVoxyProjView;
+        private int voxyDepth;
+        private int shipPlane;
         private int invProjView;
         private int screenSize;
         private int mode;
@@ -883,11 +1016,14 @@ final class ShaderFogGl {
         private int sphereCentre;
         private int sphereRadius;
         private int sphereStrength;
+        private int sphereEase;
+        private int dived;
         private int worldEdge;
+        private int waterReach;
+        private int camInSection;
         private int swimExtinction;
         private int swimEnd;
         private int seaColour;
-        private int mask;
         private int shipCount;
         private int camToShip;
         private int dryMin;
@@ -895,6 +1031,7 @@ final class ShaderFogGl {
         private int hullMin;
         private int hullMax;
         private int handGuard;
+        private int glassWaiting;
         private int linearBlend;
         private int dither;
         private int debugView;
@@ -904,7 +1041,10 @@ final class ShaderFogGl {
             depthOpaque = GL33C.glGetUniformLocation(linked, "DepthOpaque");
             depthWorldTr = GL33C.glGetUniformLocation(linked, "DepthWorldTr");
             depthFull = GL33C.glGetUniformLocation(linked, "DepthFull");
-            waterMask = GL33C.glGetUniformLocation(linked, "WaterMask");
+            depthVoxy = GL33C.glGetUniformLocation(linked, "DepthVoxy");
+            invVoxyProjView = GL33C.glGetUniformLocation(linked, "InvVoxyProjView");
+            voxyDepth = GL33C.glGetUniformLocation(linked, "VoxyDepth");
+            shipPlane = GL33C.glGetUniformLocation(linked, "ShipPlane");
             invProjView = GL33C.glGetUniformLocation(linked, "InvProjView");
             screenSize = GL33C.glGetUniformLocation(linked, "ScreenSize");
             mode = GL33C.glGetUniformLocation(linked, "Mode");
@@ -915,11 +1055,14 @@ final class ShaderFogGl {
             sphereCentre = GL33C.glGetUniformLocation(linked, "SphereCentre");
             sphereRadius = GL33C.glGetUniformLocation(linked, "SphereRadius");
             sphereStrength = GL33C.glGetUniformLocation(linked, "SphereStrength");
+            sphereEase = GL33C.glGetUniformLocation(linked, "SphereEase");
+            dived = GL33C.glGetUniformLocation(linked, "Dived");
             worldEdge = GL33C.glGetUniformLocation(linked, "WorldEdge");
+            waterReach = GL33C.glGetUniformLocation(linked, "WaterReach");
+            camInSection = GL33C.glGetUniformLocation(linked, "CamInSection");
             swimExtinction = GL33C.glGetUniformLocation(linked, "SwimExtinction");
             swimEnd = GL33C.glGetUniformLocation(linked, "SwimEnd");
             seaColour = GL33C.glGetUniformLocation(linked, "SeaColour");
-            mask = GL33C.glGetUniformLocation(linked, "Mask");
             shipCount = GL33C.glGetUniformLocation(linked, "ShipCount");
             // An array's first element answers to its plain name.
             camToShip = GL33C.glGetUniformLocation(linked, "CamToShip");
@@ -928,6 +1071,7 @@ final class ShaderFogGl {
             hullMin = GL33C.glGetUniformLocation(linked, "HullMin");
             hullMax = GL33C.glGetUniformLocation(linked, "HullMax");
             handGuard = GL33C.glGetUniformLocation(linked, "HandGuard");
+            glassWaiting = GL33C.glGetUniformLocation(linked, "GlassWaiting");
             linearBlend = GL33C.glGetUniformLocation(linked, "LinearBlend");
             dither = GL33C.glGetUniformLocation(linked, "Dither");
             debugView = GL33C.glGetUniformLocation(linked, "DebugView");
@@ -939,7 +1083,9 @@ final class ShaderFogGl {
             GL33C.glUniform1i(depthOpaque, UNIT_OPAQUE);
             GL33C.glUniform1i(depthWorldTr, UNIT_WORLD_TRANSLUCENT);
             GL33C.glUniform1i(depthFull, UNIT_FULL);
-            GL33C.glUniform1i(waterMask, UNIT_MASK);
+            GL33C.glUniform1i(depthVoxy, UNIT_VOXY);
+            GL33C.glUniformMatrix4fv(invVoxyProjView, false, frame.invVoxyProjView);
+            GL33C.glUniform1i(voxyDepth, voxyRead(frame) ? 1 : frame.voxyInDepth ? 2 : 0);
             GL33C.glUniformMatrix4fv(invProjView, false, frame.invProjView);
             GL33C.glUniform2f(screenSize, width, height);
             GL33C.glUniform1i(mode, frame.mode);
@@ -947,15 +1093,19 @@ final class ShaderFogGl {
             GL33C.glUniform3f(extinction, frame.extinction[0], frame.extinction[1], frame.extinction[2]);
             GL33C.glUniform1f(fogStart, frame.fogStart);
             GL33C.glUniform1f(fogLength, frame.fogLength);
-            GL33C.glUniform3f(sphereCentre, frame.sphereCentre[0], frame.sphereCentre[1], frame.sphereCentre[2]);
-            GL33C.glUniform1f(sphereRadius, frame.sphereRadius);
-            GL33C.glUniform2f(sphereStrength, frame.sphereStrength[0], frame.sphereStrength[1]);
+            GL33C.glUniform3fv(sphereCentre, frame.sphereCentre);
+            GL33C.glUniform1fv(sphereRadius, frame.sphereRadius);
+            GL33C.glUniform2fv(sphereStrength, frame.sphereStrength);
+            GL33C.glUniform1fv(sphereEase, frame.sphereEase);
+            GL33C.glUniform1fv(shipPlane, frame.shipPlane);
+            GL33C.glUniform1f(dived, frame.dived);
             GL33C.glUniform2f(worldEdge, frame.worldEdge[0], frame.worldEdge[1]);
+            GL33C.glUniform1f(waterReach, frame.waterReach);
+            GL33C.glUniform3f(camInSection, frame.camInSection[0], frame.camInSection[1], frame.camInSection[2]);
             GL33C.glUniform3f(swimExtinction, frame.swimExtinction[0], frame.swimExtinction[1],
                 frame.swimExtinction[2]);
             GL33C.glUniform1f(swimEnd, frame.swimEnd);
             GL33C.glUniform3f(seaColour, frame.seaColour[0], frame.seaColour[1], frame.seaColour[2]);
-            GL33C.glUniform3f(mask, frame.mask[0], frame.mask[1], frame.mask[2]);
             GL33C.glUniform1i(shipCount, frame.shipCount);
             GL33C.glUniformMatrix4fv(camToShip, false, frame.camToShip);
             GL33C.glUniform3fv(dryMin, frame.dryMin);
@@ -964,6 +1114,7 @@ final class ShaderFogGl {
             GL33C.glUniform3fv(hullMax, frame.hullMax);
             // Without sampler objects the live depth is read with whatever parameters it carries: not for the guard.
             GL33C.glUniform1f(handGuard, samplerObjects ? HAND_GUARD : 0.0F);
+            GL33C.glUniform1i(glassWaiting, frame.glassWaiting ? 1 : 0);
             GL33C.glUniform1i(linearBlend, frame.linearBlend ? 1 : 0);
             GL33C.glUniform1f(dither, DITHER);
             GL33C.glUniform1i(debugView, frame.debugView);
@@ -1605,7 +1756,8 @@ final class ShaderFogGl {
     // region the passes
 
     /**
-     * Copy the live depth into a slot ({@link #SLOT_A}: right before the world's translucent layer), by a blit from
+     * Copy the live depth into a slot ({@link #SLOT_A}: right before the world's translucent layer; {@link #SLOT_B}: right
+     * after it), by a blit from
      * the live framebuffer by its id, whatever framebuffer is bound. A blit honours the scissor box, and the write masks
      * are opened for it, as HullFogGl's copy does. Every piece of GL state it changes is put back, also when it throws.
      */
@@ -1713,12 +1865,18 @@ final class ShaderFogGl {
             // Mode 3 makes no colour copy and its glass never reads one: copy A stands in, so every sampler has a texture.
             bind(UNIT_SCENE, fog ? colourTexture : copyA, samplerNearest);
             bind(UNIT_OPAQUE, copyA, samplerNearest);
-            // Stage 1: copy A stands in for copy B and the sea's mask. So debug view 2 shows no red, and its green is
-            // every translucent in front, the world's water (the surface seen from below) as much as her glass, not her
-            // glass alone.
-            bind(UNIT_WORLD_TRANSLUCENT, copyA, samplerNearest);
+            // Copy B only in a frame that took it: copy A stands in otherwise, so nothing is ever in front of the hit. (Debug
+            // view 2 then shows no red, and its green is every translucent in front, the world's water, the surface seen
+            // from below, as much as her glass.)
+            bind(UNIT_WORLD_TRANSLUCENT, frame.worldDepth && DEPTH_TEXTURE[SLOT_B] != 0 ? DEPTH_TEXTURE[SLOT_B] : copyA,
+                samplerNearest);
             bind(UNIT_FULL, liveDepthTexture, samplerNearest);
-            bind(UNIT_MASK, copyA, samplerLinear);
+            // Voxy's own depth, read and nothing else (a sampler of ours over whatever parameters it carries); without
+            // sampler objects it is not read at all. Gone since the capture (Voxy rebuilt itself): copy A, and no terrain.
+            if (frame.voxyDepthTexture != 0 && !GL33C.glIsTexture(frame.voxyDepthTexture)) {
+                frame.voxyDepthTexture = 0;
+            }
+            bind(UNIT_VOXY, voxyRead(frame) ? frame.voxyDepthTexture : copyA, samplerNearest);
             if (fog) {
                 GL33C.glUseProgram(program);
                 FOG.upload(frame, width, height);
@@ -1755,7 +1913,7 @@ final class ShaderFogGl {
 
     /**
      * Her glass again, over the fog just drawn, inside the draw's bracket with the target bound and the fog's textures
-     * still on units 12 to 17: the mesh uploaded if its version changed, back faces culled as vanilla culls terrain (from
+     * still on their units: the mesh uploaded if its version changed, back faces culled as vanilla culls terrain (from
      * inside, the outer face of a pane faces away), alpha left as it is. With the pack's glass kept out
      * ({@code frame.glassHidden}) it is plain alpha blending, out = glass * a + fogged * (1 - a), exact in any variant;
      * else blended per channel by w = alpha * (1 - T): out = glass * w + fogged * (1 - w) (one w by the luminance of T
@@ -1932,6 +2090,11 @@ final class ShaderFogGl {
         final Throwable failure = glassFailure;
         glassFailure = null;
         return failure;
+    }
+
+    /** Whether Voxy's own depth is read this draw. */
+    private static boolean voxyRead(final Frame frame) {
+        return samplerObjects && frame.voxyDepthTexture != 0;
     }
 
     /** A texture and, where there are sampler objects, a sampler on a unit. Inside the draw's bracket. */

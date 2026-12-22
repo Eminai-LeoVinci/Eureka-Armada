@@ -31,8 +31,8 @@ import org.valkyrienskies.core.api.ships.LoadedShip;
 import org.valkyrienskies.eureka.armada.SubAir;
 
 /**
- * (0.1.5) The shader fog's glass: a mesh of one sub's translucent blocks (the camera's sub, or the dived sub a swimmer
- * is near, mode 3), for {@link ShaderFogGl} to draw again over the fog. Dived, the fog of a pixel is how much sea lies behind it, and it replaces the pack's finished pixel, her
+ * (0.1.5) The shader fog's glass: a mesh of one sub's translucent blocks (the camera's sub, the nearest ship
+ * whose sea is seen from outside, or the dived sub a swimmer is near, mode 3), for {@link ShaderFogGl} to draw again over the fog. Dived, the fog of a pixel is how much sea lies behind it, and it replaces the pack's finished pixel, her
  * glass included: where the sea behind a pane is thick (the sky through her roof, the open sea ahead) the pane went to
  * flat sea colour, frames and streaks and all. Drawn again over the fog her glass looks as the vanilla sub fog shows it:
  * alone, with the pack kept from drawing it ({@link ShaderFogHide}), or, when it can not be, weighed by the fog amount
@@ -101,6 +101,10 @@ final class ShaderFogGlass {
      * into the sea has its sky light held to the world's in mode 3 (GlassSkyMax). The shader takes it off again.
      */
     static final int INNER = 4096;
+
+    private static final Direction[] SIDES = Direction.values();
+    /** {@link #seaGlass}'s scratch. */
+    private static final BlockPos.MutableBlockPos SEA_SIDE = new BlockPos.MutableBlockPos();
 
     /**
      * Her whole block box's cells at most for it to be meshed (and the pack's glass kept out): past this her shell
@@ -464,6 +468,32 @@ final class ShaderFogGlass {
     private static boolean meshable(final BlockState state, final RenderType translucent, final RenderType tripwire) {
         return !state.isAir() && state.getRenderShape() == RenderShape.MODEL
             && inTranslucentPass(ItemBlockRenderTypes.getChunkRenderType(state), translucent, tripwire);
+    }
+
+    /**
+     * (The surface fogs) Whether a block of hers is sea glass: a translucent block with a model that has the outside, plain
+     * air or a fluid and not her dry air, on a side of it, so that some of the sea is seen through it once it lies under
+     * the water. A fitting on that side (a trapdoor, bars, a fence, another pane) does not close the view: the cell past it
+     * is asked then. Asked of every block by her census's read (SubFogClient), so the ordinary ones, which hide what is
+     * behind them, are let go first. Stained glass inside a hold, a lantern, a string never count.
+     */
+    static boolean seaGlass(final ClientLevel level, final BlockPos pos, final BlockState state) {
+        if (state.canOcclude() || state.getRenderShape() != RenderShape.MODEL
+            || ItemBlockRenderTypes.getChunkRenderType(state) != RenderType.translucent()) {
+            return false;
+        }
+        for (final Direction side : SIDES) {
+            BlockState there = level.getBlockState(SEA_SIDE.setWithOffset(pos, side));
+            if (!there.isAir() && there.getFluidState().isEmpty()
+                && !(there.canOcclude() && (there.isFaceSturdy(level, SEA_SIDE, side)
+                    || there.isFaceSturdy(level, SEA_SIDE, side.getOpposite())))) {
+                there = level.getBlockState(SEA_SIDE.move(side));
+            }
+            if (!there.getFluidState().isEmpty() || there.isAir() && !SubAir.isDry(there)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

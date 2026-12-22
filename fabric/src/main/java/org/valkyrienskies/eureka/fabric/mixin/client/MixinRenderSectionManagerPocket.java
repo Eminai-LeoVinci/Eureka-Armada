@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.valkyrienskies.eureka.fabric.client.ArmadaPocketOccluder;
+import org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay;
 
 /**
  * Runs the pocket occluder's restore inside Sodium's layer call, between the world's water and the ship's glass.
@@ -65,6 +66,9 @@ public abstract class MixinRenderSectionManagerPocket {
         // (0.1.4) Each does nothing unless its own first half opened a frame for this pass.
         ArmadaPocketOccluder.endWorldCutout();
         ArmadaPocketOccluder.endWorldTranslucent();
+        // (0.1.5) Last: the shader fog's second depth copy, after the occluder has put the depth back and before VS2 draws
+        // the ship's glass. Nothing unless its capture opened this very layer.
+        ShaderFogOverlay.afterWorldTranslucent();
     }
 
     /** (0.1.4) The kelp pass's first half, right before the world's lists of the CUTOUT pass draw. */

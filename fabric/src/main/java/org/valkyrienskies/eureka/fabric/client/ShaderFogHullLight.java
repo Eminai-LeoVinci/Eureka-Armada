@@ -608,7 +608,9 @@ public final class ShaderFogHullLight {
                     readDistance = distance;
                 }
             }
-            final SubFogClient.Census census = SubFogClient.census(level, ship, now, false, false);
+            // The camera's own sub, the camera in her dry air: a read of her that found none is stale, and due again within
+            // a second.
+            final SubFogClient.Census census = SubFogClient.census(level, ship, now, false, own != null && own.getId() == id);
             final ShipTransform xf = ship instanceof final ClientShip cs ? cs.getRenderTransform() : ship.getTransform();
             // Dived (on), no longer dived (off), or in between (as she was).
             boolean on = false;
