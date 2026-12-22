@@ -322,7 +322,10 @@ object EurekaConfigLoader {
             // 0.1.4 (12-16): a ship whose last helm goes holds for 5 s, not 15, counted down above the hotbar, before she
             // sinks or falls -- every vessel, a pirate whose wheel breaks while her crew lives included. A server global,
             // read off "server" alone, so one entry. Only on 1.21.1 so far; the other trees take this number when ported.
-            DefaultsChange(12, server(EurekaConfig.Server::helmlessGraceSeconds, old = 15.0))
+            DefaultsChange(12, server(EurekaConfig.Server::helmlessGraceSeconds, old = 15.0)),
+            // 0.1.5 (12-22): fire spreads for half as long after an Incendiary round. Only test builds ever wrote the old
+            // numbers. The same change 13 in all three trees.
+            DefaultsChange(13, server(EurekaConfig.Server::cannonEnchantIncendiarySpreadSeconds, old = "20,40,60"))
         )
     }
 

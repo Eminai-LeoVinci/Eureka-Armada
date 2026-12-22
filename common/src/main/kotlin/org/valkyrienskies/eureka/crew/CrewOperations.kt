@@ -20,9 +20,11 @@ import org.valkyrienskies.eureka.blockentity.CannonBlockEntity
 import org.valkyrienskies.eureka.blockentity.ShipHelmBlockEntity
 import org.valkyrienskies.eureka.cannon.GunLabels
 import org.valkyrienskies.eureka.cannon.PowderCharge
+import org.valkyrienskies.eureka.cannon.ShipGuns
 import org.valkyrienskies.eureka.follow.ShipCrew
 import org.valkyrienskies.eureka.item.RoundKind
 import org.valkyrienskies.eureka.path.PathMessages
+import org.valkyrienskies.eureka.pirate.PirateFittings
 import org.valkyrienskies.eureka.ship.EurekaShipControl
 import java.util.UUID
 
@@ -624,6 +626,61 @@ object CrewOperations {
     }
 
     /**
+     * (0.1.5) Unload every gun aboard, whatever side or deck, and put the cannonballs back in the holds: the
+     * boxes marked for shot first, then wherever they fit ([ShipStores.Manifest.deposit]). Powder stays in the guns.
+     *
+     * What the holds have no room for stays in its gun rather than going on the deck, since nobody asked for
+     * the balls to be anywhere but a chest. LOCKED gunners' guns keep theirs: their round is a setting, and a
+     * restock passes over a locked gun that stands empty, so emptying one would leave her out of it for good.
+     */
+    fun requestEmptyShot(level: ServerLevel, player: ServerPlayer, helm: Long) {
+        val op = gate(level, player, helm) ?: return
+        if (!storesManned(op)) return
+        val lockedGuns = CrewLedger.get(level.server).stationedBerths()
+            .filter { it.locked }
+            .mapNotNullTo(HashSet()) { it.station }
+        val (kept, guns) = ShipGuns.aboard(level, op.ship).filterNot { it.shot.isEmpty }
+            .partition { it.blockPos.asLong() in lockedGuns }
+        val locked = if (kept.isEmpty()) "" else " (${kept.size} locked kept)"
+        if (guns.isEmpty()) {
+            PathMessages.send(player, "No cannonballs to unload$locked.", PathMessages.Kind.WARN)
+            return
+        }
+        val stores = ShipStores.manifest(level, op.ship)
+        if (stores.isEmpty) {
+            PathMessages.send(player, "No chest or barrel aboard to put the cannonballs in.", PathMessages.Kind.WARN)
+            return
+        }
+
+        var emptied = 0
+        var stuck = 0
+        val sent = LinkedHashMap<String, Int>()
+        val intoBoxes = LinkedHashSet<String>()
+        for (gun in guns) {
+            // A raider's gun pays out her ration and no more, as at every other door (PirateFittings.ration).
+            PirateFittings.ration(gun, level.random)
+            val out = gun.shot
+            val name = out.hoverName.string
+            val count = out.count
+            gun.shot = ItemStack.EMPTY
+            val paid = stores.deposit(HoldTag.CANNONBALLS, out)
+            gun.shot = paid.leftover
+            gun.setChanged()
+            stuck += paid.leftover.count
+            if (paid.leftover.isEmpty) emptied++
+            sent.merge(name, count - paid.leftover.count, Int::plus)
+            intoBoxes.addAll(paid.into)
+        }
+
+        if (emptied > 0) report(player, (if (emptied == 1) "1 cannon was emptied" else "$emptied cannons were emptied") + "$locked.")
+        Receipt().apply { sent(sent, intoBoxes.toList()) }.send(player)
+        if (stuck > 0) {
+            PathMessages.send(player, "The holds are full. $stuck cannonballs stayed in the guns.", PathMessages.Kind.WARN)
+        }
+        pushStores(op)
+    }
+
+    /**
      * Lay [side]'s battery on deck [layer] to one elevation. [Side.BOTH] reads as ALL here, chasers
      * included -- "everything to twenty degrees" is an order about the ship, not about a broadside.
      *
@@ -736,20 +793,19 @@ object CrewOperations {
         val (berth, gun) = cardGun(op, villager) ?: return
         val chosen = round.stack(level.registryAccess())
 
+        val stores = ShipStores.manifest(level, op.ship)
         if (!gun.shot.isEmpty && !ItemStack.isSameItemSameComponents(gun.shot, chosen)) {
             val out = gun.shot
             gun.shot = ItemStack.EMPTY
             gun.setChanged()
-            val rest = ShipStores.deposit(level, op.ship, out)
+            val rest = stores.deposit(HoldTag.CANNONBALLS, out).leftover
             if (!rest.isEmpty) dropAtGun(level, op.ship, gun, rest)
         }
 
         val need = CannonBlockEntity.MAGAZINE_CAPACITY - gun.shot.count
         var got = 0
         if (need > 0) {
-            got = ShipStores.withdraw(
-                level, op.ship, { ItemStack.isSameItemSameComponents(it, chosen) }, need
-            )
+            got = stores.withdraw(HoldTag.CANNONBALLS, { ItemStack.isSameItemSameComponents(it, chosen) }, need).taken
             if (got > 0) {
                 if (gun.shot.isEmpty) gun.shot = chosen.copyWithCount(got) else gun.shot.grow(got)
                 gun.setChanged()

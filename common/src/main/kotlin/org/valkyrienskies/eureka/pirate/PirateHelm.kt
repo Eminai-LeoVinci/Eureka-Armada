@@ -53,8 +53,8 @@ object PirateHelm {
         state.block is ShipHelmBlock && state.getValue(EurekaProperties.MARK) != HelmMark.NORMAL
 
     /**
-     * Every destruction path asks this: mining, explosions, cannon fire, deck fires. PIRATE only --
-     * a TAKEN wheel breaks and drops like any other, by design.
+     * Every destruction path asks this: mining, explosions, cannon fire. PIRATE only -- a TAKEN wheel breaks
+     * and drops like any other, by design. (Fire takes nobody's wheel: MixinShipFireContainment.)
      */
     @JvmStatic
     fun inviolable(state: BlockState): Boolean =
