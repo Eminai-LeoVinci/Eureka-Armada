@@ -8,6 +8,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.valkyrienskies.eureka.fabric.client.ArmadaPocketOccluder;
+import org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay;
 import org.valkyrienskies.eureka.fabric.client.SubFogClient;
 
 /**
@@ -24,6 +25,9 @@ import org.valkyrienskies.eureka.fabric.client.SubFogClient;
  *
  * <p>(N45/N46) The hull fog's pass runs at HEAD too, in this same handler and first, so the colour the occluder saves
  * and puts back already carries the fog ({@link SubFogClient#surfaceFog}).
+ *
+ * <p>(0.1.5) The shader fog's capture runs at HEAD as well, ahead of both: under a shaderpack it copies the depth as it
+ * stands before the world's water, and before the occluder's mask goes into it ({@link ShaderFogOverlay}).
  *
  * <p>RETURN is where the restore belongs without Sodium: VS2 draws a ship's own sections for a layer once this
  * call has returned for it, so the water comes off before the hull's glass goes on. With Sodium VS2 draws the
@@ -48,6 +52,9 @@ public abstract class MixinLevelRendererPocket {
         final double x, final double y, final double z,
         final Matrix4f frustumMatrix, final Matrix4f projectionMatrix, final CallbackInfo ci) {
         if (renderType == RenderType.translucent()) {
+            // (0.1.5) The shader fog's capture, first of all: its depth copy is taken before the occluder writes its
+            // mask into the live depth.
+            ShaderFogOverlay.captureBeforeTranslucent(frustumMatrix, projectionMatrix, x, y, z);
             SubFogClient.surfaceFog(frustumMatrix, projectionMatrix, x, y, z);
             ArmadaPocketOccluder.beginWorldTranslucent(frustumMatrix, projectionMatrix, x, y, z);
         } else if (renderType == RenderType.solid()) {
