@@ -115,7 +115,9 @@ the same ball. With the balls in your hand, an operator can use `/enchant @s vs_
 
 Villagers can sign on as crew. They run your guns, fight fires, and keep working while you steer.
 
-- **Sneak + C** at a villager signs them on. **Sneak + Ctrl + C** signs on everyone the ship is carrying.
+- **Sneak + C** opens the crew wheel. Look at a villager and pick **Recruit** to sign them on.
+- **Sneak + Ctrl + C** signs on the villager you're looking at, or everyone the ship is carrying if you look at
+  nobody.
 - **Sneak + C** cursor pointed at a wheel opens the **Crew Manifest**.
 - You start with 4 berths per ship. Offer a **Heart of the Sea** to the wheel to buy one more, up to 64.
 - Crew keep their name, their trades, and their post through assembly, disassembly, and bottling.
@@ -270,11 +272,14 @@ The commands that authored the shipped hulls are still in. Requires OP (gamemast
 **Build a hull, then capture it:**
 
 ```bash
-/vs pirate capture <ship> pirate/myship1
+/vs pirate capture <ship> pirate/my-raider-small4
 ```
 
 The `pirate/` folder matters — a hull saved without it lands somewhere worldgen isn't looking. The command
 will stop you if you forget.
+
+The end of the name matters too. Finish it with `small`, `medium` or `large` and a number. The size sets how
+often she sails, and a higher number is a little rarer. A name without them never sails as a pirate.
 
 Before capturing, make sure:
 
@@ -287,18 +292,19 @@ Before capturing, make sure:
 **Then place her:**
 
 ```bash
-/vs template load pirate/myship1
+/vs template load pirate/my-raider-small4
 ```
 
-To have her show up at existing pirate sites, add her to `pirateHulls` in the config with a weight:
-`"pirate/myship1*20"`. To have her generate in fresh oceans, add her to the template pool in a datapack.
+To have her sail as a pirate, add her to the `vs_eureka:pirate/ships` (shallow water) and
+`vs_eureka:pirate/ships_deep` (deep water) template pools with a datapack. New pirate sites and conquered ones
+that send out a fresh ship both draw from those pools.
 
 **The rest of the pirate toolkit:**
 
 - `/vs pirate test-hull` — builds a small reference sloop at your feet. A working example to copy.
 - `/vs pirate list` — every pirate site the world knows about, and what state it's in.
 - `/vs pirate arm` — wakes the nearest dormant pirate ship immediately, for testing.
-- `/vs pirate regen` — regenerates the nearest destroyed site, drawing a hull from `pirateHulls`.
+- `/vs pirate regen` — makes the nearest conquered site send out its next pirate ship now.
 - `/vs pirate prune` — clears out abandoned berths whose wheel is gone.
 - `/vs pirate aim <x> <y> <z>` — stand on any armed ship and every gun that can bear solves its arc and
   fires at that point. Prints why each silent gun stayed silent.
@@ -326,7 +332,8 @@ and work for any ship, pirate or not.
 - `/armada bind <parent> <child>` / `/armada unbind` / `/armada list` — weld ships into one vessel. A bound
   fleet moves and turns as a single hull.
 - `/armada route list|info|rename|delete|stop` — manage recorded flight paths.
-- `/vs eureka-assembler <floater|balloon> <true|false>` — toggle the auto-shipwright.
+- `/vs auto-shipwright <floater|balloon|balloon-replace-all> <true|false>` — turn the auto-shipwright on or off
+  for yourself.
 - `/vs get-ship-weight <ship> <floater|balloon>` — a ship's mass, and the lift it needs.
 
 Gunnery and config-writing commands need OP. `bind`, `list` and `route` are open to everyone.
@@ -338,11 +345,10 @@ Gunnery and config-writing commands need OP. `bind`, `list` and `route` are open
 | Key | What it does |
 |---|---|
 | **G** | Carries out the gun order set on the **SHIFT + G** wheel (see Cannons). Works while seated at the wheel. |
-| **Sneak + C** | Sign on a villager, or open a wheel's crew manifest. **+Ctrl** signs on everyone aboard. |
-| **Sneak + F** | Follow the ship you're looking at. |
-| **Sneak + R** | Record a route. Hold to discard. |
-| **Sneak + P** | Fly the recorded route. **+Ctrl** replays it exactly. Hold to release. |
-| **Sneak + H** | Show saved routes. |
+| **Sneak + C** | Opens the crew wheel, or the crew manifest if you're looking at a wheel. **+Ctrl** signs on everyone aboard. |
+| **Sneak + F** | Opens the Follow wheel for the ship you're looking at. |
+| **Sneak + R** | Opens the Routes wheel: record a route, follow it, or play it back exactly as you flew it. **+Ctrl** starts or cancels a recording straight away. |
+| **Sneak + H** | Shows or hides saved routes. |
 
 Fly a loop once and any ship can fly it back. Ships can also station themselves alongside a leader and keep
 formation.
@@ -353,13 +359,15 @@ formation.
 
 `config/vs_eureka_armada.json` generates on first launch with everything tunable — gunnery, crew, pirate
 rarity and hull mix, damage, wrecks, fire. A malformed file falls back to defaults without overwriting
-yours.
+yours. Pirate loot and recipes have their own files beside it, `vs_eureka_armada_loottable.json` and
+`vs_eureka_armada_recipes.json`.
 
 Two worth knowing:
 
 - **`pirateShipSpacing` / `pirateShipSeparation`** — how often pirate ships generate, in chunks. Default
   30 and 10. Bigger spacing is rarer. Takes effect next launch, and only on newly generated ground.
-- **`pirateHulls`** — which hulls generate and how often, weighted: `"pirate/pilpirsmall1*60"`.
+- **`pirateShallowMix` / `pirateDeepMix`** — how often each size of pirate ship sails in shallow and deep
+  oceans, as size and share: `"small*100"`.
 
 There are 39 message toggles if you'd rather the crew reported less.
 
@@ -370,5 +378,5 @@ Every key, with its default and what it does, is listed in [EVERYTHING_CONFIG&CO
 ## Known issues
 
 - Ship physics and multiplayer drift are handled on the **VS2** side — see its Known Issues.
-- ModMenu integration is compile-only on 1.21.11, so config is edited via the JSON file there.
+- There's no in-game config screen yet on any version, so edit the files in `config/`.
 - If you have several ships and you notice a stutter in movement / performance issues, try using the command "vs backend lodDetail 1024" default is 8192.
