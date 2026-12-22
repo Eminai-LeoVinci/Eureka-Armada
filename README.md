@@ -30,32 +30,41 @@ gun happens at the gun:
 |---|---|
 | **Flint and steel** on the gun | Fires it |
 | **Gunpowder or a cannonball** in hand | Loads it where it stands |
-| **Empty hand** aboard a ship | Mans the gun |
+| **Empty hand** | Mans the gun, on a ship or ashore |
 | **Crouch + empty hand** | Opens the magazine |
 | **SHIFT + scroll** while looking at the gun | Raises or lowers the barrel without manning it |
 | **SHIFT + G** on a ship | Opens the guns wheel: Fire at Will, On Mark or Cease Fire |
 | **G** on a ship | Carries out the gun order. On Mark fires every crewed, loaded gun. Under Fire at Will, holding G holds their fire. Two quick presses cease fire |
 
-While you man a gun, F fires it, Q and E swing it left or right, the mouse wheel raises or lowers the
-barrel, 1, 2 and 3 set the powder charge, A opens the ammo menu and R restocks the gun from your
-inventory and the ship's holds. G leaves a gun you man to you.
+While you man a gun, F fires it, Q and E swing the whole gun 5° a press, up to 45° either way, and the
+mouse wheel raises or lowers the barrel 5° a notch, from -45° to +45°. 1, 2 and 3 set the powder charge, A
+opens the ammo menu and R restocks the gun from your inventory and the ship's holds. G leaves a gun you man
+to you.
 
-Elevation runs from -45° to +45° in 5° steps. The barrel visibly swings to the new angle instead of
-snapping to it.
+You can man a gun ashore too: on a hull you're still building, on a wall or on the ground. There it
+only loads from its magazine and your own inventory, and its shot can hole the hull it stands on.
+
+A gun stays the way you left it until its ship is assembled, disassembled or bottled, every player has left
+the area, or the server restarts. Then it goes back to level and straight ahead. The powder charge stays.
 
 **Power** is how much gunpowder sits behind the ball — 1x, 2x or 3x. More powder means a faster, flatter
-shot, and each setting has its own arc and its own reload time. Set it in the magazine screen.
+shot, and each setting has its own arc and its own reload time. Set it in the
+magazine screen, or with 1, 2 and 3 while you man the gun.
 
 ---
 
 ## Cannonballs
 
-Five metals — copper, iron, steel, gold, netherite — each in four kinds:
+Five metals — copper, iron, steel, gold, netherite — each in five kinds:
 
 - **Round shot** — breaks blocks.
 - **Explosive** — bursts in a sphere on impact.
 - **Incendiary** — sets fire to what's left standing.
 - **Armor-piercing** — punches through several walls, losing a quarter of its bite each time.
+- **Emerald** — raises the lowest damage, and is the only kind you can enchant.
+
+You can name any cannonball at an anvil, 1 level for the whole stack. Balls with a name or an enchantment are
+listed separately in the ammo menu and the crew book.
 
 ### How damage rolls work
 
@@ -63,7 +72,7 @@ Every ball has a **guaranteed** number of blocks it always breaks, then a ladder
 separate percentage rolls for one more block each.
 
 Iron ships with `guaranteed 2` and `extra-chances 80,70,50`. So an iron ball always breaks 2 blocks, then
-rolls 80% for a 3rd, 70% for a 4th, and 50% for a 5th. Two to five blocks, most often three.
+rolls 80% for a 3rd, 70% for a 4th, and 50% for a 5th. Two to five blocks, most often four.
 
 Change it live:
 
@@ -73,6 +82,32 @@ Change it live:
 
 That's now 2 guaranteed plus four rolls, so 2–6 blocks. Add rungs to make a ball stronger, remove them to
 make it weaker. The tooltip on the item updates to match.
+
+### Emerald Cannonballs
+
+4 plain cannonballs of one metal, 4 emeralds and 1 raw metal make 4 (Raw Iron for steel, Netherite Scrap for
+netherite). The first 2 extra chances always succeed, so an iron one breaks 4 to 5 blocks instead of 2 to 5.
+They stack to 16.
+
+Put a stack in an ordinary enchanting table and every ball in it gets the same random enchantment. It costs
+1 level and 1 to 3 lapis lazuli, but you still need the level the row shows. Put the stack back in for
+another, up to 3 on a ball. In survival the table is the only way. The enchantments
+are never on books, an anvil won't add one and a grindstone won't take one off.
+
+| Enchantment | Levels | What it does |
+|---|---|---|
+| **Velocity** | I to V | 25% faster at I, 160% faster at V, and much flatter. Lands well past simulation distance |
+| **Windburst** | I to V | Throws every player and mob within 10 to 50 blocks up and away, your own crew included |
+| **Breach** | I to III | Goes through 1 to 3 walls and explodes at the next one |
+| **Incendiary** | I to III | Sets 6 to 16 blocks alight, and fire spreads on the ship for 10 to 30 seconds |
+| **Storm Caller** | I to III | 6 to 14 lightning bolts strike all over the ship |
+| **Bomb** | I to III | Explodes wider than an Explosive ball |
+| **Freeze** | One | Stops the ship and locks her in ice for up to 20 seconds |
+| **Homing** | One | Always hits the ship nearest its line of flight unless something is in the way. Aimed at 30° or higher, it drops on her deck |
+| **Boarding** | One | Teleports whoever is at the gun to where the ball lands |
+
+Bomb, Freeze, Homing and Boarding need a level 30 row, so 15 bookshelves. Homing and Velocity never come up on
+the same ball. With the balls in your hand, an operator can use `/enchant @s vs_eureka:velocity 5`.
 
 ---
 
@@ -113,7 +148,8 @@ Open anyone's card in the Roster and press **Lock**. A locked berth is a "do not
 them but never re-task them, and their gun keeps its own angle, power and ammunition no matter what you
 order for the deck around it. Restocks still top them up — powder is powder. Press **Unlock** to release.
 
-Use it for your bow chasers, or for the one gun you've set to a different angle on purpose.
+Use it for your bow chasers, or for the one gun you've set to a different angle on purpose. The angle itself
+goes back to level when the ship is assembled or bottled, or everyone leaves (see Cannons).
 
 ### Per-deck gun controls
 
@@ -122,6 +158,9 @@ hull-raking and Deck 2 a +15° for rigging, on the same ship, in two clicks.
 
 **Restock Cannonballs** is scoped too, and you pick which round goes where — steel on the lower deck,
 incendiary up top. **Restock Gunpowder** and **Refuel Engines** fill the whole ship.
+
+**Empty Cannonballs** unloads every gun on the ship into her chests and barrels, the ones tagged Shot first.
+The gunpowder stays in the guns, and a locked gunner's gun keeps its balls. It needs a Crewman aboard.
 
 **Fire at Will** lets gunners pick their own targets and fire on their own timer.
 
@@ -280,6 +319,8 @@ and work for any ship, pirate or not.
 - `/armada cannonballs <metal> <guaranteed|extra-chances|incendiary> [value]` — see the cannonballs
   section above.
 - `/armada cannonballs explosive <guaranteed|chances|radius|max-radius|sphere>` — blast tuning.
+- `/armada cannonballs emerald <setting> [value]` — tunes the emerald balls and every enchantment, for example
+  `/armada cannonballs emerald homing-range 256`.
 - `/armada cannonballs fire spreads <true|false>` — whether cannon fire spreads on ships. While it spreads,
   crews will not douse it.
 - `/armada bind <parent> <child>` / `/armada unbind` / `/armada list` — weld ships into one vessel. A bound
