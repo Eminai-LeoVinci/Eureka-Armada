@@ -9,16 +9,20 @@ import java.util.Locale;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.fog.FogData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4dc;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
 import org.joml.primitives.AABBdc;
@@ -141,8 +145,8 @@ public final class SubFogClient {
     // (N41 round 6) Voxy's distant terrain was fogged by that set-up's fog, which stood whole for it, and drawn: the
     // end reached the render distance, where Voxy's gate lets its blit run.
     private static boolean statusLods = false;
-    // (N41 review) Bumped by every /vs sub-fog change; the status keeps the count its frame was set up under, so the
-    // line never passes a frame set up under the old settings off as the new ones'.
+    // (N41 review) Bumped by every /vs vanilla-sub-fog change; the status keeps the count its frame was set up under,
+    // so the line never passes a frame set up under the old settings off as the new ones'.
     private static int settingsSeq = 0;
     private static int statusSeq = 0;
 
@@ -627,7 +631,7 @@ public final class SubFogClient {
      * (N41 round 6) How far out Voxy draws its distant terrain, in blocks: its section render distance times 512, as
      * its occlusion traverser culls (0.2.14 and 0.2.16 alike); 0 when that cannot be read.
      */
-    private static double voxyHorizon() {
+    static double voxyHorizon() {
         if (voxyFogSwitch() < 0 || voxyDistance == null) {
             return 0.0;
         }
@@ -648,7 +652,11 @@ public final class SubFogClient {
         }
     }
 
-    /** (N41 review) A /vs sub-fog command changed the settings: the status line waits for a frame set up under them. */
+    /**
+     * (N41 review) A /vs vanilla-sub-fog command changed the settings: the status line waits for a frame set up under
+     * them. (N45/N46) The vanilla-hull-fog and vanilla-sub-fog2 commands too: those fogs share the strengths and the
+     * plain start and end.
+     */
     public static void settingsChanged() {
         settingsSeq++;
     }
@@ -763,8 +771,10 @@ public final class SubFogClient {
     /**
      * The ship whose sub air holds this world position, judged in each ship's RENDER pose, or null. The same test as
      * {@link SubAirClient#cameraDryAir} (the cell of a fitting standing in sub air counts), returning the ship.
+     * (0.1.5) Package-private, as are the census, the water plane, the effect test and the sweep: the shader fog
+     * ({@link ShaderFogOverlay}) asks them too, under a pack, where nothing here runs for it.
      */
-    private static LoadedShip subAirShipAt(final ClientLevel level, final Vec3 pos) {
+    static LoadedShip subAirShipAt(final ClientLevel level, final Vec3 pos) {
         final Block subAir = EurekaBlocks.INSTANCE.getSUB_AIR().get();
         final Vector3d local = SCAN_LOCAL;
         final BlockPos.MutableBlockPos cursor = SCAN_CURSOR;
@@ -789,6 +799,38 @@ public final class SubFogClient {
         return null;
     }
 
+    /**
+     * (0.1.5) The census of the dry air of a ship nobody need be aboard, for the shader fog's surface fogs seen from
+     * outside: her sub air ({@code sub}), else her hull air, moved on a slice; null until a first read has finished.
+     */
+    static Census airCensus(final ClientLevel level, final LoadedShip ship, final boolean sub, final long now) {
+        return census(sub ? CENSUS : HULL_CENSUS, (sub ? EurekaBlocks.INSTANCE.getSUB_AIR()
+            : EurekaBlocks.INSTANCE.getHULL_AIR()).get(), level, ship, now, true, false);
+    }
+
+    /**
+     * (0.1.5) {@link #claritySphere(LoadedShip, Census, ShipTransform, int, Vector3d)} for a ship known by her hole alone
+     * ({@link ArmadaPocketOccluder#hole}): the same sphere, from the same cells.
+     */
+    static double claritySphere(final LoadedShip ship, final ArmadaPocketOccluder.Hole hole, final ShipTransform xform,
+        final int chunks, final Vector3d centre) {
+        final var box = ship.getShipAABB();
+        if (chunks <= 0 || box == null) {
+            return 0.0;
+        }
+        double far = 0.0;
+        for (int corner = 0; corner < 8; corner++) {
+            final double dx = ((corner & 1) == 0 ? box.minX() : box.maxX() + 1) - hole.middleX();
+            final double dy = ((corner & 2) == 0 ? box.minY() : box.maxY() + 1) - hole.middleY();
+            final double dz = ((corner & 4) == 0 ? box.minZ() : box.maxZ() + 1) - hole.middleZ();
+            far = Math.max(far, dx * dx + dy * dy + dz * dz);
+        }
+        xform.getShipToWorld().transformPosition(hole.middleX(), hole.middleY(), hole.middleZ(), centre);
+        final Vector3dc scaling = xform.getShipToWorldScaling();
+        final double scale = Math.max(Math.abs(scaling.x()), Math.max(Math.abs(scaling.y()), Math.abs(scaling.z())));
+        return SubFogSphere.radius(Math.sqrt(far) * scale, chunks);
+    }
+
     /** The farthest corner of her block box from the sphere's centre, in her shipyard; at least her interior's. */
     private static double hullReach(final LoadedShip ship, final Census census) {
         final var box = ship.getShipAABB();
@@ -803,6 +845,41 @@ public final class SubFogClient {
             far = Math.max(far, dx * dx + dy * dy + dz * dz);
         }
         return Math.max(Math.sqrt(far), census.reach);
+    }
+
+    /**
+     * (0.1.5) The shader sub fog's clarity sphere for her ({@link ShaderFogOverlay}, dived under a shaderpack): the
+     * very sphere this sub fog takes for the camera's own sub, centred on the middle of her sub air and reaching her
+     * hull's farthest corner from there plus 16 blocks a chunk ({@link SubFogSphere#radius}). Its centre, carried into
+     * the world by {@code xform} (her render pose, as here), goes into {@code centre}; its radius in world blocks is
+     * returned, or 0 for no sphere: no chunks, or no dry sub air read in her (and then {@code centre} is left as it
+     * was).
+     */
+    static double claritySphere(final LoadedShip ship, final Census census, final ShipTransform xform,
+        final int chunks, final Vector3d centre) {
+        if (chunks <= 0 || census == null || census.cells == 0) {
+            return 0.0;
+        }
+        xform.getShipToWorld().transformPosition(census.cx, census.cy, census.cz, centre);
+        final Vector3dc scaling = xform.getShipToWorldScaling();
+        final double scale = Math.max(Math.abs(scaling.x()), Math.max(Math.abs(scaling.y()), Math.abs(scaling.z())));
+        return SubFogSphere.radius(hullReach(ship, census) * scale, chunks);
+    }
+
+    /** Blindness and Darkness outrank water in vanilla's fog: with either on, the effect's own fog stands. */
+    static boolean effectFog(final Camera camera) {
+        return camera.entity() instanceof final LivingEntity living
+            && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS));
+    }
+
+    /** (0.1.5) The world height of the sea the ship floats in, or NaN: {@link HullFogClient#waterPlane}'s, kept there. */
+    static double waterPlane(final ClientLevel level, final LoadedShip ship, final long now) {
+        return HullFogClient.waterPlane(level, ship, now);
+    }
+
+    /** (0.1.5) The height that water last ended at air at, or NaN: {@link HullFogClient#openPlane}. */
+    static double openPlane(final LoadedShip ship) {
+        return HullFogClient.openPlane(ship);
     }
 
     // region aboard (N45 hull fog, N46 sub surface fog)
@@ -831,6 +908,10 @@ public final class SubFogClient {
         String why = WHY_NOT_ABOARD;
         /** Her dry cells of the kind that decided her flavour. */
         int cells = 0;
+        /** (0.1.5) Her census of that air, for the shader fog (its cells' box, her sea glass); null without a flavour. */
+        Census census = null;
+        /** (0.1.5) Whether the camera itself (not the player's eye or feet) is in her dry air. */
+        boolean cameraIn = false;
         /** The farthest corner of her block box from the centre, in world blocks. */
         double hull = 0.0;
         /** Her dry air's reach from the centre, plus one, in world blocks. */
@@ -862,6 +943,7 @@ public final class SubFogClient {
         final Vec3 camPos = mc.gameRenderer == null ? null
             : ((CameraPositionDuck) mc.gameRenderer.getMainCamera()).vs_eureka$cameraPosition();
         LoadedShip ship = camPos == null ? null : dryAirShipAt(level, camPos);
+        out.cameraIn = ship != null;
         if (ship == null) {
             ship = dryAirShipAt(level, player.getEyePosition());
         }
@@ -908,6 +990,7 @@ public final class SubFogClient {
         out.flavour = flavour;
         out.why = null;
         out.cells = census.cells;
+        out.census = census;
         final ShipTransform xform = ship instanceof final ClientShip cs ? cs.getRenderTransform() : ship.getTransform();
         xform.getShipToWorld().transformPosition(census.cx, census.cy, census.cz, out.centre);
         final Vector3dc scaling = xform.getShipToWorldScaling();
@@ -947,7 +1030,10 @@ public final class SubFogClient {
         return now - aboardWaterMs > 2_000L ? ABOARD_NONE : aboardWaterFlavour;
     }
 
-    /** For HullFogClient's pass: the census forgets old ships and a new world here too. */
+    /**
+     * For HullFogClient's pass, and (0.1.5) for the shader fog's surface fogs under a shaderpack, where that pass stands
+     * down before it asks: the census forgets old ships and a new world here too.
+     */
     static Aboard aboardForPass(final Minecraft mc, final ClientLevel level, final long now) {
         sweep(level, now);
         return aboard(mc, level, now, true, Long.MIN_VALUE);
@@ -961,7 +1047,7 @@ public final class SubFogClient {
      * the kind it found is left in {@link #scanKind}. The same test as {@link SubAirClient#cameraDryAir}: sub air
      * wins, in one ship and across ships.
      */
-    private static LoadedShip dryAirShipAt(final ClientLevel level, final Vec3 pos) {
+    static LoadedShip dryAirShipAt(final ClientLevel level, final Vec3 pos) {
         final Block subAir = EurekaBlocks.INSTANCE.getSUB_AIR().get();
         final Vector3d local = SCAN_LOCAL;
         final BlockPos.MutableBlockPos cursor = SCAN_CURSOR;
@@ -1000,19 +1086,67 @@ public final class SubFogClient {
     // region census
 
     /** One ship's sub air, as last read: where its middle is and how far it reaches. */
-    private static final class Census {
+    static final class Census {
         private long nextReadMs = 0L;
         private long emptyAtMs = 0L;
         private boolean staleRetried = false;
         private long chunkWaitSince = 0L;
         private Read read = null;
-        private boolean known = false;
-        private int cells = 0;
+        boolean known = false;
+        int cells = 0;
         private double cx;
         private double cy;
         private double cz;
         private double reach;
         private long usedMs;
+        // (0.1.5) The box of her dry cells, in her shipyard, max inclusive: the shader fog's shell. Set by a read that
+        // found some (cells > 0).
+        int minX;
+        int minY;
+        int minZ;
+        int maxX;
+        int maxY;
+        int maxZ;
+        // (0.1.5) Her sea glass, as that same read found it (ShaderFogGlass.seaGlass): its cells, or none kept with too
+        // many of them, and their box, max inclusive (empty, min over max, without any).
+        private LongArrayList glass = null;
+        private int glassMinX = Integer.MAX_VALUE;
+        private int glassMinY = Integer.MAX_VALUE;
+        private int glassMinZ = Integer.MAX_VALUE;
+        private int glassMaxX = Integer.MIN_VALUE;
+        private int glassMaxY = Integer.MIN_VALUE;
+        private int glassMaxZ = Integer.MIN_VALUE;
+    }
+
+    /** (0.1.5) Sea glass cells kept a ship at most: past this their box alone stands for them ({@link #lowestGlass}). */
+    private static final int MAX_SEA_GLASS = 4_096;
+
+    /**
+     * (0.1.5) The lowest world height any of her sea glass reaches, carried by {@code shipToWorld}; +infinity for none.
+     * Her glass's box is asked first, eight numbers: when even that lies at {@code enough} or over it, that is the
+     * answer (never above the true one), which is what a ship whose windows are all above the water costs a frame.
+     */
+    static double lowestGlass(final Census census, final Matrix4dc shipToWorld, final double enough) {
+        if (census == null || census.glassMaxX < census.glassMinX) {
+            return Double.POSITIVE_INFINITY;
+        }
+        final double x = shipToWorld.m01();
+        final double y = shipToWorld.m11();
+        final double z = shipToWorld.m21();
+        // A cell's own lowest corner less its first one, and the matrix's own height.
+        final double low = Math.min(x, 0.0) + Math.min(y, 0.0) + Math.min(z, 0.0) + shipToWorld.m31();
+        final double box = x * (x < 0.0 ? census.glassMaxX : census.glassMinX)
+            + y * (y < 0.0 ? census.glassMaxY : census.glassMinY)
+            + z * (z < 0.0 ? census.glassMaxZ : census.glassMinZ) + low;
+        if (box >= enough || census.glass == null) {
+            return box;
+        }
+        double lowest = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < census.glass.size(); i++) {
+            final long cell = census.glass.getLong(i);
+            lowest = Math.min(lowest, x * BlockPos.getX(cell) + y * BlockPos.getY(cell) + z * BlockPos.getZ(cell));
+        }
+        return lowest + low;
     }
 
     /** A read of a ship's block box under way, a slice per call. */
@@ -1038,6 +1172,14 @@ public final class SubFogClient {
         private int maxX = Integer.MIN_VALUE;
         private int maxY = Integer.MIN_VALUE;
         private int maxZ = Integer.MIN_VALUE;
+        // (0.1.5) Her sea glass so far: null once there was more of it than is kept (then its box alone).
+        private LongArrayList glass = new LongArrayList();
+        private int glassMinX = Integer.MAX_VALUE;
+        private int glassMinY = Integer.MAX_VALUE;
+        private int glassMinZ = Integer.MAX_VALUE;
+        private int glassMaxX = Integer.MIN_VALUE;
+        private int glassMaxY = Integer.MIN_VALUE;
+        private int glassMaxZ = Integer.MIN_VALUE;
 
         private Read(final int x0, final int y0, final int z0, final int x1, final int y1, final int z1) {
             this.x0 = x0;
@@ -1073,16 +1215,56 @@ public final class SubFogClient {
                 cells.trim();
             }
         }
+
+        private void addGlass(final int cellX, final int cellY, final int cellZ) {
+            glassMinX = Math.min(glassMinX, cellX);
+            glassMinY = Math.min(glassMinY, cellY);
+            glassMinZ = Math.min(glassMinZ, cellZ);
+            glassMaxX = Math.max(glassMaxX, cellX);
+            glassMaxY = Math.max(glassMaxY, cellY);
+            glassMaxZ = Math.max(glassMaxZ, cellZ);
+            if (glass != null) {
+                if (glass.size() < MAX_SEA_GLASS) {
+                    glass.add(BlockPos.asLong(cellX, cellY, cellZ));
+                } else {
+                    glass = null;
+                }
+            }
+        }
     }
 
     /** The ship's census, its read advanced by a slice if [advance]; null until a first read has finished. */
-    private static Census census(final ClientLevel level, final LoadedShip ship, final long now,
+    static Census census(final ClientLevel level, final LoadedShip ship, final long now,
         final boolean advance, final boolean inHerAir) {
         return census(CENSUS, EurekaBlocks.INSTANCE.getSUB_AIR().get(), level, ship, now, advance, inHerAir);
     }
 
+    /** [censusReadState]: a read of her sub air would read nothing now (her last one is recent). */
+    static final int CENSUS_IDLE = 0;
+    /** [censusReadState]: a read of her sub air would begin now (never read, or her next read's time has come). */
+    static final int CENSUS_DUE = 1;
+    /** [censusReadState]: a read of her sub air is under way, a slice a call. */
+    static final int CENSUS_UNDER_WAY = 2;
+
+    /**
+     * (0.1.5) Whether the ship's sub air census would read this frame if advanced, asked without reading: the shader
+     * fog's swimmer looks at every ship near and reads one at a time, so several ships' reads never fall on one frame.
+     * A ship not asked after yet is due. The waits the read itself keeps (a missing box, her chunks not arrived) set her
+     * next read's time, so they count as due when that comes.
+     */
+    static int censusReadState(final LoadedShip ship, final long now) {
+        final Census census = CENSUS.get(ship.getId());
+        if (census == null) {
+            return CENSUS_DUE;
+        }
+        if (census.read != null) {
+            return CENSUS_UNDER_WAY;
+        }
+        return now >= census.nextReadMs ? CENSUS_DUE : CENSUS_IDLE;
+    }
+
     /** (N45) The same for either dry air: [map] holds that kind's reads, [kind] is the block they count. */
-    private static Census census(final Long2ObjectOpenHashMap<Census> map, final Block kind, final ClientLevel level,
+    static Census census(final Long2ObjectOpenHashMap<Census> map, final Block kind, final ClientLevel level,
         final LoadedShip ship, final long now, final boolean advance, final boolean inHerAir) {
         Census census = map.get(ship.getId());
         if (census == null) {
@@ -1141,6 +1323,8 @@ public final class SubFogClient {
             // (N45) Hull air the same, in a boat's read.
             if (state.getBlock() == kind && SubAir.isDry(state)) {
                 r.add(r.x, r.y, r.z);
+            } else if (!state.isAir() && ShaderFogGlass.seaGlass(level, cursor, state)) {
+                r.addGlass(r.x, r.y, r.z);
             }
             if (++r.z > r.z1) {
                 r.z = r.z0;
@@ -1167,6 +1351,19 @@ public final class SubFogClient {
             return;
         }
         census.nextReadMs = now + READ_INTERVAL_MS;
+        census.minX = r.minX;
+        census.minY = r.minY;
+        census.minZ = r.minZ;
+        census.maxX = r.maxX;
+        census.maxY = r.maxY;
+        census.maxZ = r.maxZ;
+        census.glass = r.glass;
+        census.glassMinX = r.glassMinX;
+        census.glassMinY = r.glassMinY;
+        census.glassMinZ = r.glassMinZ;
+        census.glassMaxX = r.glassMaxX;
+        census.glassMaxY = r.glassMaxY;
+        census.glassMaxZ = r.glassMaxZ;
         census.cx = r.sumX / r.count;
         census.cy = r.sumY / r.count;
         census.cz = r.sumZ / r.count;
@@ -1193,7 +1390,7 @@ public final class SubFogClient {
     }
 
     /** A new world drops every read; now and then a ship out of use is dropped too. */
-    private static void sweep(final ClientLevel level, final long now) {
+    static void sweep(final ClientLevel level, final long now) {
         if (censusLevel.get() != level) {
             CENSUS.clear();
             HULL_CENSUS.clear();
@@ -1205,6 +1402,7 @@ public final class SubFogClient {
         lastSweepMs = now;
         CENSUS.values().removeIf(c -> now - c.usedMs > FORGET_MS);
         HULL_CENSUS.values().removeIf(c -> now - c.usedMs > FORGET_MS);
+        HullFogClient.sweepPlanes(now, FORGET_MS);
     }
 
     // endregion

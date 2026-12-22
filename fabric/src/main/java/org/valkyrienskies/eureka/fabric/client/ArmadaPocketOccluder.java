@@ -42,6 +42,8 @@ import net.minecraft.client.renderer.chunk.ChunkSectionLayerGroup;
 import net.minecraft.client.renderer.rendertype.OutputTarget;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.HalfTransparentBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.FluidTags;
@@ -68,6 +70,7 @@ import org.slf4j.LoggerFactory;
 import org.valkyrienskies.core.api.ships.ClientShip;
 import org.valkyrienskies.core.api.ships.LoadedShip;
 import org.valkyrienskies.core.api.ships.properties.ShipTransform;
+import org.valkyrienskies.eureka.EurekaBlocks;
 import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.EurekaMod;
 import org.valkyrienskies.eureka.armada.SubAir;
@@ -398,6 +401,15 @@ public final class ArmadaPocketOccluder {
         private long chunkWaitSince;
         private boolean warnedTruncated;
         private int voxels;
+        // (0.1.5) For the shader fog, from the last read: whether any of her dry air is sub air (a submarine, else a boat),
+        // whether she has windows (glass of any kind, panes), and the middle of her dry cells. And the frame the
+        // water was last taken out of her in ({@link #cutFrame}).
+        private boolean sub;
+        private boolean windows;
+        private double middleX;
+        private double middleY;
+        private double middleZ;
+        private long cutIn = -1L;
         private int faces;
 
         private ShipMesh(final long now) {
@@ -432,6 +444,12 @@ public final class ArmadaPocketOccluder {
         private long sigXor;
         /** The ship carries sub air or hull air, switched on or not. */
         private boolean dryAirSeen = false;
+        /** (0.1.5) Some of her dry air is sub air; she has windows; the sums of her dry cells' middles. */
+        private boolean sub = false;
+        private boolean windows = false;
+        private double sumX = 0.0;
+        private double sumY = 0.0;
+        private double sumZ = 0.0;
         private final int x0;
         private final int y0;
         private final int z0;
@@ -564,6 +582,7 @@ public final class ArmadaPocketOccluder {
         if (SubAirClient.renderingShadowPass()) {
             return;
         }
+        cutFrame++;
         // Every frame, every pipeline: the pocket meshes and, under a shaderpack, the windows' light. On its own
         // latch: a GL failure in the occluder must not take the scan, which needs no GL, down with it.
         if (!tickBroken) {
@@ -591,6 +610,40 @@ public final class ArmadaPocketOccluder {
         } catch (final Throwable t) {
             fail(t);
         }
+    }
+
+    /** (0.1.5) The world's translucent passes so far, shadow passes left out, whether or not the occluder drew in them. */
+    private static long cutFrame = 0L;
+
+    /**
+     * (0.1.5) A pocket the world's water was taken out of, for the shader fog: a hole in the pack's sea. The box of her dry
+     * cells grown by one (the shell), in her shipyard, max exclusive; the middle of those cells; the water's height
+     * beside her; whether any of her dry air is sub air; and whether she has windows at all.
+     */
+    record Hole(boolean sub, boolean windows, double surfaceY, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
+        double middleX, double middleY, double middleZ) {
+    }
+
+    /**
+     * (0.1.5) The ship's hole in the last main pass's water, or null when none was cut: no dry air (or not read yet), her
+     * dry air not across the surface, no water found beside her, or the occluder standing down. Asked at the shader fog's
+     * capture, which runs ahead of this class in a frame, so the answer is the frame before's; that a pixel really lost its
+     * water is copy B's to say. Reads nothing of the world.
+     */
+    static Hole hole(final long ship) {
+        final ShipMesh mesh = MESHES.get(ship);
+        return mesh == null || mesh.cutIn != cutFrame || mesh.voxels == 0 ? null
+            : new Hole(mesh.sub, mesh.windows, mesh.surfaceY, mesh.minX - 1, mesh.minY - 1, mesh.minZ - 1, mesh.maxX + 1,
+                mesh.maxY + 1, mesh.maxZ + 1, mesh.middleX, mesh.middleY, mesh.middleZ);
+    }
+
+    /**
+     * (0.1.5) Whether, under a shaderpack, the world's water is being kept out of a hull's dry air at all: the shader fog
+     * asks (ShaderFogOverlay), since from above the water it fogs only the sea seen where that water was taken out.
+     */
+    static boolean keepsSeaOut() {
+        return occluderLive() && (EurekaConfig.CLIENT.getSubmarineShaderMask()
+            || EurekaConfig.CLIENT.getSubmarineShaderOccluder());
     }
 
     /**
@@ -902,6 +955,9 @@ public final class ArmadaPocketOccluder {
             if (plants ? !nearPlants(level, xform.getShipToWorld(), mesh, scratch)
                 : !straddlesSurface(level, xform.getShipToWorld(), mesh, scratch)) {
                 continue;
+            }
+            if (!plants) {
+                mesh.cutIn = cutFrame;
             }
             // Is the camera inside THIS pocket? Decided in the render pose the faces are drawn in. The ticked
             // physics pose (what SubAir.isShielded reads) trails it by up to a tick of movement, and with the
@@ -1781,6 +1837,10 @@ public final class ArmadaPocketOccluder {
                 s.dryAirSeen = true;
             }
             if (SubAir.isDry(state)) {
+                s.sub |= state.getBlock() == EurekaBlocks.INSTANCE.getSUB_AIR().get();
+                s.sumX += s.x + 0.5;
+                s.sumY += s.y + 0.5;
+                s.sumZ += s.z + 0.5;
                 final long packed = BlockPos.asLong(s.x, s.y, s.z);
                 s.voxels.add(packed);
                 // A bijective mix, so swapping one cell for another always changes the sum.
@@ -1802,6 +1862,9 @@ public final class ArmadaPocketOccluder {
                     s.x = s.x1 + 1;
                     break;
                 }
+            } else if (!s.windows && (state.getBlock() instanceof HalfTransparentBlock
+                || state.getBlock() instanceof IronBarsBlock)) {
+                s.windows = true;
             }
             if (++s.z > s.z1) {
                 s.z = s.z0;
@@ -1847,6 +1910,12 @@ public final class ArmadaPocketOccluder {
             return;
         }
         mesh.nextScanMs = now + REBUILD_INTERVAL_MS;
+        // (0.1.5) What the shader fog asks of her, taken at every read: a window can come or go without her dry cells changing.
+        mesh.sub = s.sub;
+        mesh.windows = s.windows;
+        mesh.middleX = s.sumX / s.voxels.size();
+        mesh.middleY = s.sumY / s.voxels.size();
+        mesh.middleZ = s.sumZ / s.voxels.size();
         // The same dry cells as last time, by count, corner and signature: the boundary and the shell follow
         // from the cells alone, so both are what a rebuild would make again. Most reads end here; a mesh that
         // was closed for any reason has a count of 0 and never matches.

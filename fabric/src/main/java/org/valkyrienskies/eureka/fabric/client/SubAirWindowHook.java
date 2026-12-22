@@ -54,8 +54,12 @@ import org.valkyrienskies.mod.common.render.ShipRenderHooks;
  * baked while surfaced would otherwise stay glass for good once the hull dived.)
  *
  * <p>Whether any of this reaches the screen is VS2's call ({@link ShipRenderHooks#isActive()}: its route
- * through the pack's water program must be live and the pack must map water at all); until it does, the
- * camera keeps the pack believing the eye is under water (see {@code MixinCameraSubAir}).
+ * through the pack's water program must be live and the pack must map water at all); until it does, and while
+ * the shader fog can not stand in for it ({@link ShaderFogOverlay#standsIn()}), the camera keeps the pack
+ * believing the eye is under water (see {@code MixinCameraSubAir}).
+ *
+ * <p>(0.1.5) The shader fog ({@link ShaderFogOverlay}) draws the sea past the windows itself, over the pack's
+ * finished frame, and needs none of the sheets: they are hidden in every frame it draws.
  *
  * <p>The hook itself lives in the nested {@link Impl} so that this class loads against a VS2 that predates
  * the registry: only {@code Impl} names VS2's types, and the failure to load IT is what {@link #register()}
@@ -78,7 +82,7 @@ public final class SubAirWindowHook {
     private SubAirWindowHook() {
     }
 
-    /** Register with VS2. A VS2 without the hook registry is tolerated: the legacy look stays. */
+    /** Register with VS2. A VS2 without the hook registry is tolerated: the legacy look stays, or the shader fog's. */
     public static void register() {
         try {
             Impl.registerSelf();
@@ -87,7 +91,7 @@ public final class SubAirWindowHook {
         } catch (final LinkageError e) {
             registered = false;
             LOGGER.warn("VS2 is too old for the sub-air window hook; submarines keep the whole-screen underwater "
-                + "look under shaders ({})", e.toString());
+                + "look under shaders while the shader fog is off ({})", e.toString());
         }
     }
 
@@ -107,14 +111,18 @@ public final class SubAirWindowHook {
     /**
      * Show or hide the sheets this frame. They are baked with the hull, so this is the per-frame switch: on
      * while the camera is inside a hull's dry air, off otherwise -- from the sea a window is plain glass, and
-     * a sheet seen edge-on through a corner from outside would only be a dark wedge.
+     * a sheet seen edge-on through a corner from outside would only be a dark wedge. (0.1.5) Off as well in a
+     * frame the shader fog has captured: that one draws the sea past the glass itself, and a sheet would lie in
+     * front of it. Its capture comes first at the same hook (MixinSodiumWorldRendererPocket, before the pocket
+     * occluder, which calls this), so the answer is this frame's.
      */
     public static void setCameraInside(final boolean inside) {
         if (!registered) {
             return;
         }
         try {
-            ShipRenderHooks.setOverlaysVisible(inside && EurekaConfig.CLIENT.getSubmarineWindowSheets());
+            ShipRenderHooks.setOverlaysVisible(inside && EurekaConfig.CLIENT.getSubmarineWindowSheets()
+                && !ShaderFogOverlay.capturedThisFrame());
         } catch (final LinkageError ignored) {
             // no registry, nothing to show
         }
@@ -158,8 +166,8 @@ public final class SubAirWindowHook {
 
     /**
      * Glass and its kin: a block the sea is seen through. Opaque-textured non-occluders (doors, iron bars)
-     * are not. Glass PANES come as {@code IronBarsBlock}s (vanilla's and Connected Glass's alike) on the
-     * cutout layer, so they are told apart from bars by name.
+     * are not. Vanilla draws its glass and panes, clear ones too, on the translucent layer; a mod's PANE that
+     * comes as an {@code IronBarsBlock} on the cutout layer is told apart from bars by name.
      */
     static boolean seeThrough(final BlockState state) {
         final Block block = state.getBlock();

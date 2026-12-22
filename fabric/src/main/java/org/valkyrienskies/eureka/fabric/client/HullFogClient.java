@@ -22,6 +22,7 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.util.Locale;
@@ -40,8 +41,6 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import net.minecraft.world.attribute.EnvironmentAttributes;
-import net.minecraft.world.effect.MobEffects;
-import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.material.FluidState;
@@ -128,11 +127,10 @@ public final class HullFogClient {
     private static GpuBuffer quadBuffer;
     private static MappableRingBuffer ubo;
 
-    // The last ship's water plane, kept PLANE_MS.
+    // Each ship's water plane, kept PLANE_MS: its height, or NaN for none, and when it was read (ms). (0.1.5) By ship:
+    // the shader fog asks after every submarine near in one frame, and one entry for all would be read again each time.
+    private static final Long2ObjectOpenHashMap<double[]> PLANES = new Long2ObjectOpenHashMap<>();
     private static WeakReference<ClientLevel> planeLevel = new WeakReference<>(null);
-    private static long planeShip = Long.MIN_VALUE;
-    private static long planeMs = 0L;
-    private static double planeY = Double.NaN;
 
     // (N45) The water mask: where the world holds water at the plane's height around the camera, one texel to a
     // square of blocks out to the render distance. Read into MASK_BYTES a slice a frame, then written to the texture
@@ -238,8 +236,7 @@ public final class HullFogClient {
             stand(now, WHY_SUB_FOG, SubFogClient.ABOARD_NONE);
             return;
         }
-        if (camera.entity() instanceof final LivingEntity living
-            && (living.hasEffect(MobEffects.BLINDNESS) || living.hasEffect(MobEffects.DARKNESS))) {
+        if (SubFogClient.effectFog(camera)) {
             stand(now, WHY_BLIND, SubFogClient.ABOARD_NONE);
             return;
         }
@@ -430,14 +427,16 @@ public final class HullFogClient {
      * surface; a column already in water at her top climbs to the last water block. (N45) Only water she floats in
      * counts: see {@link #columnSurface}. The highest surface wins, so a dry spot under her (an assembly's bubble)
      * does not pull it down. A ship's own blocks are in the shipyard, so only the sea is seen. Kept PLANE_MS for her.
+     * (0.1.5) Package-private: the shader fog asks for it under a pack ({@link SubFogClient#waterPlane}).
      */
-    private static double waterPlane(final ClientLevel level, final LoadedShip ship, final long now) {
+    static double waterPlane(final ClientLevel level, final LoadedShip ship, final long now) {
         if (planeLevel.get() != level) {
             planeLevel = new WeakReference<>(level);
-            planeShip = Long.MIN_VALUE;
+            PLANES.clear();
         }
-        if (ship.getId() == planeShip && now - planeMs < PLANE_MS) {
-            return planeY;
+        double[] plane = PLANES.get(ship.getId());
+        if (plane != null && now - (long) plane[1] < PLANE_MS) {
+            return plane[0];
         }
         final AABBdc box = ship instanceof final ClientShip cs ? cs.getRenderAABB() : ship.getWorldAABB();
         final int top = (int) Math.ceil(box.maxY()) + 1;
@@ -475,18 +474,44 @@ public final class HullFogClient {
             (int) Math.floor(box.maxZ() - 0.5)};
         final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         double best = Double.NaN;
+        // (0.1.5) Whether that surface has air over it (openPlane).
+        boolean open = false;
         for (final int x : xs) {
             for (final int z : zs) {
                 final double surface = columnSurface(level, cursor, x, z, top, bottom, keel, keelWet);
                 if (!Double.isNaN(surface) && (Double.isNaN(best) || surface > best)) {
                     best = surface;
+                    open = false;
                 }
+                open |= surface == best
+                    && level.getBlockState(cursor.set(x, (int) Math.floor(surface + 0.5), z)).isAir();
             }
         }
-        planeShip = ship.getId();
-        planeMs = now;
-        planeY = best;
+        if (plane == null) {
+            plane = new double[] {Double.NaN, 0.0, Double.NaN};
+            PLANES.put(ship.getId(), plane);
+        }
+        plane[0] = best;
+        plane[1] = now;
+        if (open || Double.isNaN(best)) {
+            plane[2] = best;
+        }
         return best;
+    }
+
+    /**
+     * (0.1.5) The height her water last ended at air at, NaN when it has not since she was last in any: her plane itself
+     * ({@link #waterPlane}), but where that was followed up to a roof (a cave, a ledge, ice) or not all the way up a deep
+     * sea. The shader fog's alone.
+     */
+    static double openPlane(final LoadedShip ship) {
+        final double[] plane = PLANES.get(ship.getId());
+        return plane == null ? Double.NaN : plane[2];
+    }
+
+    /** (0.1.5) Drops the water planes not read for {@code forgetMs} ({@link SubFogClient#sweep}). */
+    static void sweepPlanes(final long now, final long forgetMs) {
+        PLANES.values().removeIf(plane -> now - (long) plane[1] > forgetMs);
     }
 
     /**
@@ -734,6 +759,10 @@ public final class HullFogClient {
         if (broken) {
             return "not in use (" + WHY_BROKEN + ").";
         }
+        // (0.1.5) Under a shaderpack it never draws, whatever was just set: its counterpart there is the one to look at.
+        if (SubAirClient.shaderPackInUse()) {
+            return "not in use (a shaderpack is in use: see Shader " + (hull ? "hull fog" : "sub fog 2") + ").";
+        }
         final long now = System.currentTimeMillis();
         if (now - statusMs > 2_000L) {
             return "not in use (no frame drawn lately).";
@@ -750,7 +779,7 @@ public final class HullFogClient {
                 ? String.format(Locale.ROOT, "%.0f blocks", statusRadius) : "the plain sea", statusStart, statusEnd);
         }
         if (WHY_IN_WATER.equals(statusWhy) && SubFogClient.aboardWaterFlavour(now) == flavour) {
-            return "in the water fog: the camera is in the sea while aboard her (see Fog sphere).";
+            return "in the water fog: the camera is in the sea while aboard her (see Vanilla fog sphere).";
         }
         if (statusFlavour != SubFogClient.ABOARD_NONE && statusFlavour != flavour) {
             return hull ? "not in use (aboard a submarine: the sub surface fog is hers)."

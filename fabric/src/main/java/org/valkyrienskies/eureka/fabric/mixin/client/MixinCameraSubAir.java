@@ -14,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.valkyrienskies.eureka.EurekaBlocks;
 import org.valkyrienskies.eureka.EurekaConfig;
 import org.valkyrienskies.eureka.fabric.client.CameraPositionDuck;
+import org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay;
 import org.valkyrienskies.eureka.fabric.client.SubAirClient;
 import org.valkyrienskies.eureka.fabric.client.SubAirWindowHook;
 
@@ -75,14 +76,17 @@ public abstract class MixinCameraSubAir implements CameraPositionDuck {
             return;
         }
         // Under a shaderpack it is the pack, not vanilla, that draws the water look, and it takes its cue from
-        // this one call. The interior can only read as air once the windows read as water (VS2's route through
-        // the pack's water program plus the window hook -- SubAirWindowHook.active()); until then, or by choice
-        // (the legacy toggle), the pack is left believing the eye is in water: the sea past the windows renders
-        // as sea at the price of its tint reaching the interior. Vanilla's overlay and oxygen meter read the
-        // entity, not the camera, so they stay off either way; vanilla's fog gets its own answer from
-        // MixinFogRendererSubAir.
+        // this one call. The interior can only read as air while something else shows the sea past the windows:
+        // the windows reading as water (VS2's route through the pack's water program plus the window hook --
+        // SubAirWindowHook.active()), or (0.1.5) the shader fog, which Armada draws over the pack's finished frame
+        // (ShaderFogOverlay.standsIn(), settled once a frame so that the answer never changes inside one). With
+        // neither, or by choice (the legacy toggle), the pack is left believing the eye is in water: the sea past
+        // the windows renders as sea at the price of its tint reaching the interior. Vanilla's overlay and oxygen
+        // meter read the entity, not the camera, so they stay off either way; vanilla's fog gets its own answer
+        // from MixinFogRendererSubAir.
         if (SubAirClient.shaderPackInUse()
-            && (EurekaConfig.CLIENT.getSubmarineShaderLegacyUnderwater() || !SubAirWindowHook.active())) {
+            && (EurekaConfig.CLIENT.getSubmarineShaderLegacyUnderwater()
+                || (!SubAirWindowHook.active() && !ShaderFogOverlay.standsIn()))) {
             return;
         }
         cir.setReturnValue(FogType.NONE);

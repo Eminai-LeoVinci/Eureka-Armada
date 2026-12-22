@@ -16,6 +16,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.valkyrienskies.eureka.fabric.client.ArmadaPocketOccluder;
 import org.valkyrienskies.eureka.fabric.client.HullFogClient;
+import org.valkyrienskies.eureka.fabric.client.ShaderFogOverlay;
 
 /**
  * Brackets the world's translucent terrain draw with the submarine pocket occluder.
@@ -28,8 +29,13 @@ import org.valkyrienskies.eureka.fabric.client.HullFogClient;
  * back until this layer has returned), and before particles, clouds and the shaderpack's composite ever look
  * at the depth buffer.
  *
- * <p>(N45/N46) The hull fog's pass ({@link HullFogClient}) runs at the same HEAD, first: the depth holds the scene
- * the sea is seen in, and nothing of the water, the glass or the occluder yet.
+ * <p>(N45/N46) The hull fog's pass ({@link HullFogClient}) runs at the same HEAD, before that write: the depth holds
+ * the scene the sea is seen in, and nothing of the water, the glass or the occluder yet.
+ *
+ * <p>(0.1.5) The shader fog's capture runs at the same HEAD, ahead of both: under a shaderpack it copies the depth as
+ * it stands before the world's water, and before the occluder writes into it ({@link ShaderFogOverlay}). The occluder's
+ * own second draw of the layer comes back through this HEAD with that depth already changed, so the capture is left
+ * out of it.
  *
  * <p>(0.1.4) The kelp pass (kelp and seagrass inside a hull's dry air, when the server's kelpMower is OCCLUDE) wraps
  * the CUTOUT pass of the OPAQUE group the same way. For OPAQUE, Sodium 0.8's {@code drawChunkLayer} calls
@@ -55,7 +61,13 @@ public abstract class MixinSodiumWorldRendererPocket {
         final ChunkRenderMatrices matrices, final double x, final double y, final double z,
         final GpuSampler sampler, final CallbackInfo ci) {
         if (group == ChunkSectionLayerGroup.TRANSLUCENT) {
-            // (N45/N46) The aboard fog first: it fogs the sea past the hull before the world's water draws over it,
+            // (0.1.5) First of all: the shader fog's depth copy, before the occluder writes into the live depth. Not in
+            // the occluder's own second draw of the layer, which comes back through this hook with a seeded depth. The
+            // model-view goes first here, the other way round from the next call.
+            if (!ArmadaPocketOccluder.beyondPassActive()) {
+                ShaderFogOverlay.captureBeforeTranslucent(matrices.modelView(), matrices.projection(), x, y, z);
+            }
+            // (N45/N46) The aboard fog next: it fogs the sea past the hull before the world's water draws over it,
             // and before the occluder keeps the colour it puts back inside the pockets.
             HullFogClient.beforeWorldTranslucent(matrices.projection(), matrices.modelView(), x, y, z);
             // The renderer and the call's arguments go along: under a shaderpack the occluder draws this very
@@ -73,6 +85,12 @@ public abstract class MixinSodiumWorldRendererPocket {
         final GpuSampler sampler, final CallbackInfo ci) {
         if (group == ChunkSectionLayerGroup.TRANSLUCENT) {
             ArmadaPocketOccluder.endWorldTranslucent();
+            // (0.1.5) Last: the shader fog's second depth copy, after the occluder has put the depth back and before VS2
+            // draws the ships' glass. Nothing unless its capture opened this very layer, and not in the occluder's own
+            // second draw of the layer, which comes back through here half way.
+            if (!ArmadaPocketOccluder.beyondPassActive()) {
+                ShaderFogOverlay.afterWorldTranslucent();
+            }
         } else if (group == ChunkSectionLayerGroup.OPAQUE) {
             ArmadaPocketOccluder.opaqueGroupEnds();
         }

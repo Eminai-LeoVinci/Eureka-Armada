@@ -303,15 +303,19 @@ object EurekaConfig {
         @JsonSchema(
             description = "Underwater fog through the windows of a submerged hull (vanilla rendering). The " +
                 "camera itself stays 'in air' inside the hull -- no blue overlay, no oxygen meter -- but the " +
-                "fog is told the truth, so the sea past the glass goes the biome's underwater colour. Default true."
+                "fog is told the truth, so the sea past the glass goes the biome's underwater colour. Under a " +
+                "shaderpack it, and its start and end below, matter only with the legacy underwater look (see " +
+                "submarineShaderLegacyUnderwater), where the pack reads that start and end; otherwise the shader " +
+                "sub fog (shaderSubFog) has the view. Default true."
         )
         var submarineExteriorFog = true
 
         @JsonSchema(
             description = "Where that underwater fog STARTS, in blocks from the camera, while inside a submerged " +
-                "hull. Fog is by distance, so this is the clear zone. Under a shaderpack, keep it about the size " +
-                "of the interior so nothing inside is fogged, at the cost of the water just outside the glass " +
-                "being clear for the same distance. Without one, the start is held past her interior anyway. " +
+                "hull. Fog is by distance, so this is the clear zone. Under a shaderpack with the legacy underwater " +
+                "look, keep it about the size of the interior so nothing inside is fogged, at the cost of the water " +
+                "just outside the glass being clear for the same distance. Without one, the start is held past her " +
+                "interior anyway. " +
                 "Default 10."
         )
         var submarineFogStart = 10.0
@@ -405,7 +409,8 @@ object EurekaConfig {
             description = "With a shaderpack active, the interior of a submerged hull is shown to the pack as air " +
                 "(no underwater tint or fog inside), with the ship's glass drawn through the pack's own glass " +
                 "program after the world's water. Needs VS2's translucent route through the pack's water program " +
-                "and a pack that maps minecraft:water; without either the legacy look below is used. Default true."
+                "and a pack that maps minecraft:water; without either, or with this off, the legacy look below is " +
+                "used while the shader fog (shaderFog) is off or cannot draw. Default true."
         )
         var submarineWindowWater = true
 
@@ -413,7 +418,8 @@ object EurekaConfig {
             description = "With window water on, also lay a sheet of the pack's water just inside each submerged " +
                 "window, so the pack shades the sea past the glass as water seen from under the surface. The " +
                 "sheets take the pack's full water look -- reflections, ripple, absorption -- which reads as an " +
-                "aquarium wall in most packs, so they are off unless asked for. Default false."
+                "aquarium wall in most packs, so they are off unless asked for. Not shown while the shader fog " +
+                "(shaderFog) draws. Default false."
         )
         var submarineWindowSheets = false
 
@@ -436,10 +442,227 @@ object EurekaConfig {
 
         @JsonSchema(
             description = "With a shaderpack active, let the pack believe the eye is under water while inside a " +
-                "submerged hull -- the whole screen gets its underwater look, interior included. The fallback " +
-                "when window water is off or unavailable; true forces it. Nothing without a shaderpack. Default false."
+                "submerged hull -- the whole screen gets its underwater look, interior included. The shader fog " +
+                "(shaderFog) stands down then. The same look shows while shaderFog is off or cannot draw and window " +
+                "water is off or unavailable. Nothing without a shaderpack. Default false."
         )
         var submarineShaderLegacyUnderwater = false
+
+        // (0.1.5) The shader fog, under an Iris shaderpack only: fabric's ShaderFogOverlay and ShaderFogGl. The fogs
+        // above are vanilla rendering's; this one is drawn by Armada over the pack's finished frame.
+        @JsonSchema(
+            description = "(0.1.5) Underwater fog through the windows of a submerged hull under a shaderpack, any " +
+                "pack, with nothing needed from the pack. Armada draws it over the pack's finished picture: the sea " +
+                "past her glass, past an open door, and the far view fade to the sea colour below by how much sea " +
+                "lies between the camera and what is seen, while her inside stays as the pack draws it. This is the " +
+                "switch for all of the shader fog (and her glass seen by a swimmer); under it, shaderSubFog switches " +
+                "the view from under the water in a sub's air, shaderSubFog2 the rest of a submarine, and " +
+                "shaderHullFog a boat with hull air. The legacy underwater look (submarineShaderLegacyUnderwater) stands it " +
+                "down under the water in a sub's air. VS2 drawing ships' glass before the world's water (its " +
+                "renderShipTranslucentViaShaderpack off) stands all of it down, which leaves the pack's own look. The vanilla " +
+                "fogs' settings (submarineExteriorFog and the rest above) do not drive it. Nothing without a " +
+                "shaderpack. Default true."
+        )
+        var shaderFog = true
+
+        // (0.1.5) The shader sub fog: the vanilla sub fog's command mirrored for shaderFog's dived fog, with values of
+        // its own (fabric's ShaderFogOverlay and ShaderFogGl).
+        @JsonSchema(
+            description = "(0.1.5) The shader sub fog: the shader fog seen from under the water inside a submarine's " +
+                "sub air, her top above the surface or not, under a shaderpack. Off, that view is left to the pack: " +
+                "no fog of Armada's, her glass not drawn again, the pack's own look, but for the hull light " +
+                "(shaderFogHullLight), which keeps its own switch. The rest of her, above the water, is " +
+                "shaderSubFog2's. A swimmer's view of her glass goes by shaderFog alone. Default true."
+        )
+        var shaderSubFog = true
+
+        @JsonSchema(
+            description = "(0.1.5) Where the shader sub fog STARTS, in blocks of sea: along each line of sight, this " +
+                "much of the sea outside her dry air (nearest first) stays clear before the fog begins. Her own " +
+                "interior is never fogged, whatever this is. Also used by shaderSubFog2 and shaderHullFog. 0 or " +
+                "more, below shaderSubFogEnd. Default 0."
+        )
+        var shaderSubFogStart = 0.0
+
+        @JsonSchema(
+            description = "(0.1.5) Where the shader sub fog is FULL, in blocks of sea: the view is wholly the sea " +
+                "colour once this much sea in all lies along the line of sight, from her shell outwards, the clear " +
+                "blocks of the start above included (start 10, end 96: clear for 10 blocks, full at 96). Smaller " +
+                "is murkier: the sea's absorption per block is the approved look's (0.25 of the base 0.392389, " +
+                "0.108329 and 0.0660636 per block, red, green, blue) times 96 over the end less the start, so start " +
+                "0 and end 96 are that look exactly, and from halfway between the start and the end the fog also " +
+                "runs on to the full colour by the end. Inside a clarity sphere (below) the sea fogs less, so the " +
+                "full colour comes farther out. Where nothing more is drawn, a sea clearer than the plain one (a " +
+                "start over 0, more than 96 blocks from start to end, or a clarity sphere) is wholly its colour, " +
+                "fading in over the last tenth before that (4 to 64 blocks) as vanilla's own fog does: that is the " +
+                "render distance, or, with Voxy and a pack it can draw in, the end of its distant terrain. Also used " +
+                "by shaderSubFog2 and shaderHullFog. More than shaderSubFogStart. Default 96."
+        )
+        var shaderSubFogEnd = 96.0
+
+        @JsonSchema(
+            description = "(0.1.5) Clarity sphere of the shader sub fog: how far it reaches past her hull, in " +
+                "chunks. It is the vanilla sub fog's sphere (submarineFogClarityChunks), with its own size: centred " +
+                "on the middle of her sub air, reaching the farthest corner of her block box from there plus 16 " +
+                "blocks a chunk. The sea in it is thinner than the plain sea (the start and end above), by the " +
+                "strengths below, so the water around her reads clearer and the view reaches farther, as far as " +
+                "anything is drawn (see shaderSubFogEnd). This is the size while she is wholly under the water; at " +
+                "the surface it is shaderSubFog2ClarityChunks, and the one goes over into the other over the first " +
+                "16 blocks of a dive. 0 turns it off: the start and end above alone. 0 to 2048. Default 6."
+        )
+        var shaderSubFogClarityChunks = 6
+
+        @JsonSchema(
+            description = "(0.1.5) Strength of the sea at the centre of the shader sub fog's clarity sphere, in " +
+                "percent of the plain sea: what stands there is fogged this much of what it would be in the plain " +
+                "sea at the same distance, as in the vanilla sub fog. It rises in a straight line to " +
+                "shaderSubFogEdgeStrength at the sphere's edge, and past the edge the sea goes back to the plain one. " +
+                "Lower sees farther; 100 is the plain sea (then the sphere changes nothing). Also used by " +
+                "shaderSubFog2 and shaderHullFog. 1 to 100. Default 30."
+        )
+        var shaderSubFogCenterStrength = 30.0
+
+        @JsonSchema(
+            description = "(0.1.5) Strength of the sea at the edge of the shader sub fog's clarity sphere, in " +
+                "percent of the plain sea. Never below the centre's: a lower edge counts as the centre's strength. " +
+                "Also used by shaderSubFog2 and shaderHullFog. 1 to 100. Default 90."
+        )
+        var shaderSubFogEdgeStrength = 90.0
+
+        // (0.1.5) The shader sub fog 2 and the shader hull fog: the vanilla sub surface fog's and hull fog's commands
+        // mirrored for the shader fog, each with its own switch and radius (fabric's ShaderFogOverlay and ShaderFogGl).
+        @JsonSchema(
+            description = "(0.1.5) The shader sub fog 2: the shader fog of a submarine at the surface while the camera is not under " +
+                "water in her sub air -- her rooms above the surface, her bridge, her deck, and from outside, from a dock or " +
+                "the air -- under a shaderpack. The sea seen through her, past her glass or down an open hatch, is fogged as the shader sub fog fogs it, with that fog's start, " +
+                "end and strengths; the sea seen over her side is left to the pack's own water. Once the camera goes under " +
+                "in her sub air, the shader sub fog above takes over. Default true."
+        )
+        var shaderSubFog2 = true
+
+        @JsonSchema(
+            description = "(0.1.5) How far the shader sub fog 2's clarity sphere reaches past her hull, in chunks: the shader sub " +
+                "fog's sphere (shaderSubFogClarityChunks) with its own size, and that one's strengths, so it changes nothing " +
+                "while shaderSubFogCenterStrength is 100. It is hers on both sides of the water's level while she lies at the " +
+                "surface, and goes over into shaderSubFogClarityChunks as she dives. 0 is the plain sea alone. 0 to 2048. " +
+                "Default 6."
+        )
+        var shaderSubFog2ClarityChunks = 6
+
+        @JsonSchema(
+            description = "(0.1.5) The shader hull fog: the shader fog of a boat with hull air under a shaderpack, seen from her hold " +
+                "under the waterline, her rooms above it, her deck or from outside. The sea seen through her, past her glass or " +
+                "down an open hatch, is fogged as the shader sub fog fogs it, with that fog's start, end and strengths; the " +
+                "sea seen over her side is left to the pack's own water. Default true."
+        )
+        var shaderHullFog = true
+
+        @JsonSchema(
+            description = "(0.1.5) How far the shader hull fog's clarity sphere reaches past her hull, in chunks: as " +
+                "shaderSubFog2ClarityChunks, centred on the middle of her hull air. 0 is the plain sea alone. 0 to 2048. " +
+                "Default 6."
+        )
+        var shaderHullFogClarityChunks = 6
+
+        @JsonSchema(
+            description = "(0.1.5) The shader fog's sea colour at night near the surface, as an sRGB hex colour such " +
+                "as 1D3554 (a leading # is accepted). By day it is brightened by shaderFogDayBrightness, and deeper " +
+                "down it darkens toward shaderFogDepthMin of itself. Where the pack's own underwater colour has " +
+                "been measured (shaderFogMeasure), that is used instead. With part of her above the water (the shader " +
+                "hull fog, always, and the two sub fogs) it is always this colour, brightened by day, and a dive goes over " +
+                "from it into the measured one, or the darker one of the deep, within 48 blocks. Default 1D3554."
+        )
+        var shaderFogColor = "1D3554"
+
+        @JsonSchema(
+            description = "(0.1.5) How much brighter that sea colour is at noon near the surface, as a multiplier on " +
+                "its linear brightness. It eases back toward the night colour with depth, and rain dims it as it " +
+                "dims the day. A measured colour (shaderFogMeasure) is kept as at night by this same curve and " +
+                "brightened by it again when used. 1 keeps the night colour all day. 1 to 10. Default 3."
+        )
+        var shaderFogDayBrightness = 3.0
+
+        @JsonSchema(
+            description = "(0.1.5) Mix the shader fog into the pack's picture in linear light (its sRGB colours " +
+                "decoded first), the way its look was tuned. Off mixes the sRGB values as they are stored. " +
+                "Default true."
+        )
+        var shaderFogLinearBlend = true
+
+        @JsonSchema(
+            description = "(0.1.5) Draw her glass again over that shader fog, so its frames and streaks stay visible " +
+                "where the sea behind it is thick (the sky through her roof, the open sea ahead), where the fog " +
+                "would otherwise paint the pack's own glass over with the sea colour. Her translucent blocks (clear " +
+                "glass and panes among them), lit the way vanilla lights them; while it can, the pack is kept from " +
+                "drawing her glass at all, so the glass is the same over near kelp and far sea and carries none of " +
+                "the pack's sky reflections. " +
+                "Where it can not (water or other blocks aboard it can not draw, a very large hull), the glass " +
+                "around her dry air fades back to the pack's own where the sea behind is thin. With the camera in a " +
+                "sub's air under the water, her top above the water or not, and elsewhere on or near a sub or a boat " +
+                "with hull air (shaderSubFog2, shaderHullFog) where her glass looks onto the sea. " +
+                "Swimming near a dived sub, her glass seen from outside is drawn again too (and kept from the " +
+                "pack, so it shows none of the pack's sky reflections), fogged by shaderFogSwimEnd and lit by the " +
+                "sea's light at her; where the pack's glass can not be kept out it is left as the pack draws it. " +
+                "Default true."
+        )
+        var shaderFogGlass = true
+
+        @JsonSchema(
+            description = "(0.1.5) How bright that redrawn glass is, as a multiplier on its vanilla-lit colour. " +
+                "0 to 4. Default 1."
+        )
+        var shaderFogGlassBrightness = 1.0
+
+        @JsonSchema(
+            description = "(0.1.5) Swimming near a dived sub under a shaderpack, how many blocks of sea it takes for " +
+                "her redrawn glass to fade wholly into the sea colour, the way the pack's own underwater fog fades " +
+                "what lies around her: it runs on to the full colour from half this. 4 to 256. Default 48."
+        )
+        var shaderFogSwimEnd = 48.0
+
+        @JsonSchema(
+            description = "(0.1.5) How dark the shader fog's sea colour gets deep down where nothing of the pack's " +
+                "own underwater colour has been measured: shaderFogColor (brightened by day) times this where no " +
+                "sky light reaches the water (from about 15 blocks down), easing up to the full colour at the " +
+                "surface by the world's sky light at the camera. Where the pack's colour was measured only nearer " +
+                "the surface (or only deeper), it also sets how much darker (or brighter) that colour is carried to " +
+                "the camera's depth, so it still matters inside a deep sub once something is measured. 0 to 1. " +
+                "Default 0.35."
+        )
+        var shaderFogDepthMin = 0.35
+
+        @JsonSchema(
+            description = "(0.1.5) Measure the shaderpack's own underwater fog colour now and then while swimming " +
+                "(at least 4 blocks under the surface, looking out level to the open sea), kept for the session by " +
+                "the world's sky light at the camera, so the shader fog seen from inside a dived sub, and her " +
+                "redrawn glass seen while swimming, take the pack's own water colour at that depth. Off uses " +
+                "shaderFogColor, shaderFogDayBrightness and shaderFogDepthMin alone. Default true."
+        )
+        var shaderFogMeasure = true
+
+        @JsonSchema(
+            description = "(0.1.5) The sky light a shaderpack is told there is at your eye while you are in a dived sub's " +
+                "dry air (at most: never more than there is at the sea's surface above you). From about 15 blocks down " +
+                "the world's own is 0, and packs then take the sub for a cave: a few seconds after a dive they lay " +
+                "cave fog over the seabed, and they take the sun off it. 15 is open light, so the seabed goes on " +
+                "looking as it does from the surface. 1 only keeps most of the cave fog away. 0 leaves the world's own. " +
+                "0 to 15. Default 15."
+        )
+        var shaderFogEyeLight = 15
+
+        @JsonSchema(
+            description = "(0.1.5) Under a shaderpack only, while a sub is dived: the faces of her blocks that look " +
+                "out into the sea are drawn with the sea's sky light at her (the world's, at her middle) instead of " +
+                "the open sky her blocks have where they really are, so the pack stops lighting and sky-reflecting " +
+                "her hull as if she lay in the open air (a hull glowing bright cyan deep down, the open sky " +
+                "reflected on her sides). Faces that look into her dry air keep their light, so her cabin looks as " +
+                "before. Render-only: nothing about her blocks or the world changes, only how her hull is drawn, " +
+                "and nothing at all without a shaderpack or with shaderFog off. Water and lava blocks aboard her " +
+                "keep their light. Changing it lights her meshes again, a few sections a frame, so a big sub takes " +
+                "a moment. Default false: it changes her look in every pack, the ones that drew her well without " +
+                "it included."
+        )
+        var shaderFogHullLight = false
 
         // (0.1.4) Ship lamp light on nearby mobs: fabric's MixinEntityRendererShipLampLight, after the VS2 port's
         // entity_ship_light hook (which lights only what stands inside a ship's box).

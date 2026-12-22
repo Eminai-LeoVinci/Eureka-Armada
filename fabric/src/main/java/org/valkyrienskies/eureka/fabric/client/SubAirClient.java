@@ -1,6 +1,7 @@
 package org.valkyrienskies.eureka.fabric.client;
 
 import java.lang.reflect.Method;
+import java.util.Optional;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.loader.api.FabricLoader;
@@ -184,6 +185,9 @@ public final class SubAirClient {
     private static Object irisApi = null;
     private static Method irisInUse = null;
     private static Method irisShadowPass = null;
+    // (0.1.5) net.irisshaders.iris.Iris.getCurrentPack(), Iris's own (not its API), javap-checked against Iris 1.10.8:
+    // public static Optional<ShaderPack>. Null when it could not be found; only the shader fog's measured colour asks.
+    private static Method irisCurrentPack = null;
 
     private static void resolveIris() {
         if (irisChecked) {
@@ -201,6 +205,12 @@ public final class SubAirClient {
                 irisApi = null;
                 irisInUse = null;
                 irisShadowPass = null;
+            }
+            try {
+                irisCurrentPack = Class.forName("net.irisshaders.iris.Iris").getMethod("getCurrentPack");
+            } catch (final Throwable t) {
+                LOGGER.debug("Iris's current shaderpack could not be reached; a pack change will not be seen", t);
+                irisCurrentPack = null;
             }
         }
     }
@@ -231,6 +241,22 @@ public final class SubAirClient {
             return (Boolean) irisShadowPass.invoke(irisApi);
         } catch (final Throwable t) {
             return false;
+        }
+    }
+
+    /**
+     * (0.1.5) The shaderpack Iris has loaded, an object to compare by identity only (Iris makes a new one on every load:
+     * another pack, a reload, a change of the pack's options), or null: none loaded, no Iris, or it can not be asked.
+     */
+    public static Object currentShaderPack() {
+        resolveIris();
+        if (irisCurrentPack == null) {
+            return null;
+        }
+        try {
+            return irisCurrentPack.invoke(null) instanceof final Optional<?> pack ? pack.orElse(null) : null;
+        } catch (final Throwable t) {
+            return null;
         }
     }
 
